@@ -185,7 +185,7 @@ class FailedSuiteReruns {
     }
 
     /** Empty until every accepted build has ended and a computation started after the last finish. */
-    Optional<String> finish(String token, Batch batch) {
+    Optional<String> finish(String token, Batch batch, boolean showSettingsHint) {
         if (tracker.active().stream().anyMatch(b -> batch.builds().contains(b.buildId())))
             return Optional.empty();
 
@@ -235,6 +235,7 @@ class FailedSuiteReruns {
         if (batch.suites().stream().anyMatch(now::contains))
             return Optional.empty();
 
-        return Optional.of(visas.composeMarkdown(pr, result, null, batch.sha()) + "\n\n_Updated after `/rerun-failed`._");
+        return Optional.of(visas.composeMarkdown(pr, result, null, batch.sha(), showSettingsHint)
+            + "\n\n_Updated after `/rerun-failed`._");
     }
 }

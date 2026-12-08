@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -43,7 +44,15 @@ public class AnalysisCache implements SnapshotCache {
     private final BuildFacts facts = new BuildFacts();
     private final ObjectMapper mapper;
 
+    private final PublicVerdicts published;
+
     public AnalysisCache(AnalysisProperties cfg, ObjectMapper mapper) {
+        this(cfg, mapper, null);
+    }
+
+    @Autowired
+    public AnalysisCache(AnalysisProperties cfg, ObjectMapper mapper, PublicVerdicts published) {
+        this.published = published;
         long ttlMs = Duration.ofMinutes(cfg.cacheTtlMinutes()).toMillis();
         this.history = new TtlCache<>(ttlMs);
         this.prBranchHistory = new TtlCache<>(ttlMs);
@@ -92,6 +101,8 @@ public class AnalysisCache implements SnapshotCache {
 
     public void putResult(long buildId, AnalysisResult result) {
         results.put(buildId, result);
+        if (published != null)
+            published.ignite(result);
     }
 
     /** Number of cached analysis results (per build id). */
@@ -167,7 +178,7 @@ public class AnalysisCache implements SnapshotCache {
     public void saveTo(Path file) throws IOException {
         Snapshots.writeAtomic(mapper, file,
             new Persisted(history.export(), prBranchHistory.export(), results.export(), TestVerdict.RULES,
-                facts.export(), TEXTS, carriedOver.export()));
+                facts.export(), TEXTS, carriedOver.export(), published != null && published.supports("ignite")));
     }
 
     @Override
@@ -176,6 +187,11 @@ public class AnalysisCache implements SnapshotCache {
             return;
 
         Persisted p = mapper.readValue(file.toFile(), Persisted.class);
+        // Older snapshots and private installations do not attest to the source of their builds. The regular
+        // warmer will refill the public cache. A guest view must never trigger this work.
+        if (published != null && published.supports("ignite") && !Boolean.TRUE.equals(p.publicIgnite()))
+            return;
+
         // History doesn't depend on the rules, but it is master's latest runs as of its fetch, so it
         // must not outlive its TTL the way the immutable results below may. A snapshot from before
         // history kept its runs in order with their conditions has no masterHistory at all: that
@@ -188,8 +204,11 @@ public class AnalysisCache implements SnapshotCache {
         // warmer keeps touching it), so verdicts from superseded rules, or in superseded words, would
         // otherwise outlive the deploy that changed them.
         boolean sameRules = p.rules() != null && p.rules() == TestVerdict.RULES;
-        if (sameRules && p.texts() != null && p.texts() == TEXTS)
+        if (sameRules && p.texts() != null && p.texts() == TEXTS) {
             results.importAll(p.results());
+            if (published != null)
+                freshResults().forEach(published::ignite);
+        }
         else if (sameRules && p.results() != null)
             carriedOver.importAll(p.results());
         // Carried over by an earlier start: they keep their expiry, so restarts do not keep them for good.
@@ -222,7 +241,8 @@ public class AnalysisCache implements SnapshotCache {
         Integer rules,
         BuildFacts.Saved facts,
         Integer texts,
-        List<TtlCache.Snapshot<Long, AnalysisResult>> carriedOver
+        List<TtlCache.Snapshot<Long, AnalysisResult>> carriedOver,
+        Boolean publicIgnite
     ) {
     }
 }

@@ -16,7 +16,7 @@ class OptionsNameClientRunsTest {
 
         assertThat(page).doesNotContain("each RunAll you start.")
             .contains("re-runs failures in your Ignite, Python, PHP, Node.js or Extensions runs at the top; ci2 may refuse priority.")
-            .contains("posts the verdicts of runs you start in any project as PR comments.")
+            .contains("posts verdicts for your runs in any project and always posts them for runs started by PR commands.")
             .contains("posts the verdicts of runs you start in any project to the IGNITE ticket named in the PR title.");
     }
 }

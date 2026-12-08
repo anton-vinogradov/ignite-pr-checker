@@ -479,7 +479,7 @@ public class PrCommands implements SnapshotCache {
                 if (actor == null || actor.tcToken() == null)
                     return;
                 Optional<String> result = standing.asUser(wave.user(),
-                    () -> failedSuites.finish(actor.tcToken(), wave.batch()));
+                    () -> failedSuites.finish(actor.tcToken(), wave.batch(), standing.showSettingsHint(wave.user())));
                 if (result.isEmpty())
                     return;
                 outcome = result.get();
@@ -1252,22 +1252,21 @@ public class PrCommands implements SnapshotCache {
 
         try {
             var b = standing.asUser(run.username(), () -> tc.getBuildState(actor.get().tcToken(), run.buildId()));
-            if (b == null)
+            if (b == null || b.id() != run.buildId())
                 return;
 
             if ("finished".equalsIgnoreCase(b.state())) {
-                if ("UNKNOWN".equalsIgnoreCase(b.status())) {
+                if ("UNKNOWN".equalsIgnoreCase(b.status()) || b.canceledInfo() != null) {
                     end(run, "\n🛑 _Run cancelled._");
 
                     return;
                 }
 
-                // After the chain finishes the story keeps telling the blocker/broken auto re-run waves and closes
-                // once the verdict has actually landed — or right away when nothing settles the user's runs.
+                // Let the user's options finish all waves and deliver any automatic comment first.
                 if ((standing.buildHandled(run.username(), pr, run.buildId())
                     || !standing.settlesRuns(run.username()))
                     && !standing.verdictCommentDue(run.username(), pr, run.buildId())) {
-                    finishWithVerdict(run);
+                    finishWithVerdict(run, actor.get());
 
                     return;
                 }
@@ -1289,8 +1288,7 @@ public class PrCommands implements SnapshotCache {
                     return;
 
                 String line = w.isEmpty()
-                    ? "\n🏁 _Run finished — analysing; the verdict follows " + (standing.ghOn(run.username())
-                        ? "in its own comment._" : "on " + verdictLink(run, pr, "the checker's page") + "._")
+                    ? "\n🏁 _Run finished — analysing; the verdict follows in its own comment._"
                     : "\n🏁 _Run finished._ ♻️ _Auto re-run **#" + w.get().wave() + "** — " + w.get().what()
                         + (settleAt < 0 ? "" : ", **≈ settled by " + wallClock(settleAt, actor.get().tz()) + "**")
                         + " — " + verdictLink(run, pr, "details") + "._";
@@ -1551,6 +1549,7 @@ public class PrCommands implements SnapshotCache {
                 AnalysisResult verdict = judged.get().verdict();
                 ClientVerdict.Rerun done = judged.get().rerun();
                 if (held == null) {
+                    clientRuns.publish(client(now.repo()), now.pinned(), verdict, done);
                     boolean notQueued = done != null && done.buildId() == 0;
                     Integer completed = "gone".equals(rerunReason) ? null : done == null || notQueued ? 0 : 1;
                     standing.clientHandled(now.username(), now.repo(), now.pr(), now.buildId(),
@@ -1579,6 +1578,8 @@ public class PrCommands implements SnapshotCache {
                     ? standing.provenGhLogin(now.username())
                     : standing.ghLoginOf(now.username()), now.pr(), now.buildId(), suiteName, now.pinned(), verdict,
                     done, visa.get(), ClientRuns.pageUrl(publicUrl, client(now.repo()), now.pr()), now.onPage());
+                if (!now.onPage() && standing.showSettingsHint(now.username()))
+                    body = VisaService.withSettingsHint(body);
                 if (readsAsCommand(body))
                     throw new IllegalStateException("the checker must never post a comment that reads as a command");
 
@@ -1787,17 +1788,14 @@ public class PrCommands implements SnapshotCache {
         return now == null ? run : now;
     }
 
-    /**
-     * The verdict of the run is in: the commander is mentioned in a new comment that has it — the verdict comment of
-     * "Comment my runs' verdicts", or else one that says it is ready — and the story goes, so the run leaves one
-     * comment of the checker in the PR. The checkstyle autofix's note, which says what was pushed to the commander's
-     * branch, moves into that comment. Each step that does not go in now is tried again at the next look.
-     */
-    private void finishWithVerdict(CommandRun run) {
+    /** Reuse the automatic verdict when one went out. Keep the story until its verdict and autofix note are in. */
+    private void finishWithVerdict(CommandRun run, StandingVisas.GhActor actor) {
         CommandRun now = current(run);
         if (now.readyId() == 0) {
             java.util.OptionalLong verdict = standing.verdictCommentId(now.username(), now.pr(), now.buildId());
-            long ready = verdict.isEmpty() ? postReady(now) : withNote(now, verdict.getAsLong());
+            // Post to PR can already have put a preliminary verdict in the thread while the waves were running.
+            long ready = verdict.isPresent() && standing.ghOn(now.username())
+                ? withNote(now, actor, verdict.getAsLong()) : postRunAllVerdict(now, actor);
             if (ready == 0)
                 return;
 
@@ -1805,55 +1803,52 @@ public class PrCommands implements SnapshotCache {
             if (now == null)
                 return;
         }
-        if (now.narrationId() == 0 || removeStory(now))
-            stopNarrating(now);
+        finishStory(now);
     }
 
-    /** Says in a new comment that the verdict of the run is ready; its id, 0 when it did not go in now. */
-    private long postReady(CommandRun run) {
-        String login = standing.ghLoginOf(run.username());
-        String body = (login == null || login.isBlank() ? "The verdict of a `/run-all`" : "@" + login
-            + " the verdict of your `/run-all`") + " is ready: RunAll [" + run.buildId() + "](" + tcBaseUrl + "/build/"
-            + run.buildId() + ") — " + verdictLink(run, run.pr(), "see the verdict") + "."
-            + (standing.visaOn(run.username()) && standing.settledWithoutTicket(run.buildId())
-                ? " No JIRA visa: the PR title names no IGNITE ticket."
-                : standing.visaWaiting(run.username(), run.pr(), run.buildId()).map(line -> " " + line).orElse(""))
-            + " · " + VisaService.COMMANDS_LINK
-            + (run.note() == null ? "" : "\n\n" + run.note());
-        if (readsAsCommand(body))
-            throw new IllegalStateException("the checker must never post a comment that reads as a command");
-
+    /** The command itself owes a verdict even when its author has turned off automatic comments. */
+    private long postRunAllVerdict(CommandRun run, StandingVisas.GhActor actor) {
+        int pr = run.pr();
         try {
-            GithubClient.PostedComment c = github.appComment(run.pr(), run.username(), body);
+            Optional<AnalysisResult> result = standing.asUser(run.username(),
+                () -> standing.commandVerdict(actor.tcToken(), pr, run.buildId()));
+            Optional<StandingVisas.RunEnd> ended = standing.runEnd(pr, run.buildId());
+            if (ended.isPresent()) {
+                end(run, endLine(ended.get(), pr));
 
-            return c == null ? 0 : c.id();
-        }
-        catch (GithubClient.WriteDeferred e) {
-            log.info("the verdict notice of RunAll {} on PR {} waits: {}", run.buildId(), run.pr(), e.getMessage());
+                return 0;
+            }
+            if (result.isEmpty())
+                return 0;
 
-            return 0;
+            GithubClient.PullState pull = github.pullState(pr).orElseThrow();
+            if (!pull.open() || pull.merged()) {
+                end(run, endLine(new StandingVisas.RunEnd(0, pull.merged()), pr));
+
+                return 0;
+            }
+            CommandRun live = watching.get(run.commentId());
+            if (live == null || live.ending() != null || pull.head() == null)
+                return 0;
+
+            return standing.postCommandVerdict(actor, result.get(), pull.head(), run.note());
         }
         catch (RuntimeException e) {
-            log.warn("the verdict notice of RunAll {} on PR {} failed, tried again later: {}", run.buildId(), run.pr(),
-                e.toString());
+            log.warn("the verdict of RunAll {} on PR {} waits for the next look: {}", run.buildId(), pr, e.toString());
 
             return 0;
         }
     }
 
-    /**
-     * The verdict comment of the run, with the autofix's note added at its end when the run has one: its id, 0 when
-     * the note did not go in now. A verdict comment GitHub no longer has gives way to a new comment that the verdict is
-     * ready.
-     */
-    private long withNote(CommandRun run, long verdict) {
+    /** Add the autofix note once. If GitHub lost the comment, restore the full verdict with the note. */
+    private long withNote(CommandRun run, StandingVisas.GhActor actor, long verdict) {
         if (run.note() == null)
             return verdict;
 
         try {
             Optional<String> body = github.commentBody(verdict);
             if (body.isEmpty())
-                return postReady(run);
+                return postRunAllVerdict(run, actor);
             if (body.get().contains(run.note()))
                 return verdict;
 
@@ -1991,6 +1986,12 @@ public class PrCommands implements SnapshotCache {
      */
     void clock(LongSupplier time) {
         clock = time;
+    }
+
+    /** The PR page can tell a command author to wait for the verdict even with automatic posting turned off. */
+    public boolean awaitsComment(int pr, long build) {
+        return watching.values().stream().anyMatch(r -> r.repo() == null && r.pr() == pr && r.buildId() == build
+            && r.ending() == null && r.readyId() == 0);
     }
 
     public List<ClientSpec> clientProjects() {

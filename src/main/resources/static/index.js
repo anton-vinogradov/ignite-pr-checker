@@ -108,18 +108,22 @@ function sayAloud(text) {
     requestAnimationFrame(() => { el.textContent = text; });
 }
 function show(view) {
-    $('loginView').classList.toggle('hidden', view !== 'login');
+    const guest = view === 'login';
+    const snapshot = view === 'snapshot';
+    $('publicView').classList.toggle('hidden', !guest && !snapshot);
+    $('loginView').classList.toggle('hidden', !guest);
     $('analyzeView').classList.toggle('hidden', view !== 'analyze');
     $('settingsPanel').classList.toggle('hidden', view !== 'settings');
-    $('session').classList.toggle('hidden', view === 'login');
+    $('session').classList.toggle('hidden', guest);
     // The settings need a signed-in user: shown before login, the button could only answer "Unauthorized".
-    $('settingsBtn').classList.toggle('hidden', view === 'login');
-    if (view === 'login') paintLoginPr();
+    $('settingsBtn').classList.toggle('hidden', guest);
+    if (guest) paintLoginPr();
+    publicRequest++;
+    if (guest || snapshot) showPublicPage(guest, publicRequest);
     paintTab();
 }
 
-// Someone arriving from a PR's "live progress & verdict" link must see which PR the form is for,
-// and where to read the verdict without an account.
+// The login form names the PR even when the checker has no verdict for it.
 function paintLoginPr() {
     if (settingsPage()) {
         $('loginPr').classList.add('hidden');
@@ -148,15 +152,11 @@ function paintLoginPr() {
     }
     if (!pr) return;
     $('loginPrHead').textContent = compositeProject(repo)
-        ? T('Log in to see {0} PR #{1}: which test failures are its own, and how its build chain is going.',
-            clientLanguage(repo), pr)
+        ? T('Log in to manage the build chain for {0} PR #{1}.', clientLanguage(repo), pr)
         : repo
-        ? T('Log in to see {0} client PR #{1}: which test failures are its own, and how its runs are going.',
-            clientLanguage(repo), pr)
-        : T`Log in to see PR #${pr}: which test failures are its own, and how its runs are going.`;
-    const open = `<a href="${esc(prUrlOf(pr, repo))}" target="_self" rel="noopener">${T`open #${esc(pr)} on GitHub`}</a>`;
-    $('loginPrNote').innerHTML = T('No ci2 account? The verdict may also be posted as a comment on the pull request — '
-        + '{0}.', open);
+        ? T('Log in to manage runs for {0} client PR #{1}.', clientLanguage(repo), pr)
+        : T('Log in to manage runs for PR #{0}.', pr);
+    $('loginPrNote').innerHTML = `<a href="${esc(prUrlOf(pr, repo))}">${T`open #${esc(pr)} on GitHub`}</a>`;
 }
 
 // A 401 is the guard: no session, TeamCity refusing the saved token, or this browser's login ended. The last two must
@@ -168,10 +168,8 @@ async function loggedOut(r) {
         await api('/api/logout', { method: 'POST' }).catch(() => {});
     if (body.tokenRejected || body.sessionEnded)
         loginMsg(tr(body.error), body.tokenRejected);
-    if (repoFromUrl() !== null) {
-        await useLanguage(null);
-        await configReady;
-    }
+    await useLanguage(new URLSearchParams(location.search).get('lang') === 'ru' ? 'ru' : null);
+    if (repoFromUrl() !== null) await configReady;
     signedOut();
 }
 
@@ -190,6 +188,7 @@ function signedOut() {
     brokenMaster = null;
     useLanguage(null);
     stopRunsPoll();
+    selectedPr = null;
     canAdmin = false;
     $('updateBtn').classList.add('hidden');
     showUpdateNotes(null);
@@ -199,6 +198,165 @@ function signedOut() {
 function prUrl(number) { return 'https://github.com/' + githubRepo + '/pull/' + number; }
 function prUrlOf(number, repo) {
     return repo === null ? prUrl(number) : clientMode(repo) ? 'https://github.com/' + clientMode(repo).repo + '/pull/' + number : '';
+}
+
+// An explicit build must never fall back to the current interactive analysis, even for a signed-in reader.
+function pinnedVerdict(query = new URLSearchParams(location.search)) {
+    return query.has('build') || query.has('sha');
+}
+
+function publicVerdictPath(repo, pr, query) {
+    if (!Number.isInteger(pr) || pr <= 0 || pr > 2147483647 || query.getAll('pr').length !== 1) return null;
+    const params = new URLSearchParams({ project: repo || 'ignite', pr });
+    if (pinnedVerdict(query)) {
+        const build = query.get('build');
+        if (query.getAll('build').length !== 1 || !/^[1-9]\d{0,17}$/.test(build)) return null;
+        params.set('build', build);
+        if (query.has('sha')) {
+            if (query.getAll('sha').length !== 1 || !/^[a-f0-9]{40}$/i.test(query.get('sha'))) return null;
+            params.set('sha', query.get('sha').toLowerCase());
+        }
+    }
+    return '/api/public/verdict?' + params;
+}
+
+// Both reads are independent. A closed PR can have a verdict, and a slow GitHub list must not hold it up.
+let publicRequest = 0;
+async function showPublicPage(guest, request) {
+    const repo = repoFromUrl(), pr = prFromUrl(), query = new URLSearchParams(location.search);
+    const available = !settingsPage() && projectAvailable(repo);
+    const pane = $('publicPane'), nav = $('publicNav'), output = $('publicVerdict');
+    pane.classList.toggle('hidden', !available);
+    nav.classList.toggle('hidden', !available);
+    output.classList.toggle('hidden', !available || !pr && !pinnedVerdict(query));
+    if (!available) return;
+
+    pane.open = !pr || !matchMedia('(max-width: 768px)').matches;
+    const russian = guest && LANG === 'ru';
+    const current = number => prAddress(number, repo) + (russian ? '&lang=ru' : '');
+    const links = [];
+    if (pinnedVerdict(query) && pr)
+        links.push('<a href="' + esc(current(pr)) + '">' + T('Open current PR') + '</a>');
+    if (guest) {
+        if (pr) links.push('<a href="#token">' + T('Log in') + '</a>');
+        else links.push('<span>' + T('Choose a PR to read its saved verdict without logging in.') + '</span>');
+        const lang = new URLSearchParams(query);
+        lang.set('lang', russian ? 'en' : 'ru');
+        links.push('<a href="' + esc(projectPath(repo) + '?' + lang) + '">' + (russian ? 'English' : 'Русский') + '</a>');
+    }
+    nav.innerHTML = links.join('');
+    const list = $('publicPrList');
+    list.innerHTML = '<li class="pr-none muted">' + T('Loading the PRs…') + '</li>';
+    let info, response;
+    const paint = () => {
+        if (request !== publicRequest || output.classList.contains('hidden')) return;
+        const title = pr ? '<h1><a href="' + esc(prUrlOf(pr, repo)) + '">PR #' + esc(pr) + '</a> '
+            + esc(info?.title) + '</h1>' : '';
+        output.innerHTML = title + publicVerdictHtml(response, info, query, repo, pr);
+    };
+    publicRead(prApi('prs', null, repo)).then(({ body }) => {
+        if (request !== publicRequest) return;
+        const prs = Array.isArray(body) ? body : [];
+        list.innerHTML = prs.map(p => prRow({ ...p, triggeredBy: null }, repo, current(p.number), p.number === pr))
+            .join('') || '<li class="pr-none muted">'
+            + (Array.isArray(body) ? T('No open PRs.') : T('Could not load open PRs. Reload the page to try again.')) + '</li>';
+        info = prs.find(p => p.number === pr);
+        paint();
+    });
+    if (output.classList.contains('hidden')) return;
+    paint();
+    const path = publicVerdictPath(repo, pr, query);
+    response = path ? await publicRead(path) : { status: 404 };
+    paint();
+}
+
+async function publicRead(path) {
+    try {
+        const r = await api(path);
+        return { status: r.status, body: r.ok ? await r.json() : null };
+    } catch {
+        return { status: 0 };
+    }
+}
+
+function publicVerdictHtml(response, info, query, repo, pr) {
+    if (!response) return '<p class="busy">' + T('Loading the saved verdict…') + '</p>';
+    const { status, body: v } = response;
+    const pinned = pinnedVerdict(query);
+    const running = info?.run ? '<p class="notice">' + (pinned
+        ? T('A run is in progress for this PR. This page shows the linked build.')
+        : T('A run is in progress for this PR. Reload later for an updated verdict.'))
+        + '</p>' : '';
+    if (status === 404 && !pinned)
+        return running || '<p>' + T('No saved verdict yet for this PR.') + '</p>';
+    if (status !== 404 && !v)
+        return '<p class="err">' + T('Could not load the saved verdict. Reload the page to try again.') + '</p>';
+    if (!v || v.project !== (repo || 'ignite') || v.pr !== pr || pinned && String(v.buildId) !== query.get('build')
+        || query.has('sha') && v.revision?.toLowerCase() !== query.get('sha').toLowerCase())
+        return '<p class="notice">' + T('The verdict for this build and commit is unavailable.') + '</p>';
+
+    const suite = repo ? clientSuiteFor(repo) : 'RunAll';
+    const build = publicBuildLink(v.tcBase, v.buildId, suite + ' #' + v.buildId);
+    const commit = v.revision ? 'SHA <code>' + esc(v.revision) + '</code>' : T('Commit unknown');
+    let html = '<p>' + build + ' · ' + commit + '</p>';
+    const timing = [];
+    if (v.finishedAt) timing.push(T('Run finished {0}', fmtDay(v.finishedAt * 1000)));
+    if (v.computedAt) timing.push(T('Verdict saved {0}', fmtDay(v.computedAt)));
+    html += '<p class="muted">' + esc(timing.join(' · ')) + '</p>' + running;
+    const known = /^[a-f0-9]{40}$/i.test(v.revision) && /^[a-f0-9]{40}$/i.test(info?.headSha);
+    const outdated = known && v.revision.toLowerCase() !== info.headSha.toLowerCase();
+    if (outdated)
+        html += '<p class="notice">' + T('This verdict is for an older commit. The PR is now at {0}.', esc(info.headSha)) + '</p>';
+    if (v.mixed) html += '<p class="notice">' + T('This run includes suites from different commits.') + '</p>';
+    if (v.interrupted) html += '<p class="notice">' + T('The run was interrupted. Only partial results are available.') + '</p>';
+    if (v.incomplete === true)
+        html += '<p class="notice">' + T('TeamCity returned only part of the data. This verdict is preliminary.') + '</p>';
+    const confirmed = known && !outdated && !info.run && v.incomplete !== true;
+    const master = repo === null && confirmed && v.onlyMasterFailures === true;
+    html += publicHeading(v, confirmed, master);
+    html += '<p>' + T('Suites run: {0} · Reused: {1}', esc(v.suitesRan), esc(v.suitesReused)) + '</p>';
+    const broken = master ? T('Suites with the same problem on master') : T('Broken suites');
+    for (const [key, label] of [['blockers', T('Blockers')], ['brokenSuites', broken],
+        ['watch', T('Tests to watch')], ['unverified', T('Unverified failures')],
+        ['shrunkSuites', T('Fewer tests than master')], ['cancelledSuites', T('Cancelled suites')],
+        ['filtered', T('Filtered failures')]]) {
+        const rows = v[key];
+        if (rows?.length) html += publicGroup(label, rows, v.tcBase, key !== 'filtered');
+    }
+    return html;
+}
+
+function publicHeading(v, confirmed, master) {
+    if (master)
+        return '<h2 class="rev-ok">' + T('No blockers found') + '</h2>' + masterFailureDetails(v.brokenSuites.length);
+    if (v.standing === 'CLEAN')
+        return confirmed ? '<h2 class="rev-ok">' + T('✓ No blockers') + '</h2>'
+            : '<h2 class="rev-stale">' + T('No blockers found in this run') + '</h2>';
+    if (v.standing === 'BLOCKERS') return '<h2 class="delta-new">' + T('Blockers found') + '</h2>';
+    if (v.standing === 'WATCH') return '<h2 class="rev-stale">' + T('Tests to watch') + '</h2>';
+    return '<h2 class="rev-stale">' + T('No blockers found — not proven clean') + '</h2>';
+}
+
+function publicBuildLink(base, id, label) {
+    if (!/^https?:\/\//i.test(base) || !Number.isSafeInteger(id) || id <= 0) return esc(label);
+    return '<a href="' + esc(base + 'build/' + id) + '">' + esc(label) + '</a>';
+}
+
+function publicGroup(label, rows, base, open) {
+    const groups = new Map();
+    for (const row of rows) {
+        const key = JSON.stringify([row.suiteBuildId, row.suiteName]);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+    }
+    let html = '<details' + (open ? ' open' : '') + '><summary>' + label + ' (' + rows.length + ')</summary>';
+    for (const entries of groups.values()) {
+        const { suiteBuildId, suiteName } = entries[0];
+        html += '<p><b>' + publicBuildLink(base, suiteBuildId, suiteName || T('Unknown suite')) + '</b></p>';
+        const items = entries.map(row => [row.name, tr(row.reason)].filter(Boolean).map(esc).join(' — ')).filter(Boolean);
+        if (items.length) html += '<ul><li>' + items.join('</li><li>') + '</li></ul>';
+    }
+    return html + '</details>';
 }
 
 // The page's address of a PR, and the server's path of what the page asks about it.
@@ -573,14 +731,14 @@ function prLine(p, repo) {
 // A row of the list: its first line, and the title without the key under it. The link's title and data-title keep the
 // whole title: the head and the visa take the key from there. A client project's row keeps its repository in the link
 // and dataset.
-function prRow(p, repo = null) {
+function prRow(p, repo = null, href = prAddress(p.number, repo), selected = false) {
     const title = p.title || '';
     const key = title.match(TITLE_KEY);
     const rest = key ? title.slice(key[0].length) : '';
     const of = repo ? ` data-repo="${repo}"` : '';
     return `
-        <li data-num="${esc(p.number)}"${of} data-url="${esc(p.url)}" data-title="${esc(title)}">
-            <a class="pr-link" href="${prAddress(esc(p.number), repo)}" data-num="${esc(p.number)}"${of} title="${esc(title)}">
+        <li data-num="${esc(p.number)}"${of} data-url="${esc(p.url)}" data-title="${esc(title)}"${selected ? ' class="sel"' : ''}>
+            <a class="pr-link" href="${esc(href)}" data-num="${esc(p.number)}"${of} title="${esc(title)}">
             <span class="pr-line">${prLine(p, repo)}</span>
             <span class="pr-ttl">${esc(rest || title)}</span></a>
         </li>`;
@@ -1511,6 +1669,10 @@ async function enterApp(username, linked) {
             loadJournal();
             if (loaded && !showLinkOutcome()) focusSettingsSection();
         }
+        return;
+    }
+    if (pinnedVerdict()) {
+        show('snapshot');
         return;
     }
     resetPrTabs(linked);
@@ -2484,6 +2646,12 @@ function masterOnlyVerdict(res) {
         && !['closed', 'replaced', 'cancelled', 'gone'].includes(phaseNow.reason);
 }
 
+function masterFailureDetails(n) {
+    const cause = n === 1 ? T('1 suite gave no result. Its latest analysed run on master had the same kind of failure.')
+        : T('{0} suites gave no result. Their latest analysed runs on master had the same kinds of failures.', n);
+    return `<p>${esc(cause)}</p><p><strong>${esc(T('Nothing to fix or re-run for this PR.'))}</strong></p>`;
+}
+
 // The verdict card's heading and the lines under it, by the standing: the words of the PR comment and the visa.
 // "✓ No blockers" is earned, not automatic: only a clean standing gets it, the one that gets ✓ in the PR list.
 function renderVerdictHead(res) {
@@ -2500,10 +2668,7 @@ function renderVerdictHead(res) {
     if (master) {
         $('verdictText').textContent = T('No blockers found');
         $('verdictHelp').title = T('Master had the same kinds of failures. This run did not verify the affected suites.');
-        const n = res.brokenSuites.length;
-        const cause = n === 1 ? T('1 suite gave no result. Its latest analysed run on master had the same kind of failure.')
-            : T('{0} suites gave no result. Their latest analysed runs on master had the same kinds of failures.', n);
-        $('verdictLines').innerHTML = `<p>${esc(cause)}</p><p><strong>${esc(T('Nothing to fix or re-run for this PR.'))}</strong></p>`;
+        $('verdictLines').innerHTML = masterFailureDetails(res.brokenSuites.length);
         return;
     }
     $('verdictText').textContent = verdictTitle(res, standing);
@@ -3923,10 +4088,8 @@ $('statusForce').onclick = () => {
     if (forcedRun && isOpen(forcedRun.pr, forcedRun.repo)) doTrigger('trigger', forcedRun.top, $('statusForce'), true);
 };
 
-// The verdict of a run goes to JIRA as its visa and to the PR as its verdict comment: from the options of whoever
-// started the run, or from Post to JIRA and Post to PR here. The verdict card has a group for each under its steps, "Verdict to
-// JIRA: …" and "to PR: …". A group says ✓ posted with a link to the comment, auto when final while the starter's
-// option still posts it, or has a button: Post, or Update for a comment the press edits, grey while it cannot post.
+// The starter's options can post a JIRA visa or a verdict comment. A PR command always schedules the comment.
+// Each group links to the post, says "auto when final" while waiting, or offers a Post or Update button.
 // The server says whether the comment a press would edit still says what the verdict says (`current`): while it
 // does, ✓ posted stands alone; once it does not, the group says "posted, verdict changed" next to Update; where the
 // server cannot tell, as for a comment kept before it kept what comments say, ✓ posted has its Update as before.
@@ -4288,8 +4451,8 @@ $('visaPost').onclick = postVisa;
 $('visaPostWhy').onclick = () => showPostHint(VISA_GROUP, 'hint');
 
 // Post to PR puts the verdict of the run on screen into the PR now, as a comment of the checker's GitHub account. A run
-// has one verdict comment: a press updates the one the checker knows of the run, from Post my runs' verdicts in the PR
-// or from an earlier press (PostToPrController on the server). It waits for the final verdict, as Post to JIRA does,
+// has one verdict comment. A press updates it whether a command, a setting or an earlier press created it.
+// It waits for the final verdict, as Post to JIRA does,
 // and for a checker that can write to GitHub; the ? of its group says what keeps it off.
 const PR_POST_OFF = {
     none: phrase('This checker has no GitHub account to write with (GITHUB_TOKEN), so it cannot post to the PR. Its '
@@ -4341,17 +4504,13 @@ function paintPrPost(res) {
     paintPostGroup(PR_GROUP, why === null ? null : prGroup(res, c, why));
 }
 
-// What the PR's group shows for the run on screen. The server says whether Post my runs' verdicts in the PR of
-// whoever started the run still posts the comment (`auto`): no button then until the verdict is final.
+// Both a PR command and the starter's posting preference can schedule a comment.
 function prGroup(res, c, why) {
     const auto = !c.url && c.auto && !verdictFinal(res);
     const fresh = !!c.url && c.current === true, changed = !!c.url && c.current === false;
     const say = c.url ? [T('The verdict comment of this run is in the PR'), postedNote(fresh, changed)]
             .filter(Boolean).join('. ')
-        : !auto ? ''
-        : c.mine ? T('The verdict will be posted to the PR when the run settles: Post my runs\' verdicts in the PR is '
-            + 'on in {0}', settingsLink('teamcity'))
-        : T('{0}, who started this run, has Post my runs\' verdicts in the PR on', esc(c.starter || ''));
+        : auto ? T('The checker will post the final verdict in the PR automatically.') : '';
     return postGroup(c.url ? postedMark(c.url, T('Opens the comment on GitHub.'), changed)
             : auto ? T('auto when final') : '',
         auto || fresh ? null : c.url ? 'update' : 'post', why ? T(PR_POST_OFF[why]) : '', say,
@@ -5147,7 +5306,8 @@ $('refreshBtn').onclick = refresh;
 window.addEventListener('popstate', () => {
     if (settingsPage()) return;
     if ($('analyzeView').classList.contains('hidden')) {
-        paintLoginPr();
+        if (!$('publicView').classList.contains('hidden'))
+            show($('loginView').classList.contains('hidden') ? 'snapshot' : 'login');
         return;
     }
     const pr = prFromUrl();

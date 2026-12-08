@@ -1,0 +1,209 @@
+package com.github.igniteprchecker.analysis;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.github.igniteprchecker.ServiceMapper;
+import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.BrokenSuite;
+import com.github.igniteprchecker.analysis.model.CancelledSuite;
+import com.github.igniteprchecker.analysis.model.TestVerdict;
+import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.config.GithubProperties;
+import com.github.igniteprchecker.config.PythonClientProperties;
+import com.github.igniteprchecker.config.TeamcityProperties;
+import com.github.igniteprchecker.config.ThinClientProperties;
+import com.github.igniteprchecker.github.ClientRuns;
+import com.github.igniteprchecker.github.ClientSpec;
+import com.github.igniteprchecker.github.GithubClient;
+import com.github.igniteprchecker.github.ThinClients;
+import com.github.igniteprchecker.jira.ClientVerdict;
+import com.github.igniteprchecker.jira.ClientVisa;
+import com.github.igniteprchecker.jira.VisaService;
+import com.github.igniteprchecker.tc.PinnedRun;
+import com.github.igniteprchecker.tc.TcClient;
+import com.github.igniteprchecker.web.PublicVerdictController;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+class PublicVerdictsTest {
+    private static final String SHA = "a".repeat(40);
+    private static final String OTHER = "b".repeat(40);
+    private static final TeamcityProperties TC = new TeamcityProperties("https://ci2.ignite.apache.org/");
+    private static final GithubProperties GH = new GithubProperties(null, "private-token", null);
+    private static final AnalysisProperties CFG = new AnalysisProperties(null, "IgniteTests24Java8_RunAll", null, null, null, null, null);
+    private final ThinClients clients = ThinClients.defaults();
+    private final PublicVerdicts reports = new PublicVerdicts(ServiceMapper.get(), TC, GH, clients, CFG, null);
+
+    @Test
+    void aGuestCanReadASavedReportButCannotRequestAnotherAnalysis() throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new PublicVerdictController(reports)).build();
+        String path = "/api/public/verdict?project=ignite&pr=42";
+        mvc.perform(get(path)).andExpect(status().isNotFound());
+        reports.ignite(result(101, 42, SHA, false));
+        String body = mvc.perform(get(path + "&build=101&sha=" + SHA)).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        assertThat(body).contains(SHA, "BLOCKERS").doesNotContain("private-", "checkout-secret", "secret.log");
+        mvc.perform(get(path + "&build=101&sha=" + OTHER)).andExpect(status().isNotFound());
+        mvc.perform(get(path + "&build=100")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aLinkStaysWithTheRunAndRevisionEvenAfterAnotherRunOrARestart(@TempDir Path dir) throws Exception {
+        AnalysisCache cache = new AnalysisCache(CFG, ServiceMapper.get(), reports);
+        AnalysisResult first = result(100, 2, SHA, false);
+        cache.putResult(100, first);
+        cache.putResult(101, result(101, 3, OTHER, false));
+        cache.putResult(100, result(100, 1, SHA, false));
+        cache.putResult(102, result(102, 4, OTHER, true));
+        assertThat(new VisaService(TC, "https://checker.example").composeMarkdown(42, first))
+            .contains("[full verdict](https://checker.example/ignite?pr=42&build=100&sha=" + SHA + ")");
+        Path file = dir.resolve(reports.fileName());
+        reports.saveTo(file);
+        assertThat(Files.readString(file)).doesNotContain("private-", "checkout-secret", "cancelledBy",
+            "internal-path", "occurrenceId", "branchName", "secret.log");
+
+        PublicVerdicts restarted = new PublicVerdicts(ServiceMapper.get(), TC, GH, clients, CFG, null);
+        restarted.loadFrom(file);
+        assertThat(restarted.find("ignite", 42, null, null).orElseThrow().buildId()).isEqualTo(101);
+        assertThat(restarted.find("ignite", 42, 100L, SHA).orElseThrow()).satisfies(r -> {
+            assertThat(r.computedAt()).isEqualTo(2);
+            assertThat(r.blockers()).containsExactly(new PublicVerdicts.Item("Cache", 44, "Example.test()", null));
+            assertThat(r.brokenSuites()).containsExactly(new PublicVerdicts.Item("PHP", 45, null,
+                "failed to collect changes"));
+            assertThat(r.standing()).isEqualTo(Caveats.Standing.BLOCKERS);
+            assertThat(r.tcBase()).isEqualTo("https://ci2.ignite.apache.org/");
+        });
+        assertThat(restarted.find("ignite", 42, 102L, null)).isEmpty();
+        assertThat(restarted.find("ignite", 43, 100L, SHA)).isEmpty();
+        assertThat(restarted.find("ignite", 42, 100L, OTHER)).isEmpty();
+        assertThat(restarted.find("python", 42, 100L, SHA)).isEmpty();
+    }
+
+    @Test
+    void theCommitConfirmedByTeamCityOpensTheReportThatHadNoRevision() {
+        AnalysisResult run = result(100, 1, null, false);
+        reports.ignite(run);
+        VisaService visas = new VisaService(TC, "https://checker.example", GH, null, null, reports);
+
+        assertThat(visas.composeMarkdown(42, run, null, SHA)).contains("&build=100&sha=" + SHA);
+        assertThat(reports.find("ignite", 42, 100L, SHA)).isPresent();
+    }
+
+    @Test
+    void anIncompleteRecalculationCannotReplaceTheCompletedVerdict() {
+        reports.ignite(result(100, 1, SHA, false, 1));
+        assertThat(reports.find("ignite", 42, 100L, SHA).orElseThrow().incomplete()).isTrue();
+        reports.ignite(result(100, 2, SHA, false));
+        reports.ignite(result(100, 3, SHA, false, 3));
+
+        assertThat(reports.find("ignite", 42, 100L, SHA).orElseThrow().computedAt()).isEqualTo(2);
+    }
+
+    @Test
+    void anExistingAnalysisSnapshotSeedsGuestViewsWithoutAnotherCompute(@TempDir Path dir) throws Exception {
+        AnalysisCache before = new AnalysisCache(CFG, ServiceMapper.get(), reports);
+        before.putResult(100, result(100, 1, SHA, false));
+        Path file = dir.resolve(before.fileName());
+        before.saveTo(file);
+        PublicVerdicts after = new PublicVerdicts(ServiceMapper.get(), TC, GH, clients, CFG, null);
+        new AnalysisCache(CFG, ServiceMapper.get(), after).loadFrom(file);
+        assertThat(after.find("ignite", 42, 100L, SHA)).isPresent();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"python", "php", "nodejs", "extensions"})
+    void theCommandLinksTheClientCommitEvenWhenTheAnalysisNamesMaster(String key) {
+        ClientSpec spec = clients.require(key);
+        ClientRuns runs = new ClientRuns(mock(GithubClient.class), mock(TcClient.class), mock(BlockerAnalyzer.class),
+            CFG, TC, reports);
+        PinnedRun pins = new PinnedRun(spec.suite(), spec.branch(42), List.of(
+            PinnedRun.Pin.forRoot(spec.clientVcsRoot(), "refs/pull/42/head", SHA),
+            PinnedRun.Pin.forRoot(spec.igniteVcsRoot(), "refs/heads/master", OTHER)), Map.of());
+        reports.ignite(result(99, 1, OTHER, false));
+        String page = ClientRuns.pageUrl("https://checker.example", spec, 42);
+        runs.publish(spec, pins, result(100, 2, OTHER, false), null);
+        String body = runs.verdictComment(spec, "author", 42, 100, spec.suiteLabel(), pins,
+            result(100, 2, OTHER, false), null, ClientVisa.NONE, page, false);
+        assertThat(body).contains("[Full verdict](" + page + "&build=100&sha=" + SHA + ")");
+        assertThat(reports.find(key, 42, 100L, SHA)).isPresent();
+        assertThat(reports.find(key, 42, 100L, OTHER)).isEmpty();
+        assertThat(reports.find("ignite", 42, null, null).orElseThrow().buildId()).isEqualTo(99);
+
+        runs.publish(spec, pins, result(101, 3, OTHER, false), ClientVerdict.Rerun.standsIn(102));
+        String replacement = runs.verdictComment(spec, "author", 42, 101, spec.suiteLabel(), pins,
+            result(101, 3, OTHER, false), ClientVerdict.Rerun.standsIn(102), ClientVisa.NONE, page, false);
+        assertThat(replacement).contains("[Full verdict](" + page + "&build=102&sha=" + SHA + ")");
+        assertThat(reports.find(key, 42, 102L, SHA)).isPresent();
+        assertThat(reports.find(key, 42, 101L, SHA)).isEmpty();
+    }
+
+    @Test
+    void aPrivateForkNeverPublishesEvenIfAnOldPublicSnapshotRemains(@TempDir Path dir) throws Exception {
+        reports.ignite(result(100, 2, SHA, false));
+        reports.remember("php", SHA, 101, result(101, 2, SHA, false));
+        Path file = dir.resolve(reports.fileName());
+        reports.saveTo(file);
+        ThinClients local = new ThinClients(new PythonClientProperties(null, null, null, null),
+            new ThinClientProperties(new ThinClientProperties.Settings("private/php", null, null, null), null));
+        PublicVerdicts fork = new PublicVerdicts(ServiceMapper.get(), TC, GH, local, CFG, null);
+        fork.loadFrom(file);
+        fork.remember("php", SHA, 102, result(102, 3, SHA, false));
+        assertThat(fork.find("php", 42, null, null)).isEmpty();
+        assertThat(fork.find("ignite", 42, null, null)).isPresent();
+        PublicVerdicts custom = new PublicVerdicts(ServiceMapper.get(), TC,
+            new GithubProperties("private/ignite", null, null), clients, CFG, null);
+        custom.loadFrom(file);
+        custom.ignite(result(102, 3, SHA, false));
+        assertThat(custom.find("ignite", 42, null, null)).isEmpty();
+    }
+
+    @Test
+    void openingAPrivateCacheOnThePublicServerDoesNotPublishIt(@TempDir Path dir) throws Exception {
+        PublicVerdicts privateServer = new PublicVerdicts(ServiceMapper.get(),
+            new TeamcityProperties("https://internal.example.org"), GH, clients, CFG, null);
+        AnalysisCache before = new AnalysisCache(CFG, ServiceMapper.get(), privateServer);
+        before.putResult(101, result(101, 2, SHA, false));
+        assertThat(privateServer.find("ignite", 42, null, null)).isEmpty();
+        Path file = dir.resolve(before.fileName());
+        before.saveTo(file);
+        new AnalysisCache(CFG, ServiceMapper.get(), reports).loadFrom(file);
+        assertThat(reports.find("ignite", 42, null, null)).isEmpty();
+    }
+
+    @Test
+    void theNewestReportIsKeptEvenWhenItIsForAnOlderBuild() {
+        for (long id = 100; id <= 100 + PublicVerdicts.KEPT; id++)
+            reports.ignite(result(id, id, SHA, false));
+        reports.ignite(result(1, 2000, SHA, false));
+        assertThat(reports.find("ignite", 42, 1L, SHA)).isPresent();
+        assertThat(reports.find("ignite", 42, 101L, SHA)).isEmpty();
+        assertThat(reports.find("ignite", 42, null, null).orElseThrow().buildId()).isEqualTo(100 + PublicVerdicts.KEPT);
+    }
+
+    private static AnalysisResult result(long build, long at, String sha, boolean live) {
+        return result(build, at, sha, live, 0);
+    }
+
+    private static AnalysisResult result(long build, long at, String sha, boolean live, long incompleteSince) {
+        TestVerdict test = new TestVerdict(1, "/internal-path/work/1234abcd/Example.test()", "cache", 44, "Cache",
+            "private-occurrence", true, false, "private-error", "F", 1);
+        BrokenSuite broken = new BrokenSuite("php", 45, "PHP",
+            List.of("Failed to collect changes: checkout-secret"), 0, 10);
+        CancelledSuite cancelled = new CancelledSuite("basic", 46, "Basic", "secret.log", "private-login",
+            false, 1, null);
+        return new AnalysisResult(42, build, "private-branch", at, List.of(test), List.of(), List.of(),
+            List.of(broken), List.of(), 10, 0, true, 1, live, 0, 0, 0, 1, 0, List.of(), List.of(cancelled),
+            List.of(test), incompleteSince, sha, 0);
+    }
+}

@@ -33,8 +33,7 @@ class ClientVerdictTest {
             + "(https://github.com/apache/ignite/commit/1f2e3d4c5b6a).\n\n"
             + "✅ **No blockers** — no test failed.\n\n"
             + "<sub>This run uses Ignite master at the commit above. If this PR needs an Ignite change that is not in"
-            + " that commit, the run tests this PR without that change. What each label means and what to do: [verdict"
-            + " glossary](" + VisaService.GLOSSARY + ") · " + VisaService.COMMANDS_LINK + "</sub>");
+            + " that commit, the run tests this PR without that change.</sub>" + VisaService.HELP);
     }
 
     /**
@@ -54,10 +53,9 @@ class ClientVerdictTest {
             List.of(shared), List.of()), null, ClientVisa.NONE);
 
         assertThat(clean).contains("against Ignite master at [`1f2e3d4`](https://github.com/apache/ignite/commit/"
-            + "1f2e3d4c5b6a). The checker's page shows this verdict and the PR's runs: [Ignite PR Checker]"
-            + "(https://checker.example/python?pr=69).\n\n✅ **No blockers**");
-        assertThat(failed).contains(". The checker's page shows each failed test with its failure message: [Ignite PR"
-            + " Checker](https://checker.example/python?pr=69).\n\n");
+            + "1f2e3d4c5b6a). [Full verdict]"
+            + "(https://checker.example/python?pr=69&build=9424005).\n\n✅ **No blockers**");
+        assertThat(failed).contains(". [Full verdict](https://checker.example/python?pr=69&build=9424005).\n\n");
         assertThat(ClientVerdict.wiki("https://ci2.example/", run, result(List.of(), List.of(shared), List.of()), null))
             .doesNotContain("checker.example");
     }
@@ -126,7 +124,7 @@ class ClientVerdictTest {
                 + " 100 master runs; failed the only run on this branch")
             .contains("\n- `tests/test_examples.py::test_example_2` —")
             .contains("**29 failing tests are not blamed on this PR.** [The checker's page]"
-                + "(https://checker.example/python?pr=69) lists them with their reasons.\n\n")
+                + "(https://checker.example/python?pr=69&build=9424794) lists them.\n\n")
             .doesNotContain("tests/test_sql.py");
         assertThat(ClientVerdict.wiki("https://ci2.example/", run, r, null))
             .contains("*29 failing tests are not blamed on this PR:*\n- {{tests/test_sql.py::test_0}} — pre-existing:")

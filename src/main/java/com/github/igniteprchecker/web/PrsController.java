@@ -2,6 +2,7 @@ package com.github.igniteprchecker.web;
 
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
 import com.github.igniteprchecker.analysis.Caveats;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrSummary;
 import com.github.igniteprchecker.jira.StandingVisas;
@@ -30,22 +31,26 @@ public class PrsController {
 
     private final StandingVisas visas;
 
+    private final PublicVerdicts published;
+
     public PrsController(GithubClient github, BlockerAnalyzer analyzer, AuthInterceptor auth, YourPrs yours,
-        StandingVisas visas) {
+        StandingVisas visas, PublicVerdicts published) {
         this.github = github;
         this.analyzer = analyzer;
         this.auth = auth;
         this.yours = yours;
         this.visas = visas;
+        this.published = published;
     }
 
     @GetMapping("/prs")
     public List<PrSummary> prs(HttpServletRequest req) {
         boolean signedIn = auth.signedIn(req).isPresent();
 
-        return github.openPrs().stream()
-            .map(p -> listed(p, signedIn ? analyzer.triggeredBy(p.number()) : null))
-            .toList();
+        if (!signedIn && !published.supports("ignite"))
+            return List.of();
+
+        return github.openPrs().stream().map(p -> listed(p, signedIn)).toList();
     }
 
     /**
@@ -53,8 +58,8 @@ public class PrsController {
      * rows follow their runs: the answer comes from the checker's memory, and neither GitHub nor TeamCity is asked.
      */
     @GetMapping("/run-steps")
-    public Map<Integer, PrSummary.RunStep> runSteps() {
-        return visas.runSteps();
+    public Map<Integer, PrSummary.RunStep> runSteps(HttpServletRequest req) {
+        return published.supports("ignite") || auth.signedIn(req).isPresent() ? visas.runSteps() : Map.of();
     }
 
     /** The PRs of the tabs Mine and Involved, badged as {@link #prs} badges them. */
@@ -66,12 +71,25 @@ public class PrsController {
     }
 
     private List<PrSummary> badged(List<PrSummary> prs) {
-        return prs == null ? null : prs.stream().map(p -> listed(p, analyzer.triggeredBy(p.number()))).toList();
+        return prs == null ? null : prs.stream().map(p -> listed(p, true)).toList();
     }
 
-    private PrSummary listed(PrSummary p, String triggeredBy) {
-        PrSummary.RunStep run = visas.runStep(p.number()).orElse(null);
+    private PrSummary listed(PrSummary p, boolean signedIn) {
+        String triggeredBy = signedIn ? analyzer.triggeredBy(p.number()) : null;
         Caveats.Glance g = analyzer.glance(p.number());
+        if (!signedIn && g == null)
+            g = publishedGlance(published, "ignite", p.number());
+
+        return badge(p, triggeredBy, g, visas.runStep(p.number()).orElse(null));
+    }
+
+    /** The public report can outlive the analysis cache. Compare its tested revision with the listed head, too. */
+    static Caveats.Glance publishedGlance(PublicVerdicts published, String project, int pr) {
+        return published.find(project, pr, null, null).map(r -> new Caveats.Glance(r.blockers().size(),
+            r.watch().size(), !r.incomplete() && r.standing() == Caveats.Standing.CLEAN, r.revision())).orElse(null);
+    }
+
+    static PrSummary badge(PrSummary p, String triggeredBy, Caveats.Glance g, PrSummary.RunStep run) {
         if (g == null)
             return new PrSummary(p.number(), p.title(), p.url(), triggeredBy, null, null, p.headSha(), null, run);
 

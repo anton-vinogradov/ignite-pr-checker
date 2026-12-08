@@ -22,7 +22,6 @@ import com.github.igniteprchecker.config.SessionProperties;
 import com.github.igniteprchecker.config.TeamcityProperties;
 import com.github.igniteprchecker.jira.JiraClient;
 import com.github.igniteprchecker.jira.StandingVisas;
-import com.github.igniteprchecker.jira.VisaService;
 import com.github.igniteprchecker.persist.TokenScrub;
 import com.github.igniteprchecker.session.SessionCodec;
 import com.github.igniteprchecker.style.StyleFixService;
@@ -59,6 +58,8 @@ class StoryWhileTheTokenIsGoneTest {
     private final GithubClient github = AppWriting.github();
 
     private final TcClient tc = mock(TcClient.class);
+
+    private final BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
 
     private final ObjectMapper mapper = Jackson2Defaults.mapper();
 
@@ -113,10 +114,10 @@ class StoryWhileTheTokenIsGoneTest {
         commands.updateEtas();
 
         after.tcTokenAccepted("author", "tc-2");
-        when(tc.getBuildState("tc-2", RUN)).thenReturn(build("finished", "SUCCESS"));
+        CommandVerdicts.finished(github, tc, analyzer, "tc-2", PR, build("finished", "SUCCESS"));
         commands.updateEtas();
 
-        verify(github).appComment(eq(PR), eq("author"), contains("@Author the verdict of your `/run-all` is ready"));
+        verify(github).appComment(eq(PR), eq("author"), contains("@Author ✅ **No blockers**"));
         verify(github).appDelete(PR, "author", 77L);
     }
 
@@ -141,10 +142,10 @@ class StoryWhileTheTokenIsGoneTest {
         commands.updateEtas();
 
         restored.tcTokenOffered("author", "tc-2");
-        when(tc.getBuildState("tc-2", RUN)).thenReturn(build("finished", "SUCCESS"));
+        CommandVerdicts.finished(github, tc, analyzer, "tc-2", PR, build("finished", "SUCCESS"));
         commands.updateEtas();
 
-        verify(github).appComment(eq(PR), eq("author"), contains("@Author the verdict of your `/run-all` is ready"));
+        verify(github).appComment(eq(PR), eq("author"), contains("@Author ✅ **No blockers**"));
     }
 
     /** A file of an earlier version names no key, so a token it cannot read is called damaged. */
@@ -200,7 +201,7 @@ class StoryWhileTheTokenIsGoneTest {
 
     private StandingVisas standing(String secret) {
         return new StandingVisas(mapper, new SessionCodec(new SessionProperties(false, secret), mapper), tc, github,
-            mock(BlockerAnalyzer.class), mock(JiraClient.class), mock(VisaService.class), mock(RerunTracker.class),
+            analyzer, mock(JiraClient.class), CommandVerdicts.VISAS, mock(RerunTracker.class),
             mock(Warmer.class), mock(PendingCommits.class));
     }
 

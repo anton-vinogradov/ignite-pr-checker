@@ -232,6 +232,30 @@ class ContextStartsTest {
         assertThat(app).containsEntry("firstCycleAt", 0);
     }
 
+    @Test
+    void malformedReportLinksNeverOpenTheLatestVerdict() {
+        String path = "/api/public/verdict?project=ignite&pr=42";
+        for (String invalid : List.of("&sha=" + "a".repeat(40), "&build=", "&build=0", "&build=101&sha=bad"))
+            assertThat(http.getForEntity(path + invalid, String.class).getStatusCode().value()).as(invalid).isEqualTo(400);
+    }
+
+    @Test
+    void aCustomInstallationNeverPublishesTestData() {
+        String path = "/api/public/verdict?project=ignite&pr=42";
+        assertThat(http.getForEntity(path, String.class).getStatusCode().value()).isEqualTo(404);
+        for (String missing : List.of("&build=100", "&build=101&sha=" + "b".repeat(40)))
+            assertThat(http.getForEntity(path + missing, String.class).getStatusCode().value()).as(missing).isEqualTo(404);
+    }
+
+    @Test
+    void viewingSavedReportsDoesNotGrantAccessToPersonalDataOrBuilds() {
+        for (String url : List.of("/api/analyze?pr=42", "/api/client/analyze?repo=php&pr=42", "/api/your-prs"))
+            assertThat(http.getForEntity(url, String.class).getStatusCode().value()).as(url).isEqualTo(401);
+        for (String url : List.of("/api/refresh", "/api/trigger", "/api/rerun-suites", "/api/client/trigger",
+            "/api/client/refresh", "/api/auto-visa-all"))
+            assertThat(http.postForEntity(url, null, String.class).getStatusCode().value()).as(url).isEqualTo(401);
+    }
+
     /** How long a user's tokens have left is theirs to see: without a login the answer is a 401. */
     @Test
     void theExpiryOfTokensNeedsALogin() {

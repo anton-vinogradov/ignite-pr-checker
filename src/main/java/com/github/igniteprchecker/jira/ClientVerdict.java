@@ -28,8 +28,7 @@ public final class ClientVerdict {
     private static final int NAME_CHARS = 200;
 
     private static final String FOOTER = "This run uses Ignite master at the commit above. If this PR needs an Ignite"
-        + " change that is not in that commit, the run tests this PR without that change. What each label means and"
-        + " what to do: ";
+        + " change that is not in that commit, the run tests this PR without that change.";
 
     private ClientVerdict() {
     }
@@ -145,14 +144,15 @@ public final class ClientVerdict {
             .append(ink.link("build " + ran, tcBase + "build/" + ran))
             .append(" ran this PR's head ").append(clientCommit(ink, run))
             .append(" against Ignite master at ").append(igniteCommit(ink, run)).append('.');
-        pageLine(ink, run, r, b);
+        String page = run.page() == null ? null : VisaService.reportUrl(run.page(), ran, run.clientSha());
+        if (page != null)
+            b.append(" ").append(ink.link("Full verdict", page)).append('.');
         b.append("\n\n");
-        body(ink, tcBase, ran, r, run.page(), run.composite(), b);
+        body(ink, tcBase, ran, r, page, run.composite(), b);
         rerunLine(ink, tcBase, run, rerun, b);
         visaLine(visa, b);
 
-        return b.append("<sub>").append(FOOTER).append(ink.link("verdict glossary", VisaService.GLOSSARY))
-            .append(" · ").append(VisaService.COMMANDS_LINK).append("</sub>").toString();
+        return b.append("<sub>").append(FOOTER).append("</sub>").append(VisaService.HELP).toString();
     }
 
     /**
@@ -175,7 +175,8 @@ public final class ClientVerdict {
         body(ink, tcBase, ran, r, null, run.composite(), b);
         rerunLine(ink, tcBase, run, rerun, b);
 
-        return b.append('_').append(FOOTER).append(ink.link("verdict glossary", VisaService.GLOSSARY)).append("._")
+        return b.append('_').append(FOOTER).append(" What each label means and what to do: ")
+            .append(ink.link("verdict glossary", VisaService.GLOSSARY)).append("._")
             .toString();
     }
 
@@ -196,7 +197,7 @@ public final class ClientVerdict {
     }
 
     /** The build the verdict names as the one that ran: the run's, or the re-run that stands in for it. */
-    private static long ran(Run run, Rerun rerun) {
+    public static long ran(Run run, Rerun rerun) {
         return rerun != null && rerun.standsIn() ? rerun.buildId() : run.buildId();
     }
 
@@ -266,7 +267,7 @@ public final class ClientVerdict {
             }
             else {
                 b.append(ink.bold(notBlamed + ".")).append(' ').append(ink.link("The checker's page", page))
-                    .append(n == 1 ? " shows it with its reason.\n\n" : " lists them with their reasons.\n\n");
+                    .append(n == 1 ? " shows it.\n\n" : " lists them.\n\n");
             }
         }
 
@@ -305,17 +306,6 @@ public final class ClientVerdict {
                 .append(". This verdict counts the first run only.");
         }
         b.append("\n\n");
-    }
-
-    /** The sentence on where the checker's page of the PR shows the verdict; none when the verdict does not link it. */
-    private static void pageLine(Ink ink, Run run, AnalysisResult r, StringBuilder b) {
-        if (run.page() == null)
-            return;
-
-        boolean failed = Stream.of(r.blockers(), r.watch(), r.unverified(), r.filtered()).anyMatch(l -> !l.isEmpty());
-        b.append(failed ? " The checker's page shows each failed test with its failure message: "
-                : " The checker's page shows this verdict and the PR's runs: ")
-            .append(ink.link("Ignite PR Checker", run.page())).append('.');
     }
 
     /** What became of the run's visa, for the commander; nothing when their option does not act on the run. */

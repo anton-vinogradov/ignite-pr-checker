@@ -1513,6 +1513,72 @@ public class StandingVisas implements SnapshotCache {
         }
     }
 
+    /** A fresh verdict for the commanded chain, after its automatic waves, if it is still the PR's run. */
+    public Optional<AnalysisResult> commandVerdict(String token, int pr, long buildId) {
+        if (runEnd(pr, buildId).isPresent() || !latestChain(token, pr, buildId))
+            return Optional.empty();
+
+        AnalysisResult res = analyzer.analyzeAfterNow(token, pr, buildId);
+        if (res.prNumber() != pr || res.buildId() != buildId || res.finishedAt() <= 0 || res.mergedAt() != 0)
+            return Optional.empty();
+
+        // A new RunAll may have started or finished while the checker was reading this chain's suites.
+        long newer = newerRunGoing(pr, buildId, res, token);
+        if (newer > buildId)
+            newestSeen.merge(pr, newer, Math::max);
+        if (newer > buildId || res.live() || analyzer.stillRetrying(res) || !latestChain(token, pr, buildId))
+            return Optional.empty();
+
+        return Optional.of(res);
+    }
+
+    private boolean latestChain(String token, int pr, long buildId) {
+        long latest = tc.findRunAllBuildForPr(token, pr).map(TcModel.Build::id).orElse(0L);
+        if (latest > buildId)
+            newestSeen.merge(pr, latest, Math::max);
+
+        return latest == buildId;
+    }
+
+    /** Shares one comment with Post to PR and automatic delivery, without enrolling the commander's other runs. */
+    public long postCommandVerdict(GhActor actor, AnalysisResult res, String head, String note) {
+        int pr = res.prNumber();
+        long buildId = res.buildId();
+        String who = actor.username();
+        Enrollment e = enrolled.get(who);
+        if (e == null)
+            return 0;
+
+        PendingCommits.Ahead ahead = head.equals(res.revision()) ? null
+            : pending.movedSince(actor.tcToken(), pr, buildId, n -> head, () -> true);
+        String sha = ahead == null ? head : ahead.builtRevision();
+        if (res.revision() != null && !res.revision().equals(sha))
+            return 0;
+
+        String md = mention(e) + commentText(pr, res, ahead, sha, showSettingsHint(who));
+        if (e.options().autoVisa() && settledWithoutTicket(buildId))
+            md += "\n\n_No JIRA visa: the PR title names no IGNITE ticket._";
+        else
+            md += visaWaiting(who, pr, buildId).map(line -> "\n\n_" + line + "_").orElse("");
+        if (note != null)
+            md += "\n\n" + note;
+
+        synchronized (commentPosts) {
+            if (runEnd(pr, buildId).isPresent() || verdictCommentDue(who, pr, buildId))
+                return 0;
+
+            return upsertGhComment(who, e, pr, buildId, md, verdictKey(res))
+                ? e.handled().ghThreads().get(pr).commentId() : 0;
+        }
+    }
+
+    /** Linking GitHub turns on commands automatically. An explicit switch in either direction ends the introduction. */
+    public boolean showSettingsHint(String username) {
+        return options(username).commandsOnly() && journal.of(username).stream()
+            .noneMatch(e -> SettingsJournal.Entry.ON.equals(e.kind()) || SettingsJournal.Entry.OFF.equals(e.kind())
+                || SettingsJournal.Entry.LANGUAGE.equals(e.kind()) || SettingsJournal.Entry.TOKEN.equals(e.kind()));
+    }
+
     /** The PR comment that carries the verdict of the user's build, if one was posted. */
     public java.util.OptionalLong verdictCommentId(String username, int pr, long buildId) {
         Enrollment e = enrolled.get(username);
@@ -1987,7 +2053,8 @@ public class StandingVisas implements SnapshotCache {
         PendingCommits.Ahead ahead = pending.since(tcToken, pr, buildId);
         Enrollment started = starter == null ? null : enrolled.get(starter);
 
-        return (started == null ? "" : mention(started)) + commentText(pr, res, ahead, revision(tcToken, buildId));
+        return (started == null ? "" : mention(started))
+            + commentText(pr, res, ahead, revision(tcToken, buildId), false);
     }
 
     /**
@@ -3408,7 +3475,7 @@ public class StandingVisas implements SnapshotCache {
         }
         boolean commentIn = false;
         if (comment) {
-            String md = mention(e) + commentText(pr.number(), res, ahead, sha);
+            String md = mention(e) + commentText(pr.number(), res, ahead, sha, false);
             if (settled != null)
                 md = md + "\n\n_" + settled + "_";
             if (note != null)
@@ -3447,9 +3514,10 @@ public class StandingVisas implements SnapshotCache {
      * The verdict of the PR's run in its verdict comment, as {@link #visaText} has it in the visa, in GitHub's
      * markdown.
      */
-    private String commentText(int pr, AnalysisResult res, PendingCommits.Ahead ahead, String sha) {
+    private String commentText(int pr, AnalysisResult res, PendingCommits.Ahead ahead, String sha,
+        boolean showSettingsHint) {
         Integer commitsAhead = ahead == null ? null : Math.max(ahead.commits(), 1);
-        String md = visas.composeMarkdown(pr, res, commitsAhead, sha);
+        String md = visas.composeMarkdown(pr, res, commitsAhead, sha, showSettingsHint);
 
         return ahead == null ? md : md + "\n\n_" + revisions(res, ahead, "`", "`") + "_";
     }
@@ -3771,9 +3839,9 @@ public class StandingVisas implements SnapshotCache {
     /**
      * The run's verdict in ONE PR comment of the checker's account, edited in place when it is posted again for the
      * same build, or in place of the comment Post to PR put in for the build. The comment is the run's in {@link
-     * #runComments} too. A failure never breaks the sweep (the JIRA visa may already be out), and a failed edit falls
-     * back to a fresh comment rather than losing the verdict. False when the comment is not in: GitHub failed, or
-     * asked the checker to wait, and it is tried again at the next settle. What the checker's account is refused never
+     * #runComments} too. Only a 404 confirms the old comment is gone. Other failures leave the edit for the next
+     * attempt so a timeout after GitHub accepted the edit cannot cause a second post. A failed write returns false
+     * and leaves the sweep running. What the checker's account is refused never
      * touches the user's own token. {@code verdict}: what the verdict in {@code md} says ({@link #verdictKey}).
      */
     private boolean upsertGhComment(String who, Enrollment e, int pr, long buildId, String md, String verdict) {
@@ -3792,13 +3860,14 @@ public class StandingVisas implements SnapshotCache {
 
                         return true;
                     }
+
+                    return false;
                 }
-                catch (GithubClient.WriteDeferred deferred) {
-                    throw deferred;
-                }
-                catch (RuntimeException editEx) {
-                    log.warn("editing GitHub comment {} for PR {} failed ({}), posting fresh",
-                        commentId, pr, editEx.toString());
+                catch (RestClientResponseException ex) {
+                    if (ex.getStatusCode().value() != 404)
+                        throw ex;
+
+                    log.info("GitHub no longer has comment {} on PR {}, posting a replacement", commentId, pr);
                 }
             }
             GithubClient.PostedComment posted = github.appComment(pr, who, md);

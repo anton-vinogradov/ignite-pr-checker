@@ -2,7 +2,6 @@ package com.github.igniteprchecker.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -10,6 +9,8 @@ import static org.mockito.Mockito.when;
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
 import com.github.igniteprchecker.analysis.Caveats.Glance;
+import com.github.igniteprchecker.analysis.Caveats.Standing;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrSummary;
 import com.github.igniteprchecker.jira.StandingVisas;
@@ -38,11 +39,36 @@ class PrListBadgeTest {
 
     private final StandingVisas visas = mock(StandingVisas.class);
 
-    private final PrsController prs = new PrsController(github, analyzer, auth, mock(YourPrs.class), visas);
+    private final PublicVerdicts published = mock(PublicVerdicts.class);
+
+    private final PrsController prs = new PrsController(github, analyzer, auth, mock(YourPrs.class), visas, published);
+
+    @Test
+    void guestsCannotListPrsOrRunStepsOfAPrivateFork() {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+
+        assertThat(prs.prs(request)).isEmpty();
+        assertThat(prs.runSteps(request)).isEmpty();
+        verifyNoInteractions(github, analyzer, visas);
+    }
+
+    @Test
+    void aGuestSeesAnArchivedCleanRunAsOldAfterAPush() {
+        when(published.supports("ignite")).thenReturn(true);
+        when(github.openPrs()).thenReturn(List.of(pr(13583, HEAD)));
+        PublicVerdicts.Report report = mock(PublicVerdicts.Report.class);
+        when(report.standing()).thenReturn(Standing.CLEAN);
+        when(report.revision()).thenReturn(OLDER);
+        when(published.find("ignite", 13583, null, null)).thenReturn(Optional.of(report));
+
+        assertThat(prs.prs(new MockHttpServletRequest()))
+            .extracting(PrSummary::number, PrSummary::proven, PrSummary::standing)
+            .containsExactly(tuple(13583, false, "OLD_CODE"));
+    }
 
     @Test
     void onlyACleanVerdictOfTheHeadIsTicked() {
-        when(auth.signedIn(any())).thenReturn(Optional.empty());
+        when(published.supports("ignite")).thenReturn(true);
         when(github.openPrs()).thenReturn(List.of(pr(13583, HEAD), pr(13636, HEAD), pr(13593, HEAD), pr(13461, HEAD),
             pr(13575, null), pr(13600, HEAD)));
         when(analyzer.glance(13583)).thenReturn(new Glance(0, 2, true, HEAD));
@@ -88,7 +114,7 @@ class PrListBadgeTest {
      */
     @Test
     void aPrWhoseRunIsUnderWayIsListedWithItsStep() {
-        when(auth.signedIn(any())).thenReturn(Optional.empty());
+        when(published.supports("ignite")).thenReturn(true);
         when(github.openPrs()).thenReturn(List.of(pr(13583, HEAD), pr(13636, HEAD)));
         when(analyzer.glance(13636)).thenReturn(new Glance(0, 0, true, HEAD));
         when(visas.runStep(13583)).thenReturn(Optional.of(new PrSummary.RunStep(2, 3300L)));
@@ -108,9 +134,10 @@ class PrListBadgeTest {
      */
     @Test
     void theStepsOfTheRunsUnderWayAreServedWithoutTheList() {
+        when(published.supports("ignite")).thenReturn(true);
         when(visas.runSteps()).thenReturn(Map.of(13583, new PrSummary.RunStep(2, 3300L)));
 
-        assertThat(Jackson2Defaults.mapper().writeValueAsString(prs.runSteps()))
+        assertThat(Jackson2Defaults.mapper().writeValueAsString(prs.runSteps(new MockHttpServletRequest())))
             .isEqualTo("{\"13583\":{\"step\":2,\"leftSec\":3300}}");
         verifyNoInteractions(github, analyzer, auth);
     }

@@ -23,20 +23,34 @@ class GithubClientPersistenceTest {
     void restoresPrListFromSnapshotWithoutHittingGithub(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("github.json");
         // A fresh cacheTs means openPrs() serves the restored list and never calls the network.
-        Files.writeString(file, "{\"prs\":[{\"number\":10,\"title\":\"Fix\",\"url\":\"https://x/10\"}],"
+        Files.writeString(file, "{\"prs\":[{\"number\":10,\"title\":\"Fix\",\"url\":\"https://github.com/apache/ignite/pull/10\"}],"
             + "\"cacheTs\":" + System.currentTimeMillis() + "}");
 
         GithubClient loaded = client();
         loaded.loadFrom(file);
 
-        assertThat(loaded.openPrs()).containsExactly(new PrSummary(10, "Fix", "https://x/10", null, null, null));
+        assertThat(loaded.openPrs()).containsExactly(new PrSummary(10, "Fix", "https://github.com/apache/ignite/pull/10", null, null, null));
+    }
+
+    @Test
+    void switchingFromAPrivateForkDropsItsSavedTitles(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("github.json");
+        Files.writeString(file, """
+            {"prs":[{"number":10,"title":"Private","url":"https://github.com/private/ignite/pull/10"}],"cacheTs":1}
+            """);
+        GithubClient current = client();
+        current.loadFrom(file);
+        Path saved = dir.resolve("saved.json");
+        current.saveTo(saved);
+
+        assertThat(saved).doesNotExist();
     }
 
     @Test
     void saveThenLoadRoundTrips(@TempDir Path dir) throws Exception {
         Path a = dir.resolve("a.json");
         Path b = dir.resolve("b.json");
-        Files.writeString(a, "{\"prs\":[{\"number\":1,\"title\":\"T\",\"url\":\"u\"}],"
+        Files.writeString(a, "{\"prs\":[{\"number\":1,\"title\":\"T\",\"url\":\"https://github.com/apache/ignite/pull/1\"}],"
             + "\"cacheTs\":" + System.currentTimeMillis() + "}");
 
         GithubClient first = client();
@@ -46,7 +60,7 @@ class GithubClientPersistenceTest {
         GithubClient second = client();
         second.loadFrom(b);
 
-        assertThat(second.openPrs()).containsExactly(new PrSummary(1, "T", "u", null, null, null));
+        assertThat(second.openPrs()).containsExactly(new PrSummary(1, "T", "https://github.com/apache/ignite/pull/1", null, null, null));
     }
 
     @Test

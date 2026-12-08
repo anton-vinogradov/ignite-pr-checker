@@ -157,13 +157,9 @@ class PostToPrPageTest {
             .isEqualTo("The verdict comment in PR #13575 now has the verdict on this page.");
     }
 
-    /**
-     * alice started the run with Post my runs' verdicts in the PR on, and auto re-runs still settle it: the group
-     * says the comment comes by itself, and has no button before that. Of bob's run it names bob. Once the verdict is
-     * final and no comment came, the button is there.
-     */
+    /** A command can schedule the comment even when the starter turned off automatic posting. */
     @Test
-    void whileTheStartersOptionStillPostsTheCommentTheGroupSaysAutoWhenFinal() throws Exception {
+    void automaticPostingDoesNotImplyTheStarterEnabledTheOption() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + ROW + """
             shown = { body: { bot: 'ready', url: null, starter: 'alice', mine: true, auto: true } };
             page.route('/api/settling', { body: { phase: 'settling', wave: 1, of: 2 } });
@@ -187,17 +183,14 @@ class PostToPrPageTest {
             report({ mine, said, theirs, off, final: state() });
             """);
 
-        String auto = "The verdict will be posted to the PR when the run settles: Post my runs' verdicts in the PR is"
-            + " on in ";
+        String auto = "The checker will post the final verdict in the PR automatically.";
         assertThat(out.at("/mine/line").asText()).isEqualTo("auto when final");
         assertThat(out.at("/mine/button").isNull()).isTrue();
-        assertThat(out.at("/mine/why").asText()).isEqualTo(auto + "Settings");
-        assertThat(out.get("said").asText())
-            .isEqualTo(auto + "<a href=\"/settings?repo=ignite&amp;pr=13575&amp;section=teamcity\">Settings</a>");
+        assertThat(out.at("/mine/why").asText()).isEqualTo(auto);
+        assertThat(out.get("said").asText()).isEqualTo(auto);
         assertThat(out.at("/theirs/line").asText()).isEqualTo("auto when final");
         assertThat(out.at("/theirs/button").isNull()).isTrue();
-        assertThat(out.at("/theirs/why").asText())
-            .isEqualTo("bob, who started this run, has Post my runs' verdicts in the PR on");
+        assertThat(out.at("/theirs/why").asText()).isEqualTo(auto);
         assertThat(out.at("/off/line").isNull()).as("no option posts it: the button, which waits").isTrue();
         assertThat(out.at("/off/button").asText()).isEqualTo("Post");
         assertThat(out.at("/off/off").asBoolean()).isTrue();

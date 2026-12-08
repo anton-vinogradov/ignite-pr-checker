@@ -9,6 +9,7 @@ import ch.qos.logback.classic.spi.LoggingEvent;
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.AnalysisCache;
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.config.AdminProperties;
 import com.github.igniteprchecker.config.EffectiveConfig;
@@ -268,8 +269,10 @@ class AnonymousViewTest {
         when(github.openPrs()).thenReturn(List.of(new PrSummary(13655, "IGNITE-1 x", "u", null, null, null)));
         BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
         when(analyzer.triggeredBy(13655)).thenReturn("nsamelchev");
+        PublicVerdicts published = mock(PublicVerdicts.class);
+        when(published.supports("ignite")).thenReturn(true);
         PrsController prs = new PrsController(github, analyzer, auth, mock(YourPrs.class),
-            mock(StandingVisas.class));
+            mock(StandingVisas.class), published);
 
         assertThat(prs.prs(new MockHttpServletRequest())).singleElement()
             .extracting(PrSummary::triggeredBy).isNull();

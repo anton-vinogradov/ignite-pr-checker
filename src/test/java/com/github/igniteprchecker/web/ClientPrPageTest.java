@@ -425,8 +425,7 @@ class ClientPrPageTest {
             report({ head: page.text('loginPrHead'), note: page.el('loginPrNote').innerHTML });
             """);
 
-        assertThat(out.get("head").asText()).isEqualTo("Log in to see Python client PR #69: which test failures are its"
-            + " own, and how its runs are going.");
+        assertThat(out.get("head").asText()).isEqualTo("Log in to manage runs for Python client PR #69.");
         assertThat(out.get("note").asText()).contains("https://github.com/apache/ignite-python-thin-client/pull/69");
     }
 

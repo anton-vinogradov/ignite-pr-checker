@@ -168,6 +168,7 @@ class RecomputeThreadsTest {
             context.registerBean(TcClient.class, () -> tc);
             context.registerBean(SuiteBaseline.class, () -> mock(SuiteBaseline.class));
             context.registerBean(PersistProperties.class, () -> new PersistProperties(false, null, null));
+            context.registerBean(PublicVerdicts.class, () -> mock(PublicVerdicts.class));
             context.registerBean(ThinClients.class, ThinClients::defaults);
             context.register(AnalysisConfig.class, AnalysisCache.class, RunDeltaStore.class, ChainCollector.class,
                 MergedVerdicts.class, BlockerAnalyzer.class, ClientVerdicts.class, Warmer.class);

@@ -93,12 +93,11 @@ class RunStoryEndsTest {
     void twoPeoplesRunsOnOnePrAreBothToldToTheEnd() {
         command(1L, "Author");
         command(2L, "Reviewer");
-        when(tc.getBuildState("tc-a", CHAIN)).thenReturn(chain(CHAIN, "finished", "SUCCESS"));
-        when(tc.getBuildState("tc-r", CHAIN + 1)).thenReturn(chain(CHAIN + 1, "finished", "SUCCESS"));
+        bothFinished();
 
         commands.updateEtas();
 
-        assertToldTheVerdictIsReady();
+        assertBothStoriesEnded();
     }
 
     @Test
@@ -222,22 +221,26 @@ class RunStoryEndsTest {
         commands.saveTo(file);
         PrCommands restarted = commands();
         restarted.loadFrom(file);
-        when(tc.getBuildState("tc-a", CHAIN)).thenReturn(chain(CHAIN, "finished", "SUCCESS"));
-        when(tc.getBuildState("tc-r", CHAIN + 1)).thenReturn(chain(CHAIN + 1, "finished", "SUCCESS"));
+        bothFinished();
 
         restarted.updateEtas();
 
-        assertToldTheVerdictIsReady();
+        assertBothStoriesEnded();
         assertThat(mapper.readTree(file.toFile()).get("watching").get(String.valueOf(PR)).get("commentId").asLong())
             .isEqualTo(2L);
     }
 
-    /** Each commander got a new comment saying the verdict of their run is ready, and the story of the run went. */
-    private void assertToldTheVerdictIsReady() {
-        verify(github).appComment(eq(PR), eq("author"), startsWith("@Author the verdict of your `/run-all` is ready"));
-        verify(github).appComment(eq(PR), eq("reviewer"), startsWith("@Reviewer the verdict of your `/run-all` is"
-            + " ready"));
-        verify(github).appDelete(PR, "author", 77L);
+    private void bothFinished() {
+        CommandVerdicts.finished(github, tc, analyzer, "tc-a", PR, finished(CHAIN, "author"));
+        CommandVerdicts.finished(github, tc, analyzer, "tc-r", PR, finished(CHAIN + 1, "reviewer"));
+        when(tc.findRunAllBuildForPr("tc-a", PR)).thenReturn(Optional.of(finished(CHAIN + 1, "reviewer")));
+    }
+
+    /** The newer chain replaced the older one. Only the reviewer gets a verdict for the new run. */
+    private void assertBothStoriesEnded() {
+        verify(github).appEdit(eq(PR), eq("author"), eq(77L), contains("RunAll [" + (CHAIN + 1) + "]"));
+        verify(github, never()).appComment(eq(PR), eq("author"), contains("No blockers"));
+        verify(github).appComment(eq(PR), eq("reviewer"), startsWith("@Reviewer ✅ **No blockers**"));
         verify(github).appDelete(PR, "reviewer", 78L);
     }
 
@@ -264,11 +267,8 @@ class RunStoryEndsTest {
         when(jira.myself("jira-pat")).thenReturn(Optional.of("Author"));
         standing.change("author", "tc-a", "jira-pat", null, new StandingVisas.OptionChange(true, null, null, null, null));
         command(1L, "Author");
-        when(tc.findRunAllBuildForPr("tc-a", PR)).thenReturn(Optional.of(finished(CHAIN, "author")));
-        when(analyzer.analyzeForAction("tc-a", PR)).thenReturn(Optional.of(new AnalysisResult(PR, CHAIN,
-            "pull/13440/head", System.currentTimeMillis(), List.of(), List.of(), List.of(), List.of(), List.of(), 140, 1,
-            false, 0, false, 0, 0, 0, 1, 0)));
-        when(tc.getBuildState("tc-a", CHAIN)).thenReturn(chain(CHAIN, "finished", "SUCCESS"));
+        CommandVerdicts.finished(github, tc, analyzer, "tc-a", PR, finished(CHAIN, "author"));
+        when(analyzer.analyzeForAction("tc-a", PR)).thenReturn(Optional.of(CommandVerdicts.clean(PR, CHAIN)));
         standing.settleRequested(PR);
         long deadline = System.currentTimeMillis() + 5_000;
         while (!standing.buildHandled("author", PR, CHAIN)) {
@@ -281,6 +281,27 @@ class RunStoryEndsTest {
         verify(jira, never()).addCommentWithId(anyString(), anyString(), anyString());
         verify(github).appComment(eq(PR), eq("author"), contains("No JIRA visa: the PR title names no IGNITE"
             + " ticket."));
+    }
+
+    @Test
+    void theCommandWaitsForItsWaveAndPostsTheSettledVerdictOnce() {
+        aWaveGoesForTheFirstRun();
+        CommandVerdicts.finished(github, tc, analyzer, "tc-a", PR, finished(CHAIN, "author"));
+
+        commands.updateEtas();
+
+        verify(analyzer, never()).analyzeAfterNow("tc-a", PR, CHAIN);
+        verify(github, never()).appDelete(PR, "author", 77L);
+
+        when(analyzer.analyzeForAction("tc-a", PR)).thenReturn(Optional.of(CommandVerdicts.clean(PR, CHAIN)));
+        standing.settleSoon(PR);
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5))
+            .until(() -> standing.buildHandled("author", PR, CHAIN));
+        commands.updateEtas();
+        commands.updateEtas();
+
+        verify(github).appComment(eq(PR), eq("author"), startsWith("@Author ✅ **No blockers**"));
+        verify(github).appDelete(PR, "author", 77L);
     }
 
     /** The author's /run-all finished red, and the settle the story asked for queued the run's wave. */

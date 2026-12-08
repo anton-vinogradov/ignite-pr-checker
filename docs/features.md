@@ -156,7 +156,7 @@ On the master board the row of a problem suite names the same causes with tags: 
 | `Verdict to JIRA:`, `to PR:` | Two groups at the end of the verdict card say where the verdict of this run stands: in the IGNITE ticket the PR title names, as the run's visa, and in the PR, as the checker's verdict comment. A group shows a state in a word, a button, or both: `✓ posted`, `posted, verdict changed`, `auto when final`, `retrying`, `waits`, **Post**, **Update**. The **?** of a group says the rest, as a tooltip. A click on the **?** puts that text into a line under the groups, where a keyboard and a phone reach it, and a second click takes the line away. Where the text names Settings, the word opens ⚙. The rows below that begin with `Visa:` quote what the **?** of the first group says. For a PR that is not in the left pane, the first group appears once the page gets the PR's title. | — |
 | `✓ posted` | The visa is in the ticket, or the verdict comment is in the PR, and it says what the verdict says now: the group has no button. The mark links to the comment when the checker knows where it is. Next to the mark stands **Post** when the visa in the ticket is someone else's, and a press adds yours. **Update** stands there when the checker cannot tell whether the comment is up to date: it kept the comment without what its verdict says, as v1.52.0 and before did, or it holds no verdict of the run at the moment. | — |
 | `posted, verdict changed` | The comment a press would edit is in, and the verdict of the run changed after it: it blames other tests, or has other caveats. The checker compares what the verdict blames and its caveats with what it kept of the comment. Commits pushed after the run do not make the group say so. | Press **Update** to put the verdict as it is now into the comment. |
-| `auto when final` | An option of whoever started the run posts it once the run and its auto re-runs settle: **Visa my runs in JIRA** for the ticket, **Post my runs' verdicts in the PR** for the PR. Until the verdict is final, the group has no button. The **?** says whose option it is. On a thin client's PR the groups never show this state: there the button waits for the final verdict. | Wait. |
+| `auto when final` | The checker will post the verdict after the run and its automatic re-runs finish. **Visa my runs in JIRA** controls the visa. **Post my runs' verdicts in the PR** controls PR comments for runs started on the page or in TeamCity. The checker posts the verdict of a `/run-all` even with this option off. Until the verdict is final, the group has no button. On thin client PRs the button waits for the final verdict without showing this state. | Wait. |
 | `retrying`, `waits` | The visa of your run is still to come, and something holds it. `retrying`: JIRA did not take it. `waits`: it waits for your login or for your JIRA token. The **?** says which, in one of the `Visa:` texts below. | See the row of that text. |
 | `Visa: posted to IGNITE-12345` | The visa of this run is in the ticket, and the group says `✓ posted`. The key links to the comment. | — |
 | `Visa: will be posted to IGNITE-12345 when the run settles` | You started the run, and your **Visa my runs in JIRA** is on. The visa goes out once the run and its auto re-runs settle. Until the verdict is final, the group says `auto when final`. | Wait. |
@@ -197,6 +197,26 @@ On the master board the row of a problem suite names the same causes with tags: 
 | A re-run that asks first | 5 suites | **Rerun N suites** |
 
 ## Finding your PR
+
+Open a PR in its project, for example `/ignite?pr=42` or `/php?pr=42`, to see the latest saved verdict.
+Guests can browse open PRs and read these verdicts without a token. A guest visit never starts an analysis or
+a build. If a run is in progress, reload later.
+
+Guest access requires <https://ci2.ignite.apache.org> and `apache/ignite` on GitHub.com. Ignite must use its default
+RunAll configuration. Thin clients and Extensions each need their default repository, VCS roots and suite.
+Sign in to view projects with other settings.
+
+When an instance first adds guest access, the checker skips old analysis results whose source it cannot verify.
+Verdicts appear as the checker analyses PRs in the background or at a signed-in user's request.
+
+On projects with guest access, the **full verdict** link in a GitHub comment opens a read-only report even if
+you are signed in. It identifies the TeamCity build and, when available, the SHA of the PR commit it tested.
+If that result is missing, the page says so even when a newer build has a verdict. Choose **Open current PR**
+to leave that report.
+
+Sign in with your ci2 token to use the filters below, analyse a PR, manage runs or post a verdict.
+To start a run, your account needs permission to run builds in TeamCity. If you request priority without
+permission to reorder the queue, TeamCity queues the build at the end.
 
 ![The PHP login page with the Ignite, Python, PHP and Node.js project tabs](img/project-tabs.jpg)
 
@@ -381,13 +401,31 @@ A new PR launch selects the fresh GitHub head. Each launch or re-run stays pinne
 action. Suites queued by one action use the same commit. If GitHub no longer serves the selected SHA, checkout fails.
 The proxy does not retain force-pushed commits or substitute another commit. TeamCity may use its own cached VCS state.
 
+## Personal settings
+
+Sign in with your TeamCity token and open **⚙ Settings** at `/settings`. Choose what the checker should do for
+your runs. You can read public verdicts without setting up an account.
+
+| What you want to do | What to enable | What you need |
+|---|---|---|
+| Re-run failed suites automatically | **Re-run failed suites of my runs** | [TeamCity login](#teamcity-login) |
+| Post verdicts for runs you start on the page or in TeamCity | **Post my runs' verdicts in the PR** | [TeamCity login](#teamcity-login). A `/run-all` command already includes the verdict. |
+| Post the verdict to the IGNITE ticket named in the PR title | **Visa my runs in JIRA** | [JIRA token](#jira-token) |
+| Start runs from [PR comments](#working-from-the-pr-commands) | **PR commands** | [Link GitHub](#github-account) |
+| Fix checkstyle before `/run-all` on your own Ignite PR | **Fix checkstyle before my commanded runs** | **PR commands** and a [GitHub token for commits](#github-token-for-commits) |
+| Include new tests missing from suites in your own Ignite PR | **Add my PR's tests that no suite runs** | [GitHub token for commits](#github-token-for-commits) |
+
+The last two options push commits to your PR branch. You can also change the [language](#language), review
+the [journal](#journal) and end [other logins](#your-logins).
+
 ## Standing options
 
 **⚙ Settings** opens `/settings`, a separate page with a link back to the project or PR you came from. Linking GitHub
-returns to Settings with that same context. These options act while the page is closed, on the RunAll chains you start: on the page, with a
-`/run-all` comment, or in TeamCity. Automatic re-runs, PR comments and JIRA visas act on the runs you start in
-[thin client PRs](#thin-client-prs) and [Extensions PRs](#extensions-prs) too. Options that push commits apply to your own Ignite PRs. An option does not reach back: runs that finished
-before it was switched on are left alone. ⚙ puts the options in four groups, by what they need, and each group starts
+returns to Settings with that same context. The options work even when the page is closed. Automatic re-runs and
+JIRA visas apply to RunAll chains you start on the page, with `/run-all` or in TeamCity. They also apply to your
+runs in [thin client PRs](#thin-client-prs) and [Extensions PRs](#extensions-prs). Options that push commits
+apply to your own Ignite PRs. An option does not affect runs that finished before you enabled it.
+⚙ puts the options in four groups, by what they need, and each group starts
 with the state of that access. While any of them is on, the server stores your TeamCity token, encrypted, and each also
 stores the JIRA or GitHub token it needs while it is on.
 
@@ -432,8 +470,10 @@ Your login is all these two options need.
   systemic. If ci2 does not let your account reorder its queue, the re-runs go to its end. Your own identical re-runs
   still in the queue are cancelled first; someone else's stay. A failed Build is re-run alone; suites that failed to
   compile, and the suites a failed Build kept from running, are never re-run.
-- **Post my runs' verdicts in the PR**: the checker's GitHub account posts the verdict as a comment, once per run,
-  after the re-runs settle, and mentions you when your GitHub account is linked. Needs no GitHub token of yours.
+- **Post my runs' verdicts in the PR** covers RunAll chains you start on the checker's page or in TeamCity.
+  For thin clients and Extensions it covers runs you start on the page. After automatic re-runs finish,
+  the checker posts one verdict comment and mentions you if your GitHub account is linked. Needs no GitHub token of yours.
+  Runs started with `/run-all` get the full verdict in the PR even when this option is off.
 
 When TeamCity refuses the token your options use, they pause, and ⚙ shows **Log in again**. Log in with a fresh
 token: the options resume on it. Nobody else's options stop.
@@ -551,6 +591,8 @@ journal.
 - Each change of your settings is an entry: an option switched on or off, a JIRA or GitHub token saved, a GitHub account
   linked or unlinked, your options switched to the TeamCity token of a login. It says when, and from which browser: this
   browser, or another one by its label, as in **Your logins**.
+- When you link GitHub, the checker enables **PR commands** by default. The journal records this with the account
+  link. It records each option you switch on or off yourself as a separate change.
 - A browser is named as its User-Agent names it. A copy of this browser's cookie is the same login as this browser. An
   entry made in this login by a browser with another name says `in the login of this browser`.
 - What the checker changes itself is an entry by the checker: a token JIRA, GitHub or TeamCity refused, a token the
@@ -568,7 +610,8 @@ journal.
 
 ⚙ starts with **Language**: pick English or Русский and press **Save**. The page then opens again in that language.
 The server keeps the choice for your account: every page of the checker shows in that language in every browser you
-log in from. The journal lists each change. A page that opens without a login is in English.
+log in from. The journal lists each change. Guests see English by default. Choose **Русский** on a public PR
+page to switch to Russian, or share a link such as `/ignite?pr=42&lang=ru`.
 
 - On the Russian page, the cards, buttons, reasons and server answers are in Russian. They use the same words as the
   [Russian tour](features.ru.md). The **?** links lead to the Russian tour.
@@ -598,15 +641,16 @@ log in from. The journal lists each change. A page that opens without a login is
   comment. On a merged PR's page the button posts the verdict kept at the merge.
 - **Post to PR**, the button of the group `to PR:` next to it, does the same in the PR: the checker's account posts
   the verdict of the run on the page as a comment, after the same dialog. A run has one verdict comment in the PR.
-  The group links it with `✓ posted`, and says `auto when final` while **Post my runs' verdicts in the PR** of whoever
-  started the run still posts it. Once the verdict changes after the comment, the group reads
+  The group links it with `✓ posted`. The label `auto when final` means the checker will post the verdict
+  automatically after the re-runs finish. Once the verdict changes after the comment, the group reads
   `posted, verdict changed` and has **Update**. The press updates the checker's verdict comment of the run, or posts
   one when there is none. The last line of the comment names who posted or updated it. The press counts among the writes of the
   checker's account: at most 40 an hour to one PR and 60 for one user. The checker takes at most 5 presses on one PR
   in an hour. The rest of those 40 writes stay for the stories of the PR's runs and their verdict comments. When a
   limit is reached, the page says so; press again later.
-- A visa and a PR comment open with the verdict and a link to the checker's page. Then come the tests and the
-  suites that gave no result. In the PR, use **TC** beside a failed test or click the name of a suite that gave
+- A visa and a PR comment open with the verdict and a link to the checker's page. On projects with guest access,
+  **full verdict** links to that build and commit. The verdict lists the tests and the suites that gave no result.
+  In the PR, use **TC** beside a failed test or click the name of a suite that gave
   no result to open its TeamCity run. Without a build ID the name appears as plain text. Suites whose newest master run
   ended with the same kind of problem stand under **same as on master**: they say nothing of the PR. A suite whose
   master runs all reported their tests is marked **fine on master**. More than 5 suites come grouped by cause. A
@@ -621,8 +665,12 @@ log in from. The journal lists each change. A page that opens without a login is
 - A verdict of code that was pushed over opens with **Outdated**, and says which commit it tested and which commit
   the PR is at now. Every verdict but a clean one has a **Next:** line that says what to do: fix the blockers, re-run
   the suites it names, wait for a run, or nothing.
-- Every verdict links the [verdict glossary](#verdict-glossary) in the small line that names the run; the lines about
-  the tested commit and the automatic re-runs come after it.
+- In a GitHub verdict, expand the help section below the run to open the [verdict glossary](#verdict-glossary).
+  **All PR commands** opens the [command table](#working-from-the-pr-commands). The collapsed section includes a
+  beginner's guide to [personal settings](#personal-settings) if the command author still has only **PR commands**
+  enabled by default and the journal shows no manual changes to options, language or saved tokens.
+- In a RunAll visa the glossary link is on the line that names the run. When the checker adds more details,
+  the lines about the tested commit and the automatic re-runs come after it.
 - The PR comment comes from the checker's account and opens with a mention of the run's starter when their GitHub
   login is proven, so GitHub tells them. When the PR title names no IGNITE ticket and the visa option is on, it says
   why no visa came.
@@ -665,9 +713,9 @@ from its own GitHub account, the app account.
   Each change in ⚙ sends your browser's time zone. Until then, the checker uses UTC. It updates the comment when
   the stage changes or the estimate moves by 10 minutes or more. GitHub sends no notification for edits.
 - After the chain finishes, the story shows the re-run waves (`♻️ Auto re-run #2 — 3 broken suites, ≈ settled by 22:21`).
-  When the verdict is in, a new comment mentions you: the verdict comment, when **Post my runs' verdicts in the PR**
-  is on, else one saying the verdict is ready, with a link to it. The autofix's note moves into that
-  comment, and the story's comment is deleted, so the run leaves one comment of the checker in the PR.
+  When the verdict is in, a new comment mentions you and gives the full verdict. The checker posts it even if
+  **Post my runs' verdicts in the PR** is off. It moves the autofix note into that comment and deletes the
+  progress comment, leaving one comment for the run.
 - A command that is not the first word ("Please /run-all") gets 😕 and a reply with a hint saying how to write it. A
   `/run-all` that failed is answered why, in words.
 - On a PR that GitHub reports merge conflicts for, `/run-all` and `/run-all top` queue nothing. Such a PR has to
@@ -697,7 +745,8 @@ It tests the PR's selected head against the selected Ignite master commit. The p
 and links to its TeamCity results. **Run** starts a new whole chain; it does not launch an individual leaf suite.
 The `/run-all` options `top` and `force` work as in Ignite.
 
-The starter's standing options can re-run the whole chain on its original two commits and post the final verdict.
+The starter's options can re-run the whole chain on its original two commits. After `/run-all` the checker
+posts the final verdict automatically. For **Run**, it posts the verdict if **Post my runs' verdicts in the PR** is on.
 The page also offers **Post to JIRA** and **Post to PR** for the run on screen. A PR number, navigation link or
 comment always keeps the Extensions repository; it never selects an Ignite or thin client PR with the same number.
 
@@ -735,9 +784,9 @@ There `/run-all` runs the client suite listed below.
   **Run at top** queue the suite as `/run-all` and `/run-all top` do. On a PR with merge conflicts they queue nothing
   and offer **Run anyway**. The checker computes the verdicts of the client's open PRs in advance, in the background,
   as it does for Ignite's PRs.
-- Your options act on a run you start with **Run** or **Run at top** as on a run of `/run-all`. An option you switch
-  on before the run finishes acts on it too. **Re-run failed suites of my runs** and **Visa my runs in JIRA** work on
-  it as the next bullets say. With **Post my runs' verdicts in the PR** on, the verdict comes in a comment in the PR.
+- If you start a run with **Run** or **Run at top**, you can enable options until it finishes.
+  The next bullets describe **Re-run failed suites of my runs** and **Visa my runs in JIRA**.
+  With **Post my runs' verdicts in the PR** on, the verdict comes in a comment in the PR.
   The comment mentions you when your GitHub account is linked. With that option off, the run leaves no comment in the
   PR. No comment tells how such a run goes. The same is true for a RunAll you start on the page of an Ignite PR.
 - **Re-run failed suites of my runs** works here too, once per run. When the verdict has a blocker, a test that started
@@ -895,7 +944,7 @@ There `/run-all` runs the client suite listed below.
   **operator** next to it.
 - **Update**: when a newer release is out, operators see **Update to vX.Y.Z** in the top bar, and a **what's new** link
   to its notes. After a deploy, open tabs show **UI updated — reload**.
-- **Your own login**: everyone logs in with their own TeamCity token, kept encrypted in an HttpOnly cookie. The
+- **Your own login** lets you analyse PRs and manage runs. Your TeamCity token stays encrypted in an HttpOnly cookie. The
   server keeps a list of your logins without tokens, and there is no shared TeamCity account. A token TeamCity has
   revoked sends you back to the login form. The checker asks TeamCity whether your token still works before these
   actions: **Link GitHub**, **Unlink**, a switch in ⚙, ending your other logins, and the operator's buttons. With a

@@ -4,6 +4,7 @@ import com.github.igniteprchecker.analysis.AbandonedTestsCheck;
 import com.github.igniteprchecker.analysis.Caveats;
 import com.github.igniteprchecker.analysis.MasterSuites;
 import com.github.igniteprchecker.analysis.PrTestRuns;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
@@ -40,6 +41,26 @@ public class VisaService {
 
     public static final String COMMANDS_LINK = Ink.MARKDOWN.link("All PR commands", COMMANDS);
 
+    static final String HELP = help(false);
+
+    private static String help(boolean settings) {
+        String title = settings ? "PR commands, verdict glossary and personal settings" : "PR commands and verdict glossary";
+        String intro = settings ? "\n\nIn " + Ink.MARKDOWN.link("personal settings", GUIDE + "personal-settings")
+            + " you can turn on automatic re-runs, post results to GitHub or JIRA, and let the checker"
+            + " fix checkstyle or add tests to suites." : "";
+
+        return "\n\n<details>\n<summary>" + title + "</summary>\n\n" + COMMANDS_LINK + " · "
+            + Ink.MARKDOWN.link("Verdict glossary", GLOSSARY) + intro + "\n\n</details>";
+    }
+
+    public static String withSettingsHint(String body) {
+        return body.endsWith(HELP) ? body.substring(0, body.length() - HELP.length()) + help(true) : body;
+    }
+
+    static String reportUrl(String page, long build, String sha) {
+        return page + "&build=" + build + (PublicVerdicts.revision(sha) == null ? "" : "&sha=" + sha);
+    }
+
     /** How the line that marks a verdict comment superseded starts. */
     private static final String SUPERSEDED = "🔁 _Superseded";
 
@@ -64,10 +85,18 @@ public class VisaService {
     /** How a suite does on master; null when not asked, and a broken suite then says nothing of master. */
     private final MasterSuites masters;
 
+    private final PublicVerdicts published;
+
+    public VisaService(TeamcityProperties tc, String publicUrl, GithubProperties github, PrTestRuns prTests,
+        MasterSuites masters) {
+        this(tc, publicUrl, github, prTests, masters, null);
+    }
+
     @Autowired
     public VisaService(TeamcityProperties tc,
         @Value("${app.public-url:https://ignite-pr-checker.is-a.dev}") String publicUrl, GithubProperties github,
-        PrTestRuns prTests, MasterSuites masters) {
+        PrTestRuns prTests, MasterSuites masters, PublicVerdicts published) {
+        this.published = published;
         this.tc = tc;
         this.publicUrl = publicUrl;
         this.repo = github.repo();
@@ -95,7 +124,13 @@ public class VisaService {
      * the commit the run tested, named in the last line; null when TeamCity did not say.
      */
     public String composeMarkdown(int pr, AnalysisResult r, Integer commitsAhead, String sha) {
-        return verdict(Ink.MARKDOWN, pr, r, commitsAhead, sha);
+        return composeMarkdown(pr, r, commitsAhead, sha, false);
+    }
+
+    public String composeMarkdown(int pr, AnalysisResult r, Integer commitsAhead, String sha, boolean showSettingsHint) {
+        String body = verdict(Ink.MARKDOWN, pr, r, commitsAhead, sha);
+
+        return showSettingsHint ? withSettingsHint(body) : body;
     }
 
     public String compose(int pr, AnalysisResult r) {
@@ -138,7 +173,18 @@ public class VisaService {
 
     private String verdict(Ink ink, int pr, AnalysisResult r, Integer commitsAhead, String sha) {
         String base = tcBase();
-        TestGroups tests = new TestGroups(base, page(pr));
+        String page = page(pr);
+        if (ink == Ink.MARKDOWN && (published == null || published.supports("ignite"))) {
+            String revision = PublicVerdicts.revision(r.revision());
+            // TeamCity may have confirmed the revision only when the comment was ready to post.
+            if (published != null && revision == null && PublicVerdicts.revision(sha) != null
+                && published.find("ignite", pr, r.buildId(), null).isPresent()) {
+                published.remember("ignite", sha, r.buildId(), r);
+                revision = sha;
+            }
+            page = reportUrl(page, r.buildId(), revision);
+        }
+        TestGroups tests = new TestGroups(base, page);
         Broken broken = Broken.of(r, masters);
         Found found = found(ink, r, broken);
         // A mixed run says of itself which commits it tested: its suites may have run on the PR's head.
@@ -146,11 +192,11 @@ public class VisaService {
 
         List<String> blocks = new ArrayList<>();
         if (old) {
-            blocks.add(head(ink, pr, "⏩", "(!)", "Outdated: " + count(commitsAhead, "commit") + " pushed since this run"));
+            blocks.add(head(ink, pr, page, "⏩", "(!)", "Outdated: " + count(commitsAhead, "commit") + " pushed since this run"));
             blocks.add("Of the code it tested: " + found.text() + ".");
         }
         else
-            blocks.add(head(ink, pr, found.icon(), found.wikiIcon(), found.text()));
+            blocks.add(head(ink, pr, page, found.icon(), found.wikiIcon(), found.text()));
 
         for (BrokenGroup g : broken.roots()) {
             String lines = rootLines(ink, g);
@@ -217,9 +263,8 @@ public class VisaService {
             blocks.add(legend);
 
         String run = "RunAll " + ink.link(Long.toString(r.buildId()), base + "build/" + r.buildId())
-            + (sha == null ? "" : " · " + ink.link(shortSha(sha), commitUrl(pr, sha)))
-            + " · " + ink.link("glossary", GLOSSARY);
-        blocks.add(ink.icon("<sub>" + run + " · " + COMMANDS_LINK + "</sub>", "_" + run + "_"));
+            + (sha == null ? "" : " · " + ink.link(shortSha(sha), commitUrl(pr, sha)));
+        blocks.add(ink.icon("<sub>" + run + "</sub>" + HELP, "_" + run + " · " + ink.link("glossary", GLOSSARY) + "_"));
 
         return String.join("\n\n", blocks);
     }
@@ -228,10 +273,10 @@ public class VisaService {
      * The first line: the answer, and where the whole verdict is. A visa goes out under its author's own name, so it
      * says whose verdict it is; a PR comment comes from the checker's account.
      */
-    private String head(Ink ink, int pr, String icon, String wikiIcon, String text) {
+    private String head(Ink ink, int pr, String page, String icon, String wikiIcon, String text) {
         return ink.icon(icon, wikiIcon) + " " + ink.bold(text) + (ink == Ink.MARKDOWN
-            ? " · " + ink.link("full verdict", page(pr))
-            : " — " + ink.link("Ignite PR Checker", page(pr)) + " verdict for PR " + pr);
+            ? " · " + ink.link("full verdict", page)
+            : " — " + ink.link("Ignite PR Checker", page) + " verdict for PR " + pr);
     }
 
     /**

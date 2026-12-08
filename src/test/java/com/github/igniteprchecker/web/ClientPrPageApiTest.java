@@ -9,6 +9,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -16,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.analysis.Caveats;
 import com.github.igniteprchecker.analysis.ClientVerdicts;
 import com.github.igniteprchecker.analysis.Warmer;
@@ -29,6 +31,7 @@ import com.github.igniteprchecker.github.PrCommands;
 import com.github.igniteprchecker.github.PrSummary;
 import com.github.igniteprchecker.github.ThinClients;
 import com.github.igniteprchecker.jira.StandingVisas;
+import com.github.igniteprchecker.session.SessionCodec;
 import com.github.igniteprchecker.tc.PinnedRun;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcResponseException;
@@ -80,6 +83,8 @@ class ClientPrPageApiTest {
 
     private final AuthInterceptor auth = mock(AuthInterceptor.class);
 
+    private final PublicVerdicts published = mock(PublicVerdicts.class);
+
     private MockMvc mvc;
 
     @BeforeEach
@@ -100,7 +105,7 @@ class ClientPrPageApiTest {
                 null, null), new TeamcityProperties("https://ci2.example/"));
         mvc = MockMvcBuilders.standaloneSetup(new ClientPrsController(clients, python, tc, github,
                 new PrHeads(github, () -> 1_800_000_000_000L), new YourPrs(github, standing), standing, commands,
-                auth, PROJECTS))
+                auth, PROJECTS, published))
             .setControllerAdvice(new ApiExceptionHandler(tc, mock(Warmer.class)))
             .build();
     }
@@ -241,7 +246,43 @@ class ClientPrPageApiTest {
     }
 
     @Test
-    void theListBadgesTheClientsPrsAndTellsTheStarterToASignedInViewer() throws Exception {
+    void aPrivateClientDoesNotAskForItsPrsForGuests() throws Exception {
+        mvc.perform(get("/api/client/prs").param("repo", "python"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+
+        verifyNoInteractions(clients, github, tc);
+    }
+
+    @Test
+    void aSignedInViewerCanStillListAPrivateClient() throws Exception {
+        when(auth.signedIn(any())).thenReturn(Optional.of(mock(SessionCodec.Session.class)));
+        when(clients.openPrs(PYTHON)).thenReturn(List.of(new PrSummary(PR, "Private", "u", null, null, null)));
+        when(clients.starter(PYTHON, PR)).thenReturn("alice");
+
+        mvc.perform(get("/api/client/prs").param("repo", "python"))
+            .andExpect(jsonPath("$[0].triggeredBy").value("alice"));
+        verifyNoInteractions(published);
+    }
+
+    @Test
+    void aGuestCanSeeTheSavedVerdictOfTheClientsOwnHead() throws Exception {
+        when(published.supports("python")).thenReturn(true);
+        when(clients.openPrs(PYTHON)).thenReturn(List.of(new PrSummary(PR, "Python", "u", null, null, null,
+            CLIENT, null)));
+        PublicVerdicts.Report report = mock(PublicVerdicts.Report.class);
+        when(report.standing()).thenReturn(Caveats.Standing.CLEAN);
+        when(report.revision()).thenReturn(CLIENT);
+        when(published.find("python", PR, null, null)).thenReturn(Optional.of(report));
+
+        mvc.perform(get("/api/client/prs").param("repo", "python"))
+            .andExpect(jsonPath("$[0].standing").value("CLEAN"))
+            .andExpect(jsonPath("$[0].triggeredBy").doesNotExist());
+        verify(clients, never()).starter(PYTHON, PR);
+    }
+
+    @Test
+    void theListBadgesTheClientsPrsAndHidesTheStarterFromGuests() throws Exception {
+        when(published.supports("python")).thenReturn(true);
         when(clients.openPrs(PYTHON)).thenReturn(List.of(new PrSummary(PR, "IGNITE-29117 Fix test",
             "https://github.com/" + CLIENT_REPO + "/pull/69", null, null, null, CLIENT, null)));
         when(clients.glance(PYTHON, PR)).thenReturn(new Caveats.Glance(0, 0, true, CLIENT));

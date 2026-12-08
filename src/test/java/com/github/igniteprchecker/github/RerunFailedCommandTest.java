@@ -265,7 +265,7 @@ class RerunFailedCommandTest {
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(github, times(2)).appComment(eq(42), eq("alice"), message.capture());
         assertThat(message.getValue()).startsWith("@Alice").contains("No blockers", "RunAll [100]", "aaaaaaa",
-            "https://checker.example/ignite?pr=42");
+            "[personal settings]", "https://checker.example/ignite?pr=42");
     }
 
     @Test

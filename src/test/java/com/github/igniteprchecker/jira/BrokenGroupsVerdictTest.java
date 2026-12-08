@@ -30,7 +30,7 @@ class BrokenGroupsVerdictTest {
         String md = visas.composeMarkdown(BrokenRuns.PR_13583, BrokenRuns.buildFailed(false));
 
         assertThat(md).startsWith("""
-            🛑 **No verdict: Build failed** · [full verdict](https://ignite-pr-checker.is-a.dev/ignite?pr=13583)
+            🛑 **No verdict: Build failed** · [full verdict](https://ignite-pr-checker.is-a.dev/ignite?pr=13583&build=9384769)
 
             - [Build](https://ci2.ignite.apache.org/build/9384622): non-zero exit code
             - Did not run: [Platform .NET (Core Linux)](https://ci2.ignite.apache.org/build/9384701), """)
@@ -42,8 +42,7 @@ class BrokenGroupsVerdictTest {
 
             **Next:** fix the build and run RunAll again.
 
-            <sub>RunAll [9384769](https://ci2.ignite.apache.org/build/9384769) · [glossary](%s) · %s</sub>"""
-            .formatted(VisaService.GLOSSARY, VisaService.COMMANDS_LINK));
+            <sub>RunAll [9384769](https://ci2.ignite.apache.org/build/9384769)</sub>""" + VisaService.HELP);
         assertThat(md).doesNotContain("- > Build", "compilation error, timeout, crash", "never ran", "No blockers");
     }
 

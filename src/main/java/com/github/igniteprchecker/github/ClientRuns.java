@@ -2,6 +2,7 @@ package com.github.igniteprchecker.github;
 
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
 import com.github.igniteprchecker.analysis.ChainCollector;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.config.TeamcityProperties;
@@ -18,6 +19,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Stream;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -52,8 +54,17 @@ public class ClientRuns {
     /** Runs whose verdict TeamCity errors left incomplete: since when, and when it was computed last. */
     private final ConcurrentMap<Long, Tries> incomplete = new ConcurrentHashMap<>();
 
+    private final PublicVerdicts published;
+
     public ClientRuns(GithubClient github, TcClient tc, BlockerAnalyzer analyzer,
         AnalysisProperties analysis, TeamcityProperties teamcity) {
+        this(github, tc, analyzer, analysis, teamcity, null);
+    }
+
+    @Autowired
+    public ClientRuns(GithubClient github, TcClient tc, BlockerAnalyzer analyzer,
+        AnalysisProperties analysis, TeamcityProperties teamcity, PublicVerdicts published) {
+        this.published = published;
         this.github = github;
         this.tc = tc;
         this.analyzer = analyzer;
@@ -202,6 +213,14 @@ public class ClientRuns {
         return github.pullState(spec.repo(), pr);
     }
 
+    /** A run on the page has a public result even when its starter opted out of GitHub comments. */
+    public void publish(ClientSpec spec, PinnedRun pins, AnalysisResult result, ClientVerdict.Rerun rerun) {
+        if (published != null) {
+            ClientVerdict.Run run = run(spec, result.prNumber(), result.buildId(), spec.suiteLabel(), pins, null);
+            published.remember(spec.key(), run.clientSha(), ClientVerdict.ran(run, rerun), result);
+        }
+    }
+
     /**
      * The verdict comment of the run {@code buildId} of the suite {@code suiteName}, which mentions {@code login} when
      * known. {@code pinned}: what the run was queued with. It says what became of the run's auto {@code rerun}, null
@@ -243,7 +262,7 @@ public class ClientRuns {
     public String pageCommentBody(ClientSpec spec, String login, int pr, long buildId, long rerunId, String suiteName,
         String clientSha, String igniteSha, AnalysisResult r, Boolean fromPage, String page) {
         return ClientVerdict.pageMarkdown(tcBase, login, new ClientVerdict.Run(buildId, suiteName, github.repo(),
-            igniteSha, spec.repo(), pr, clientSha, page, spec.composite()), r,
+            igniteSha, spec.repo(), pr, clientSha, publicPage(spec, page), spec.composite()), r,
             rerunId == 0 ? null : ClientVerdict.Rerun.sameCommits(rerunId), fromPage);
     }
 
@@ -260,8 +279,12 @@ public class ClientRuns {
                 || p.vcsRootId() == null && !p.version().equals(clientSha))
             .map(PinnedRun.Pin::version).findFirst().orElse(null);
 
-        return new ClientVerdict.Run(buildId, suiteName, github.repo(), igniteSha, spec.repo(), pr, clientSha, page,
-            spec.composite());
+        return new ClientVerdict.Run(buildId, suiteName, github.repo(), igniteSha, spec.repo(), pr, clientSha,
+            publicPage(spec, page), spec.composite());
+    }
+
+    private String publicPage(ClientSpec spec, String page) {
+        return published == null || published.supports(spec.key()) ? page : null;
     }
 
     /**

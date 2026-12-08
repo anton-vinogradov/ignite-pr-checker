@@ -85,14 +85,14 @@ class ExtensionsPageTest {
             await page.load('/extensions?pr=42');
             report({ introHidden: page.el('loginIntro').classList.contains('hidden'), head: page.text('loginPrHead'),
                 tokenNoteHidden: page.el('loginTokenNote').classList.contains('hidden'),
-                link: page.el('loginPrNote').innerHTML, reads: page.fetches('/api/client/').length });
+                link: page.el('loginPrNote').innerHTML, reads: page.fetches('/api/client/').map(f => f.url) });
             """);
 
         assertThat(out.get("introHidden").asBoolean()).isTrue();
         assertThat(out.get("tokenNoteHidden").asBoolean()).isFalse();
         assertThat(out.get("head").asText()).contains("Extensions PR #42", "build chain");
         assertThat(out.get("link").asText()).contains("https://github.com/apache/ignite-extensions/pull/42");
-        assertThat(out.get("reads").asInt()).isZero();
+        assertThat(out.get("reads").toString()).isEqualTo("[\"/api/client/prs?repo=extensions\"]");
     }
 
     /** Given a finished chain, Run, refresh, cancellation and both verdict posts stay on the Extensions API. */

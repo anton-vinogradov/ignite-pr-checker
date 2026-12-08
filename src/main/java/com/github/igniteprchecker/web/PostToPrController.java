@@ -6,6 +6,7 @@ import com.github.igniteprchecker.analysis.ClientVerdicts;
 import com.github.igniteprchecker.github.ClientRuns;
 import com.github.igniteprchecker.github.ClientSpec;
 import com.github.igniteprchecker.github.GithubClient;
+import com.github.igniteprchecker.github.PrCommands;
 import com.github.igniteprchecker.github.ThinClients;
 import com.github.igniteprchecker.jira.StandingVisas;
 import jakarta.servlet.http.HttpServletRequest;
@@ -54,9 +55,12 @@ public class PostToPrController {
 
     private final String publicUrl;
 
+    private final PrCommands commands;
+
     public PostToPrController(StandingVisas standing, GithubClient github, PostVisaController verdicts,
         JiraController runs, ClientRuns clientRuns, ClientVerdicts clients, ThinClients projects,
-        @Value("${app.public-url:https://ignite-pr-checker.is-a.dev}") String publicUrl) {
+        @Value("${app.public-url:https://ignite-pr-checker.is-a.dev}") String publicUrl, PrCommands commands) {
+        this.commands = commands;
         this.standing = standing;
         this.github = github;
         this.verdicts = verdicts;
@@ -222,7 +226,11 @@ public class PostToPrController {
      */
     private StandingVisas.CommentLine option(int pr, long build, String tcToken, String username) {
         try {
-            return runs.commentLine(pr, build, tcToken, username);
+            StandingVisas.CommentLine line = runs.commentLine(pr, build, tcToken, username);
+            if (line != null && line.starter() != null && !line.auto() && commands.awaitsComment(pr, build))
+                return new StandingVisas.CommentLine(line.starter(), line.mine(), true);
+
+            return line;
         }
         catch (RuntimeException e) {
             log.warn("who started build {} is not known, the row of Post to PR tells nothing of their option: {}",

@@ -201,7 +201,7 @@ class RussianPageTest {
         assertThat(out.get("note").asText()).isEqualTo("Выход в этом браузере выполнен. В 2 других браузерах вход "
             + "сохраняется. Твои опции в ⚙ остаются включёнными и продолжают пользоваться твоим токеном TeamCity, который "
             + "сервер для них хранит. Чтобы это прекратить, войди и выключи их.");
-        assertThat(out.get("head").asText()).startsWith("Войди, чтобы увидеть PR #13575");
+        assertThat(out.get("head").asText()).startsWith("Войди, чтобы управлять прогонами PR #13575");
     }
 
     /** Nobody chose Russian: the page asks for no catalog and writes what it always wrote. */

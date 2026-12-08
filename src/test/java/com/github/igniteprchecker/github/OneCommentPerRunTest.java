@@ -5,11 +5,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -35,14 +35,10 @@ import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
 
-/**
- * A /run-all of someone with "Comment my runs' verdicts" on left two comments of the checker in the PR when the
- * checkstyle autofix had pushed: the verdict, and the story cut down to the autofix's note. While GitHub had not taken
- * the verdict comment yet, only one condition kept the story from posting "the verdict is ready" ahead of the verdict
- * itself, a second mention for the same run, and no test held it.
- */
+/** The command waits for the automatic comment and keeps its checkstyle note in that same comment. */
 class OneCommentPerRunTest {
     private static final int PR = 13440;
 
@@ -104,14 +100,15 @@ class OneCommentPerRunTest {
 
         commands.updateEtas();
 
-        verify(github, never()).appComment(eq(PR), any(), contains("the verdict of your `/run-all` is ready"));
+        verify(analyzer, never()).analyzeAfterNow("tc-a", PR, CHAIN);
         verify(github, never()).appDelete(anyInt(), any(), anyLong());
 
         settled(this::verdictLanded);
         commands.updateEtas();
 
         verify(github).appDelete(PR, "author", 77L);
-        verify(github, never()).appComment(eq(PR), any(), contains("the verdict of your `/run-all` is ready"));
+        verify(github, times(2)).appComment(eq(PR), eq("author"), startsWith(VERDICT));
+        verify(analyzer, never()).analyzeAfterNow("tc-a", PR, CHAIN);
     }
 
     @Test
@@ -119,17 +116,19 @@ class OneCommentPerRunTest {
         standing.change("author", "tc-a", null, "gh-pat", new StandingVisas.OptionChange(null, null, true, true,
             null));
         when(styleFix.fixForCommand(eq(PR), any(), eq("Author"))).thenReturn(NOTE);
-        when(github.commentBody(79L)).thenReturn(Optional.of(VERDICT + " · [full verdict]"
-            + "(https://checker.example/ignite?pr=13440)\n"));
         command();
         settled(this::verdictLanded);
+        ArgumentCaptor<String> comments = ArgumentCaptor.forClass(String.class);
+        verify(github, times(3)).appComment(eq(PR), eq("author"), comments.capture());
+        String verdict = comments.getValue();
+        assertThat(verdict).startsWith(VERDICT).endsWith("</details>");
+        when(github.commentBody(79L)).thenReturn(Optional.of(verdict));
 
         commands.updateEtas();
 
-        verify(github).appEdit(PR, "author", 79L, VERDICT + " · [full verdict](https://checker.example/"
-            + "ignite?pr=13440)\n\n" + NOTE);
+        verify(github).appEdit(PR, "author", 79L, verdict + "\n\n" + NOTE);
         verify(github).appDelete(PR, "author", 77L);
-        verify(github, never()).appComment(eq(PR), any(), contains("the verdict of your `/run-all` is ready"));
+        verify(analyzer, never()).analyzeAfterNow("tc-a", PR, CHAIN);
     }
 
     private void command() {

@@ -1833,7 +1833,10 @@ public class GithubClient implements SnapshotCache {
 
         // Restore as-is (keeping the original timestamp): openPrs() then serves this list instantly
         // and only re-fetches once it is older than the TTL, or falls back to it if GitHub is down.
-        if (p.prs() != null && !p.prs().isEmpty()) {
+        // The data directory may have belonged to a private fork. Its PR titles must not enter the guest list.
+        String prefix = props.webUrl() + "/" + props.repo() + "/pull/";
+        if (p.prs() != null && !p.prs().isEmpty()
+            && p.prs().stream().allMatch(pr -> (prefix + pr.number()).equals(pr.url()))) {
             cache = p.prs();
             cacheTs = p.cacheTs();
         }
