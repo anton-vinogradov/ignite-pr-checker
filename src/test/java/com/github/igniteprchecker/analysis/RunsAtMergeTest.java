@@ -220,10 +220,10 @@ class RunsAtMergeTest {
     /**
      * The re-run going at the merge failed the test again on the PR's head. By the look, three PRs had taken master
      * after the merge, and with it this PR's code, and each failed the test. Other PRs' runs count only when they
-     * finished before the merge, as master's do, so the PR's blocker stays one.
+     * finished before the merge, so the explanation cannot cite these later failures.
      */
     @Test
-    void otherPrsRunsAfterTheMergeDoNotTurnItsBlockerFlaky(@TempDir Path dir) {
+    void otherPrsRunsAfterTheMergeStayOutOfTheExplanation(@TempDir Path dir) {
         MergedVerdicts merged = keptAtTheMerge(dir);
         when(tc.prBranchRuns(TOK, PR, TEST, CU5)).thenReturn(List.of(occurrence(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT),
             occurrence(RERUN, "FAILURE", HEAD)));
@@ -242,6 +242,7 @@ class RunsAtMergeTest {
         AnalysisResult done = merged.verdict(PR).orElseThrow();
         assertThat(done.runsAtMerge()).as("computed once more").hasSize(1);
         assertThat(done.blockers()).extracting(TestVerdict::testId).containsExactly(TEST);
+        assertThat(done.blockers().get(0).reason()).doesNotContain("other PRs");
         verify(tc).otherBranchRuns(TOK, TEST, CU5, MERGED_AT);
         verify(tc, never()).otherBranchRuns(TOK, TEST, CU5);
     }

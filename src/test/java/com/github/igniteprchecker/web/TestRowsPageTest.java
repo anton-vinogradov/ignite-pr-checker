@@ -91,7 +91,7 @@ class TestRowsPageTest {
                 + 'run on this branch' }, over));
             page.route('/api/analyze', { body: verdict({ blockers: [test('A.a', 'o1', { reason: SHARED }),
                 once('B.b', 'o2'), once('C.c', 'o3', { reason: 'not seen failing in 78 master runs on JDK 17; failed '
-                + 'the only run on this branch' })],
+                + 'the only run on this branch; fails 4/40 in 3 other PRs' })],
                 watch: [once('D.d', 'o4', { blocker: false, watch: true, branchRuns: 'PPF',
                     reason: 'failed the only run on commit 5be1c0d; the 2 earlier runs were on other code' })] }) });
             await page.load('?pr=13575');
@@ -107,7 +107,7 @@ class TestRowsPageTest {
             .contains("<li class=\"test-row\" title=\"no master history on JDK 17 (can&#39;t prove pre-existing); failed the "
                 + "only run on this branch\">")
             .contains("<div class=\"reason\">no master history on JDK 17 (can&#39;t prove pre-existing)</div>")
-            .contains("<div class=\"reason\">not seen failing in 78 master runs on JDK 17</div>")
+            .contains("<div class=\"reason\">not seen failing in 78 master runs on JDK 17; fails 4/40 in 3 other PRs</div>")
             .contains("data-verdict=\"BLOCKER — no master history on JDK 17 (can&#39;t prove pre-existing); failed the "
                 + "only run on this branch\"")
             .doesNotContain(">1 run</span>", "class=\"strip\"", "failed the only run on this branch</div>");

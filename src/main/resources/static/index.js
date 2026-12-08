@@ -3669,8 +3669,8 @@ function paintOneRunGroup() {
     $('oneRunGroup').classList.toggle('hidden', !mixed || blockerView !== 'suites');
 }
 
-// What every reason in the "Not confirmed: 1 run" list ends with: its heading says it once for all of them.
-const ONE_RUN_TAIL = '; failed the only run on this branch';
+// The heading already says this. Counts from other PRs can follow it.
+const ONE_RUN_REASON = '; failed the only run on this branch';
 
 // Failed tests grouped by suite: a header that links the suite's newest run, with its live chip and its own quiet
 // Rerun pair unless the pair `above` the list re-runs just that suite; a reason once above the tests that share it;
@@ -3725,7 +3725,7 @@ function reasonGroups(tests, oneRunSaid) {
 
 function shownReason(t, oneRunSaid) {
     const reason = t.reason || '';
-    return oneRunSaid && reason.endsWith(ONE_RUN_TAIL) ? reason.slice(0, -ONE_RUN_TAIL.length) : reason;
+    return oneRunSaid ? reason.replace(ONE_RUN_REASON, '') : reason;
 }
 
 function runUrlOf(btId, buildId) {

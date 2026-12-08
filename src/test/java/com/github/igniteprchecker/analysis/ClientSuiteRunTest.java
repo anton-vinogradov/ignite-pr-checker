@@ -28,8 +28,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * PR #69 of apache/ignite-python-thin-client ran Thin client: Python as build 9424005, the PR's head against Ignite
- * master. Its failures are judged by the rules of a suite of a RunAll: master's runs of the suite, other PRs' runs of
- * it, and the suite's runs on the client's branch {@code pull/69}, never on Ignite's {@code pull/69/head}. A run on the
+ * master. Its failures are compared with master and the client's runs on {@code pull/69}.
+ * Ignite's {@code pull/69/head} counts only as another PR. A run on the
  * same Ignite commit but another commit of the client is other code, and a run on {@code pull/69} started without the
  * PR's commit in OVERRIDDEN_BRANCH tested the client's master.
  */
@@ -196,11 +196,10 @@ class ClientSuiteRunTest {
     /** Between the two tries another run of the suite on pull/69 finished: the new try reads the branch again. */
     @Test
     void aNewTryReadsTheBranchAgainOnceARunFinishedThere() {
-        when(tc.otherBranchRuns(TOK, SQL_TEST, SUITE)).thenThrow(new IllegalStateException("502 Bad Gateway"));
-        analyzer.analyzeSuiteRun(TOK, 69, "pull/69", BUILD);
+        when(tc.branchRuns(TOK, "pull/69", SQL_TEST, SUITE)).thenThrow(new IllegalStateException("502 Bad Gateway"))
+            .thenReturn(List.of(branchRun(BUILD, CLIENT), branchRun(9424600L, CLIENT, "SUCCESS")));
+        assertThat(analyzer.analyzeSuiteRun(TOK, 69, "pull/69", BUILD).incompleteSince()).isPositive();
         checkouts.put(9424600L, CLIENT);
-        when(tc.branchRuns(TOK, "pull/69", SQL_TEST, SUITE)).thenReturn(List.of(branchRun(BUILD, CLIENT),
-            branchRun(9424600L, CLIENT, "SUCCESS")));
 
         AnalysisResult next = analyzer.analyzeSuiteRun(TOK, 69, "pull/69", BUILD);
 
@@ -223,28 +222,21 @@ class ClientSuiteRunTest {
         verify(tc, never()).branchRuns(anyString(), anyString(), anyLong(), anyString());
     }
 
-    /**
-     * The test fails in three other PRs of Ignite, run the way this one is, and one of them is Ignite's PR #69: it is
-     * not the client's PR #69, so its failure counts like the others, and the PR is not blamed.
-     */
+    /** Ignite PR #69 and client PR #69 share only the number. */
     @Test
-    void failuresInOtherIgnitePrsClearTheClientsPrIgnitesPrOfTheSameNumberIncluded() {
+    void otherIgnitePrsAreReportedAlongsideTheClientBlockerEvenWhenTheNumbersMatch() {
         when(tc.otherBranchRuns(TOK, SQL_TEST, SUITE)).thenReturn(List.of(otherPrRun(9420003L, 69, "FAILURE"),
             otherPrRun(9420002L, 13001, "FAILURE"), otherPrRun(9420001L, 13002, "FAILURE"),
             otherPrRun(9420000L, 13003, "SUCCESS")));
 
         AnalysisResult r = analyzer.analyzeSuiteRun(TOK, 69, "pull/69", BUILD);
 
-        assertThat(r.blockers()).isEmpty();
-        assertThat(r.filtered()).extracting(TestVerdict::name, TestVerdict::reason).contains(tuple(
-            "test_sql.test_sql_fields_query", "flaky on other PR branches: fails 3/4 in 3 other PRs; not seen failing"
-                + " in 100 master runs"));
+        assertThat(r.blockers()).extracting(TestVerdict::name, TestVerdict::reason).containsExactly(tuple(
+            "test_sql.test_sql_fields_query", "not seen failing in 100 master runs; failed the only run on "
+                + "this branch; fails 3/4 in 3 other PRs"));
     }
 
-    /**
-     * The PHP client's PR branch is {@code pull/69/head}, named as Ignite's PR branches are: its own run came among those
-     * of other PRs, and with two more PRs failing the test its failure cleared itself.
-     */
+    /** The PHP client uses the same branch format as Ignite, so its own run must be excluded. */
     @Test
     void theRunsOfAPhpClientsPrAreNotAnotherPrs() {
         when(tc.branchRuns(TOK, "pull/69/head", CONFIG_TEST, SUITE)).thenReturn(List.of(branchRun(BUILD, CLIENT)));
@@ -257,7 +249,10 @@ class ClientSuiteRunTest {
 
         AnalysisResult r = analyzer.analyzeSuiteRun(TOK, 69, "pull/69/head", BUILD);
 
-        assertThat(r.blockers()).extracting(TestVerdict::name).containsExactly("test_sql.test_sql_fields_query");
+        assertThat(r.blockers()).singleElement().satisfies(v -> {
+            assertThat(v.name()).isEqualTo("test_sql.test_sql_fields_query");
+            assertThat(v.reason()).doesNotContain("other PRs");
+        });
     }
 
     /** Build of Ignite master failed, so the suite ran nothing: no test is judged, the suite has no result. */
