@@ -226,7 +226,7 @@ public class StandingVisas implements SnapshotCache {
     /** How many distinct suites a running chain may re-run before the settled pass. */
     private static final int MAX_EARLY_RERUN_SUITES = 10;
     /** Above this many blocker suites, auto re-run is pointless (systemic breakage) — the visa posts as-is. */
-    private static final int MAX_SUITES_PER_RERUN = 30;
+    public static final int MAX_SUITES_PER_RERUN = 30;
     private final java.util.concurrent.atomic.AtomicInteger postedTotal = new java.util.concurrent.atomic.AtomicInteger();
     private volatile long lastSweepAt;
     private volatile long lastSweepMs;

@@ -70,6 +70,9 @@ public class TcClient {
     /** The most builds {@link #suitesFinishedAfter} reads; a branch that finished more is taken as unknown. */
     private static final int FINISHED_SINCE_MAX = 1000;
 
+    /** A full page may hide another active build of the same PR. */
+    private static final int ACTIVE_BUILDS_MAX = 1000;
+
     /** The most chains {@link #prsWithChainsFinishedAfter} reads; past that, which PRs they ran for is taken as unknown. */
     private static final int FINISHED_CHAINS_MAX = 200;
 
@@ -1021,6 +1024,33 @@ public class TcClient {
         }
 
         return ids;
+    }
+
+    /**
+     * The build types queued or running on this PR, including dependencies and other users' builds.
+     * Reading running builds first would miss a queued build that starts between requests.
+     * A partial list cannot rule out a duplicate, so the check fails if either list is incomplete.
+     */
+    public Set<String> activeBuildTypesForPr(String token, int pr) {
+        Set<String> types = new HashSet<>();
+        for (String state : List.of("queued", "running")) {
+            String locator = "branch:(name:" + prBranch(pr) + "),defaultFilter:false,state:" + state
+                + ",count:" + ACTIVE_BUILDS_MAX;
+            TcModel.BuildPage page = get("buildState", token, url("app/rest/builds", query(
+                "locator", locator, "fields", "count,nextHref,build(buildTypeId)")), TcModel.BuildPage.class);
+            if (page == null || page.count() == null || page.build() == null || page.count() != page.build().size()
+                || page.count() >= ACTIVE_BUILDS_MAX || page.nextHref() != null)
+                throw new IllegalStateException("Incomplete list of " + state + " builds from TeamCity for PR " + pr);
+
+            for (TcModel.Build b : page.build()) {
+                if (b == null || b.buildTypeId() == null || b.buildTypeId().isBlank())
+                    throw new IllegalStateException("TeamCity omitted the type of a " + state + " build for PR " + pr);
+
+                types.add(b.buildTypeId());
+            }
+        }
+
+        return types;
     }
 
     /**

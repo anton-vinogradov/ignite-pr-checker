@@ -30,6 +30,11 @@ public final class TcModel {
     public record BuildList(List<Build> build) {
     }
 
+    /** A build list with the fields needed to detect a partial answer. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BuildPage(Integer count, String nextHref, List<Build> build) {
+    }
+
     /** Builds with the few parameters asked for by name. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record BuildRefs(List<BuildRef> build) {

@@ -34,7 +34,7 @@ class ClientPrsStatusPageTest {
                 html: card() });
             """);
 
-        assertThat(out.get("text").asText()).isEqualTo("PR commands4 /run-all handled · poll 20s ago · in apache/ignite"
+        assertThat(out.get("text").asText()).isEqualTo("PR commands4 commands handled · poll 20s ago · in apache/ignite"
             + ", apache/ignite-python-thin-client, apache/ignite-php-thin-client, apache/ignite-nodejs-thin-client");
         assertThat(out.get("html").asText()).contains(
             "In apache/ignite-python-thin-client, /run-all runs “Thin client: Python” instead of RunAll.",
@@ -53,7 +53,7 @@ class ClientPrsStatusPageTest {
             """);
 
         assertThat(out.get("text").asText())
-            .isEqualTo("PR commands4 /run-all handled · poll 20s ago · in apache/ignite");
+            .isEqualTo("PR commands4 commands handled · poll 20s ago · in apache/ignite");
         assertThat(out.get("html").asText()).doesNotContain("title=");
     }
 }

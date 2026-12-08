@@ -58,7 +58,11 @@ public class IgnitePrRuns {
         if (!enabled())
             return new Prepared(pr, Map.of());
 
-        String sha = github.prHeadSha(pr);
+        return pinned(pr, suites, github.prHeadSha(pr));
+    }
+
+    /** A manual re-run must stay on the verified commit even when TeamCity reads GitHub directly. */
+    static Prepared pinned(int pr, List<String> suites, String sha) {
         if (sha == null || !sha.matches("[0-9a-f]{40}"))
             throw new IllegalStateException("GitHub did not name a full head commit for PR " + pr);
 

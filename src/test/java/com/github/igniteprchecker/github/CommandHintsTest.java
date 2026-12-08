@@ -55,7 +55,8 @@ class CommandHintsTest {
     private static final String PR_URL = "https://github.com/apache/ignite/pull/" + PR;
 
     private static final String HINT = "💡 _Nothing was run: a command has to be the very first word of the"
-        + " comment, as is — `/run-all`, `/run-all top` or `/top`. Post it that way in a new comment._";
+        + " comment, as is — `/run-all`, `/run-all top`, `/top` or `/rerun-failed`."
+        + " Post it that way in a new comment._";
 
     private final GithubClient github = AppWriting.github();
 
@@ -81,7 +82,8 @@ class CommandHintsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/run all", "/run-all.", "`/run-all`", "Please /run-all", "/run_all", "can you /top?"})
+    @ValueSource(strings = {"/run all", "/run-all.", "`/run-all`", "Please /run-all", "/run_all", "can you /top?",
+        "please /rerun-failed"})
     void aCommandTriedWithoutOpeningWithItIsExplained(String typed) {
         comment(1L, typed, "Author");
 

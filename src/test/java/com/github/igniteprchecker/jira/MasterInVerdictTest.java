@@ -13,6 +13,7 @@ import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.GithubProperties;
 import com.github.igniteprchecker.config.TeamcityProperties;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -86,11 +87,26 @@ class MasterInVerdictTest {
 
             - [Cache 5](https://ci2.example/build/9505104) — execution timeout, ran 33 of master's 67 tests, fine on master
 
-            Also without a result, same as on master: Thin client: PHP.
+            Also without a result, same as on master: [Thin client: PHP](https://ci2.example/build/9505103).
 
             **Next:** re-run Cache 5. If it ends the same way again, look for the cause in this PR.
 
             <sub>RunAll """);
+    }
+
+    @Test
+    void aLongGroupBrokenLikeMasterKeepsEveryLinkSeparateFromTheSuitesToRerun() {
+        List<BrokenSuite> suites = new ArrayList<>(List.of(CACHE));
+        for (int i = 1; i <= 6; i++)
+            suites.add(new BrokenSuite("Suite" + i, 9505200L + i, "Suite " + i, List.of("timeout"), 0, 0));
+        AnalysisResult r = verdict(List.of(), suites);
+
+        assertThat(visas.composeMarkdown(PR, r)).containsSubsequence("[Cache 5](https://ci2.example/build/9505104)",
+            "6 suites gave no result, same as on master:", "- timeout (6 suites): ",
+            "[Suite 1](https://ci2.example/build/9505201)", "<details><summary>1 more suite</summary>",
+            "[Suite 6](https://ci2.example/build/9505206)", "</details>");
+        assertThat(visas.compose(PR, r)).contains("Also without a result, same as on master: Suite 1, Suite 2, "
+            + "Suite 3, Suite 4, Suite 5 and 1 more.").doesNotContain("build/9505206");
     }
 
     /** Until master's runs of a suite are read the verdict says nothing of master, and blames nothing on the PR. */

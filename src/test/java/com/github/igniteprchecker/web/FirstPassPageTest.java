@@ -54,7 +54,7 @@ class FirstPassPageTest {
 
         assertThat(out.get("refresh").asText()).isEqualTo("Last refresh— first refresh in 8s");
         assertThat(out.get("standing").asText()).endsWith("· first sweep in 3m");
-        assertThat(out.get("commands").asText()).isEqualTo("PR commands0 /run-all handled · first poll in 20s");
+        assertThat(out.get("commands").asText()).isEqualTo("PR commands0 commands handled · first poll in 20s");
         assertThat(out.get("suites").asText()).endsWith("· first sweep in 3m");
         for (String card : new String[] {"refreshHtml", "standingHtml", "commandsHtml", "suitesHtml"})
             assertThat(out.get(card).asText()).as(card).doesNotContain("class=\"late\"", "v warn", "title=");

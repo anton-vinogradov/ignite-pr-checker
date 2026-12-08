@@ -105,8 +105,9 @@ class VisaServiceTest {
                 new ShrunkSuite("Cache3", "Cache 3", 3L, 0, 120, 100)), 120, 9, false, 0, false, 0, 0, 0, 0, 0);
 
         assertThat(visas.composeMarkdown(42, r)).contains("⚠️ **No blockers found, 2 suites ran fewer tests than on "
-            + "master** · ", "\n\n- PDS 2: ran 467 of master's 861 tests (−46%)\n"
-            + "- Cache 3: ran 0 of master's 120 tests (−100%)\n\n**Next:** find out why they ran fewer tests");
+            + "master** · ", "\n\n- [PDS 2](https://ci2.ignite.apache.org/build/2): ran 467 of master's 861 tests (−46%)\n"
+            + "- [Cache 3](https://ci2.ignite.apache.org/build/3): ran 0 of master's 120 tests (−100%)\n\n"
+            + "**Next:** find out why they ran fewer tests");
         assertThat(visas.compose(42, r)).contains("(!) *No blockers found, 2 suites ran fewer tests than on master* — ",
             "\n\n- PDS 2: ran 467 of master's 861 tests (-46%)\n- Cache 3: ran 0 of master's 120 tests (-100%)\n\n");
         assertThat(visas.composeMarkdown(42, r) + visas.compose(42, r)).doesNotContain("far fewer", " vs ");

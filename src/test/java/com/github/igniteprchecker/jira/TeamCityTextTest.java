@@ -113,9 +113,10 @@ class TeamCityTextTest {
         String wiki = visas.compose(PR, r, null);
 
         assertThat(html).doesNotContain("href=\"http://e", "<h1>", "<em>")
-            .contains("<li>Build: [x](http:" + WJ + "//e) @" + WJ + "user &lt;h1&gt;No blockers&lt;/h1&gt; *all* in "
-                + "build #" + WJ + "1178</li>")
-            .contains("<li>Did not run: Cache [1](http:" + WJ + "//e)</li>");
+            .contains("<li><a href=\"https://ci2.example/build/9500020\">Build</a>: [x](http:" + WJ + "//e) @"
+                + WJ + "user &lt;h1&gt;No blockers&lt;/h1&gt; *all* in build #" + WJ + "1178</li>")
+            .contains("<li>Did not run: <a href=\"https://ci2.example/build/9500021\">Cache [1](http:" + WJ
+                + "//e)</a></li>");
         assertThat(wiki).contains("- Build: \\[x\\](http:" + WJ + "//e) @" + WJ + "user <h1>No blockers</h1> *all* "
             + "in build #" + WJ + "1178\n").contains("- Did not run: Cache \\[1\\](http:" + WJ + "//e)\n");
     }

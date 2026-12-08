@@ -471,10 +471,10 @@ knows it.
   The checker's own account cannot be linked.
 - **Unlink** forgets the account: **PR commands** go off, and so do the options that commit, with your GitHub token.
   Switching off your last option forgets the account too, and the journal says so.
-- **PR commands** lets you start RunAll from a PR comment ([commands](#working-from-the-pr-commands)). It stores only
-  your GitHub login, your GitHub account's id and your TeamCity token; on its own, it lends the token to no background
-  work. A comment is your command only when it comes from the linked account, by its id, so a login you give up is no
-  one else's way in.
+- **PR commands** lets you start RunAll or re-run failed suites from a [PR comment](#working-from-the-pr-commands).
+  This option stores only your GitHub login, your GitHub account's id and your TeamCity token. If you enable only
+  this option, the checker keeps your token out of the pool for background work. It checks the account id, so
+  someone who takes your old login cannot issue commands as you.
 
 A login an earlier version kept counts as proven only if your saved GitHub token names it. Any other is not proven: it
 runs no command, and verdict comments do not mention it, until you link the account.
@@ -605,8 +605,9 @@ log in from. The journal lists each change. A page that opens without a login is
   checker's account: at most 40 an hour to one PR and 60 for one user. The checker takes at most 5 presses on one PR
   in an hour. The rest of those 40 writes stay for the stories of the PR's runs and their verdict comments. When a
   limit is reached, the page says so; press again later.
-- A visa and a PR comment say the same. The first line is the verdict, with a link to the checker's page. Then come
-  the tests and the suites that gave no result, each suite with a link to its run. Suites whose newest master run
+- A visa and a PR comment open with the verdict and a link to the checker's page. Then come the tests and the
+  suites that gave no result. In the PR, use **TC** beside a failed test or click the name of a suite that gave
+  no result to open its TeamCity run. Without a build ID the name appears as plain text. Suites whose newest master run
   ended with the same kind of problem stand under **same as on master**: they say nothing of the PR. A suite whose
   master runs all reported their tests is marked **fine on master**. More than 5 suites come grouped by cause. A
   small line under them names the RunAll build and the commit it tested.
@@ -640,6 +641,7 @@ from its own GitHub account, the app account.
 | `/run-all top` (also `--top`) | The same, at the top of the ci2 queue; if ci2 does not let your account reorder the queue, at its end, and the ack says so. |
 | `/top` | Moves the RunAll your `/run-all` started on this PR to the top of the queue, while it still waits; the run's story says so. |
 | `/run-all force`, `/run-all top force` (also `--force`) | The same as `/run-all` and `/run-all top`, also on a PR that GitHub reports merge conflicts for. |
+| `/rerun-failed` | In Apache Ignite PRs, re-runs each suite in **Blockers** or **Broken suites** once, including suites marked **same as on master**. In thin client and Extensions PRs, use `/run-all`. |
 
 - The command has to be the first word of the comment. Commands are picked up within a minute, on any pull request.
   A comment written more than an hour ago is not run. An edited comment is not run either: anyone with write access
@@ -650,10 +652,18 @@ from its own GitHub account, the app account.
   sees a link nobody expected. One line per link: after you press **Link GitHub** again for the account already linked,
   its next command does not get the line again. After a change of the server key the first command of each linked
   account gets the line again: whoever had the old key could link an account to any user.
-- 🚀 means accepted, 😕 refused. Then a comment of the app account, which mentions you, tells the story of the run:
-  the queued build, then `⏱ Queued — expected to finish ≈ 21:05 MSK` in your browser's time zone, which ⚙ sends with
-  every change, and in UTC until it has. It is edited when the stage changes or the estimate moves by 10 minutes or
-  more; GitHub tells nobody of an edit.
+- Before posting `/rerun-failed`, wait for the latest RunAll and its re-runs to finish. If that run tested an
+  older commit or mixed several commits, use `/run-all`. Resolve any merge conflicts first.
+- The checker skips cancelled suites, suites that failed to compile and those a failed Build kept from running.
+  A suite listed only under **Recently started failing** does not qualify. If more than 30 suites qualify,
+  `/rerun-failed` queues none. It skips suites already queued or running.
+- Like `/run-all`, `/rerun-failed` uses your TeamCity account. It queues suites at the top if your permissions allow
+  it. The checker replies with the number queued. After the re-runs, it mentions you in a new comment with the
+  updated verdict. If a re-run was cancelled or the results are out of date, the comment says so.
+- For `/run-all`, 🚀 means accepted, 😕 refused. Then a comment of the app account, which mentions you, tells the
+  story of the run. It shows the queued build, then an estimate like `⏱ Queued — expected to finish ≈ 21:05 MSK`.
+  Each change in ⚙ sends your browser's time zone. Until then, the checker uses UTC. It updates the comment when
+  the stage changes or the estimate moves by 10 minutes or more. GitHub sends no notification for edits.
 - After the chain finishes, the story shows the re-run waves (`♻️ Auto re-run #2 — 3 broken suites, ≈ settled by 22:21`).
   When the verdict is in, a new comment mentions you: the verdict comment, when **Post my runs' verdicts in the PR**
   is on, else one saying the verdict is ready, with a link to it. The autofix's note moves into that
@@ -685,7 +695,7 @@ Its home is `/extensions`, and a PR opens at `/extensions?pr=42`. The list and i
 **Run** and `/run-all` queue the whole **Extensions: All Tests** build chain, which contains several suites.
 It tests the PR's selected head against the selected Ignite master commit. The page shows each suite's failures
 and links to its TeamCity results. **Run** starts a new whole chain; it does not launch an individual leaf suite.
-The command rules, including `top` and `force`, apply as in the other projects.
+The `/run-all` options `top` and `force` work as in Ignite.
 
 The starter's standing options can re-run the whole chain on its original two commits and post the final verdict.
 The page also offers **Post to JIRA** and **Post to PR** for the run on screen. A PR number, navigation link or
@@ -693,8 +703,8 @@ comment always keeps the Extensions repository; it never selects an Ignite or th
 
 ### Thin client PRs
 
-The commands also work in the three thin client projects, under the same conditions: **PR commands** on and your
-GitHub account linked. There `/run-all` runs one client suite instead of RunAll:
+To use `/run-all` and `/top` in the three thin client projects, link your GitHub account and enable **PR commands**.
+There `/run-all` runs the client suite listed below.
 
 | Project | Repository | PR page example | Suite |
 |---|---|---|---|
