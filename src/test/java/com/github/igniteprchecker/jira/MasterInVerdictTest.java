@@ -69,8 +69,8 @@ class MasterInVerdictTest {
             **Next:** nothing to do for this PR.
 
             <sub>RunAll [9505015](https://ci2.example/build/9505015) · \
-            [1f16ac0](https://github.com/apache/ignite/pull/13860/commits/%s) · [glossary](%s)</sub>"""
-            .formatted(SHA, VisaService.GLOSSARY));
+            [1f16ac0](https://github.com/apache/ignite/pull/13860/commits/%s) · [glossary](%s) · %s</sub>"""
+            .formatted(SHA, VisaService.GLOSSARY, VisaService.COMMANDS_LINK));
         assertThat(visas.compose(PR, r, null, SHA))
             .startsWith("(?) *No blockers found* — [Ignite PR Checker|https://checker.example/ignite?pr=13860] verdict "
                 + "for PR 13860\n\n3 suites gave no result, same as on master:\n"

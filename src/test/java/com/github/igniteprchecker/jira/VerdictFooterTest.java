@@ -19,6 +19,9 @@ class VerdictFooterTest {
     private static final String GLOSSARY =
         "https://github.com/anton-vinogradov/ignite-pr-checker/blob/main/docs/features.md#verdict-glossary";
 
+    private static final String COMMANDS =
+        "https://github.com/anton-vinogradov/ignite-pr-checker/blob/main/docs/features.md#working-from-the-pr-commands";
+
     private final VisaService visas = new VisaService(new TeamcityProperties("https://ci2.example/"),
         "https://checker.example");
 
@@ -46,10 +49,12 @@ class VerdictFooterTest {
 
     private void assertEndsWithTheLink(int pr, AnalysisResult r) {
         assertThat(visas.composeMarkdown(pr, r))
-            .endsWith(" · [glossary](" + GLOSSARY + ")</sub>")
+            .endsWith(" · [glossary](" + GLOSSARY + ") · [All PR commands](" + COMMANDS + ")</sub>")
+            .containsOnlyOnce(COMMANDS)
             .containsOnlyOnce(GLOSSARY);
         assertThat(visas.compose(pr, r))
             .endsWith(" · [glossary|" + GLOSSARY + "]_")
+            .doesNotContain(COMMANDS)
             .containsOnlyOnce(GLOSSARY);
     }
 

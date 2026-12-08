@@ -91,6 +91,7 @@ class GlossaryTest {
                 links.add(help.group(1));
         }
         links.add(VisaService.GLOSSARY);
+        links.add(VisaService.COMMANDS);
 
         Set<String> anchors = anchors(read(TOUR));
         for (String link : links) {

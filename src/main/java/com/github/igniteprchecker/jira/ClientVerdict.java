@@ -152,7 +152,7 @@ public final class ClientVerdict {
         visaLine(visa, b);
 
         return b.append("<sub>").append(FOOTER).append(ink.link("verdict glossary", VisaService.GLOSSARY))
-            .append(".</sub>").toString();
+            .append(" · ").append(VisaService.COMMANDS_LINK).append("</sub>").toString();
     }
 
     /**

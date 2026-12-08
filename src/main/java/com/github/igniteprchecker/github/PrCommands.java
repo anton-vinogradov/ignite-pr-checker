@@ -7,6 +7,7 @@ import com.github.igniteprchecker.jira.ClientVisa;
 import com.github.igniteprchecker.jira.Markup;
 import com.github.igniteprchecker.jira.SettingsJournal;
 import com.github.igniteprchecker.jira.StandingVisas;
+import com.github.igniteprchecker.jira.VisaService;
 import com.github.igniteprchecker.persist.SnapshotCache;
 import com.github.igniteprchecker.persist.Snapshots;
 import com.github.igniteprchecker.style.StyleFixService;
@@ -396,7 +397,7 @@ public class PrCommands implements SnapshotCache {
                 + (belowTop == null ? "" : " " + notMovedUp("it", belowTop.status()) + ".")
                 + superseded(chains, reruns)
                 + " When the run finishes, a new comment brings you the verdict, and this story goes.";
-            tell(pr, c, user, ack, styleNote, buildId, null);
+            tell(pr, c, user, ack, styleNote, build, !cmd.top(), null);
 
             log.info("/run-all by {} ({}): RunAll queued for PR {}{}", c.user().login(), user, pr,
                 belowTop != null ? " (top refused)" : cmd.top() ? " (top)" : "");
@@ -457,7 +458,7 @@ public class PrCommands implements SnapshotCache {
                     : cancelled == 1 ? " The checker cancelled your previous run. This run replaces it."
                     : " The checker cancelled your previous runs. This run replaces them.")
                 + " When the run finishes, the checker posts the verdict in a new comment and deletes this one.";
-            tell(pr, c, user, ack, null, build.id(), queued.pinned());
+            tell(pr, c, user, ack, null, build, !cmd.top(), queued.pinned());
 
             log.info("/run-all by {} ({}): {} queued for PR {}{}", c.user().login(), user, build.buildTypeId(), pr,
                 belowTop ? " (top refused)" : cmd.top() ? " (top)" : "");
@@ -848,16 +849,17 @@ public class PrCommands implements SnapshotCache {
 
     /** The run's story gets the line /top answered with, and keeps it; shown at once when the story is out. */
     private void movedToTop(CommandRun run) {
-        String line = "\n⬆️ **Build " + run.buildId() + " moved to the top of the queue.**";
-        CommandRun moved = watching.computeIfPresent(run.commentId(),
-            (k, r) -> r.withBase(r.baseBody() + line));
-        if (moved == null || moved.narrationId() == 0)
-            return;
+        synchronized (posting) {
+            String line = "\n⬆️ **Build " + run.buildId() + " moved to the top of the queue.**";
+            CommandRun moved = watching.computeIfPresent(run.commentId(), (k, r) -> r.movedToTop(line));
+            if (moved == null || moved.narrationId() == 0)
+                return;
 
-        String last = lastNarration.get(run.commentId());
-        String status = last != null && last.startsWith(run.baseBody()) ? last.substring(run.baseBody().length()) : "";
-        if (!narrate(moved, moved.baseBody() + status))
-            shown.remove(run.commentId()); // the next look shows the whole story again
+            String last = lastNarration.get(run.commentId());
+            String status = last != null && last.startsWith(run.baseBody()) ? last.substring(run.baseBody().length()) : "";
+            if (!narrate(moved, moved.baseBody() + status, true))
+                shown.remove(run.commentId()); // the next look shows the whole story again
+        }
     }
 
     /**
@@ -976,16 +978,16 @@ public class PrCommands implements SnapshotCache {
      * carries only the checker's words: the commander's comment, whatever it says, is never posted in its voice. One
      * GitHub does not take now goes at the next look.
      */
-    private void tell(PrRef pr, GithubClient.IssueComment c, String user, String ack, String note, long buildId,
-        PinnedRun pinned) {
+    private void tell(PrRef pr, GithubClient.IssueComment c, String user, String ack, String note,
+        TcModel.Build build, boolean offerTop, PinnedRun pinned) {
         String body = "@" + c.user().login() + " " + ack;
         if (readsAsCommand(body))
             throw new IllegalStateException("the checker must never post a comment that reads as a command");
 
-        CommandRun run = new CommandRun(c.id(), body, buildId, user, 0, true, pr.number(), note, null, 0, pr.repo(),
-            pinned);
+        CommandRun run = new CommandRun(c.id(), body, build.id(), user, 0, true, pr.number(), note, null, 0,
+            pr.repo(), pinned, 0, null, false, 0, offerTop);
         watching.put(c.id(), run);
-        narrate(run, body);
+        narrate(run, body, "queued".equalsIgnoreCase(build.state()));
     }
 
     /**
@@ -994,10 +996,17 @@ public class PrCommands implements SnapshotCache {
      * tries it again. A run queued on the checker's page has no story in the PR, and nothing is shown.
      */
     private boolean narrate(CommandRun run, String body) {
+        return narrate(run, body, false);
+    }
+
+    private boolean narrate(CommandRun run, String body, boolean queued) {
         if (run.onPage() || body.equals(lastNarration.get(run.commentId())))
             return true;
 
-        boolean shownNow = show(run, body);
+        // Keep the hint out of the saved status. A successful /top keeps the ETA and drops the hint.
+        String hint = queued && run.offerTop() ? "Comment `/top` to move this build to the top of the queue. · " : "";
+        String help = run.ending() == null ? "\n\n" + hint + VisaService.COMMANDS_LINK : "";
+        boolean shownNow = show(run, body + help);
         if (shownNow)
             lastNarration.put(run.commentId(), body);
 
@@ -1049,7 +1058,7 @@ public class PrCommands implements SnapshotCache {
         }
     }
 
-    /** Held while a story's comment is posted. */
+    /** Serializes the first post and the two writers of the queue status, /top and the ETA refresh. */
     private final Object posting = new Object();
 
     /** Last narration rendered per command comment — identical re-edits are skipped so the minute-level
@@ -1228,14 +1237,19 @@ public class PrCommands implements SnapshotCache {
      * Shows whether the run waits in the queue or runs, and when it is expected to finish ({@code finishAt}, epoch
      * seconds; -1 when unknown) in the commander's time zone.
      */
-    private void tellProgress(CommandRun run, boolean queued, long finishAt, String tz) {
+    private void tellProgress(CommandRun observed, boolean queued, long finishAt, String tz) {
         String stage = queued ? "queued" : "running";
-        if (worthEditing(run, stage, finishAt)
-            && narrate(run, run.baseBody() + "\n⏱ _" + (queued ? "Queued" : "Running")
-                + (finishAt < 0 ? " — no finish estimate yet._"
-                    : " — expected to finish **≈ " + wallClock(finishAt, tz) + "**._")
-                + (queued ? " _Reply `/top` to move this build to the top of the queue._" : "")))
-            shown.put(run.commentId(), new Shown(run.buildId(), stage, finishAt));
+        if (!worthEditing(observed, stage, finishAt))
+            return;
+
+        // /top may have changed the story while TeamCity calculated the estimate.
+        String status = "\n⏱ _" + (queued ? "Queued" : "Running") + (finishAt < 0 ? " — no finish estimate yet._"
+            : " — expected to finish **≈ " + wallClock(finishAt, tz) + "**._");
+        synchronized (posting) {
+            CommandRun run = watching.get(observed.commentId());
+            if (run != null && run.ending() == null && narrate(run, run.baseBody() + status, queued))
+                shown.put(run.commentId(), new Shown(run.buildId(), stage, finishAt));
+        }
     }
 
     /**
@@ -1718,6 +1732,7 @@ public class PrCommands implements SnapshotCache {
             + (standing.visaOn(run.username()) && standing.settledWithoutTicket(run.buildId())
                 ? " No JIRA visa: the PR title names no IGNITE ticket."
                 : standing.visaWaiting(run.username(), run.pr(), run.buildId()).map(line -> " " + line).orElse(""))
+            + " · " + VisaService.COMMANDS_LINK
             + (run.note() == null ? "" : "\n\n" + run.note());
         if (readsAsCommand(body))
             throw new IllegalStateException("the checker must never post a comment that reads as a command");
@@ -2063,17 +2078,12 @@ public class PrCommands implements SnapshotCache {
      * visa}: what became of the client's run's visa, null until it is decided; {@code rerunStandsIn}: TeamCity
      * cancelled the client's run by itself, and its auto re-run gives the verdict. Records of earlier versions have
      * none of the three. A run of the client queued on the checker's page has no command comment and no story: see
-     * {@link #queuedOnPage}. {@code queuedAt}: when such a run was queued, epoch ms; 0 for the runs of commands.
+     * {@link #queuedOnPage}. {@code queuedAt}: when such a run was queued, epoch ms, 0 for the runs of commands.
+     * {@code offerTop} is true for a regular /run-all until /top succeeds. Older snapshots have no such flag.
      */
     private record CommandRun(long commentId, String baseBody, long buildId, String username,
         long narrationId, boolean app, int pr, String note, String ending, long readyId, String repo,
-        PinnedRun pinned, long rerunId, ClientVisa visa, boolean rerunStandsIn, long queuedAt) {
-        CommandRun(long commentId, String baseBody, long buildId, String username, long narrationId, boolean app,
-            int pr, String note, String ending, long readyId, String repo, PinnedRun pinned) {
-            this(commentId, baseBody, buildId, username, narrationId, app, pr, note, ending, readyId, repo, pinned, 0,
-                null, false, 0);
-        }
-
+        PinnedRun pinned, long rerunId, ClientVisa visa, boolean rerunStandsIn, long queuedAt, boolean offerTop) {
         /**
          * A run of the thin client's suite that {@code user} queued on the checker's page of {@code pr} at
          * {@code at}, epoch ms. It has no command comment: its key is its build's id, negated, and no comment's id
@@ -2081,7 +2091,7 @@ public class PrCommands implements SnapshotCache {
          */
         static CommandRun queuedOnPage(String user, PrRef pr, ClientRuns.Queued queued, long at) {
             return new CommandRun(-queued.build().id(), "", queued.build().id(), user, 0, true, pr.number(), null,
-                null, 0, pr.repo(), queued.pinned(), 0, null, false, at);
+                null, 0, pr.repo(), queued.pinned(), 0, null, false, at, false);
         }
 
         /** Whether the run was queued on the checker's page: see {@link #queuedOnPage}. */
@@ -2099,37 +2109,37 @@ public class PrCommands implements SnapshotCache {
 
         CommandRun ofPr(int number) {
             return new CommandRun(commentId, baseBody, buildId, username, narrationId, app, number, note, ending,
-                readyId, repo, pinned, rerunId, visa, rerunStandsIn, queuedAt);
+                readyId, repo, pinned, rerunId, visa, rerunStandsIn, queuedAt, offerTop);
         }
 
         CommandRun postedAs(long id) {
             return new CommandRun(commentId, baseBody, buildId, username, id, app, pr, note, ending, readyId, repo,
-                pinned, rerunId, visa, rerunStandsIn, queuedAt);
+                pinned, rerunId, visa, rerunStandsIn, queuedAt, offerTop);
         }
 
-        CommandRun withBase(String body) {
-            return new CommandRun(commentId, body, buildId, username, narrationId, app, pr, note, ending, readyId,
-                repo, pinned, rerunId, visa, rerunStandsIn, queuedAt);
+        CommandRun movedToTop(String line) {
+            return new CommandRun(commentId, baseBody + line, buildId, username, narrationId, app, pr, note, ending,
+                readyId, repo, pinned, rerunId, visa, rerunStandsIn, queuedAt, false);
         }
 
         CommandRun endingWith(String line) {
             return new CommandRun(commentId, baseBody, buildId, username, narrationId, app, pr, note, line, readyId,
-                repo, pinned, rerunId, visa, rerunStandsIn, queuedAt);
+                repo, pinned, rerunId, visa, rerunStandsIn, queuedAt, offerTop);
         }
 
         CommandRun readyAs(long id) {
             return new CommandRun(commentId, baseBody, buildId, username, narrationId, app, pr, note, ending, id, repo,
-                pinned, rerunId, visa, rerunStandsIn, queuedAt);
+                pinned, rerunId, visa, rerunStandsIn, queuedAt, offerTop);
         }
 
         CommandRun rerunAs(long id, boolean standsIn, PinnedRun stablePins) {
             return new CommandRun(commentId, baseBody, buildId, username, narrationId, app, pr, note, ending, readyId,
-                repo, stablePins, id, visa, standsIn, queuedAt);
+                repo, stablePins, id, visa, standsIn, queuedAt, offerTop);
         }
 
         CommandRun withVisa(ClientVisa decided) {
             return new CommandRun(commentId, baseBody, buildId, username, narrationId, app, pr, note, ending, readyId,
-                repo, pinned, rerunId, decided, rerunStandsIn, queuedAt);
+                repo, pinned, rerunId, decided, rerunStandsIn, queuedAt, offerTop);
         }
 
         /** The PR the run is for. */

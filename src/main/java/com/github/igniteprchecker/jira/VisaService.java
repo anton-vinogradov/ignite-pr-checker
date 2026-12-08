@@ -32,9 +32,13 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class VisaService {
-    /** What each label of a verdict means and what to do about it: the table at the top of the feature tour. */
-    public static final String GLOSSARY = "https://github.com/" + GithubClient.SELF_REPO
-        + "/blob/main/docs/features.md#verdict-glossary";
+    private static final String GUIDE = "https://github.com/" + GithubClient.SELF_REPO + "/blob/main/docs/features.md#";
+
+    public static final String GLOSSARY = GUIDE + "verdict-glossary";
+
+    public static final String COMMANDS = GUIDE + "working-from-the-pr-commands";
+
+    public static final String COMMANDS_LINK = Ink.MARKDOWN.link("All PR commands", COMMANDS);
 
     /** How the line that marks a verdict comment superseded starts. */
     private static final String SUPERSEDED = "🔁 _Superseded";
@@ -208,7 +212,7 @@ public class VisaService {
         String run = "RunAll " + ink.link(Long.toString(r.buildId()), base + "build/" + r.buildId())
             + (sha == null ? "" : " · " + ink.link(shortSha(sha), commitUrl(pr, sha)))
             + " · " + ink.link("glossary", GLOSSARY);
-        blocks.add(ink.icon("<sub>" + run + "</sub>", "_" + run + "_"));
+        blocks.add(ink.icon("<sub>" + run + " · " + COMMANDS_LINK + "</sub>", "_" + run + "_"));
 
         return String.join("\n\n", blocks);
     }
@@ -286,8 +290,8 @@ public class VisaService {
         if (r.live())
             return "wait for " + (r.liveBuildId() == r.buildId() ? "this run" : "the newer run") + " to finish.";
         if (!r.blockers().isEmpty()) {
-            return "fix the blockers, push, and run RunAll again" + ink.icon(" — a `/run-all` comment here does it"
-                + " when PR commands are on in the checker's ⚙.", ".");
+            return "fix the blockers, push, and run RunAll again." + ink.icon(" With PR commands enabled, comment"
+                + " `/run-all` to join the queue or `/run-all top` to request priority.", "");
         }
         if (!broken.roots().isEmpty()) {
             return broken.roots().get(0).root() == null ? "run RunAll again: the suites that never ran need it."

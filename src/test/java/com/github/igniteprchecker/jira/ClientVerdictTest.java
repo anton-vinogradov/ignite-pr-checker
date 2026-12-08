@@ -34,7 +34,7 @@ class ClientVerdictTest {
             + "✅ **No blockers** — no test failed.\n\n"
             + "<sub>This run uses Ignite master at the commit above. If this PR needs an Ignite change that is not in"
             + " that commit, the run tests this PR without that change. What each label means and what to do: [verdict"
-            + " glossary](" + VisaService.GLOSSARY + ").</sub>");
+            + " glossary](" + VisaService.GLOSSARY + ") · " + VisaService.COMMANDS_LINK + "</sub>");
     }
 
     /**
