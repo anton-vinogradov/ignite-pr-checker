@@ -71,7 +71,15 @@
     "Suites run: {0} · Reused: {1}": "Запущено сьютов: {0} · Взято из прошлых прогонов: {1}",
     "Unverified failures": "Непроверенные падения",
     "Cancelled suites": "Отменённые сьюты",
-    "Filtered failures": "Отфильтрованные падения",
+    "Flaky on master": "Нестабильны на master",
+    "Failed consistently on master": "Стабильно падали на master",
+    "Also failed on master": "Тоже падали на master",
+    "Flaky on this PR branch": "Нестабильны в этом PR",
+    "Also failed in other PRs": "Падали и в других PR",
+    "Passed on a later run": "Прошли в более позднем прогоне",
+    "Reason unavailable": "Причина неизвестна",
+    "This report has no saved reasons for these failures.": "В этом отчёте не сохранились причины этих падений.",
+    "These reasons reflect the history available at the time of analysis. Some failures may have been fixed on master since then.": "Чекер учёл историю прогонов на момент анализа. С тех пор часть проблем могли исправить на master.",
     "Unknown suite": "Неизвестный сьют"
   },
   "login": {

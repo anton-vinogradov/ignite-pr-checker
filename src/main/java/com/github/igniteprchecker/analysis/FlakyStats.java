@@ -252,7 +252,7 @@ public class FlakyStats implements SnapshotCache {
             e.occurrenceId = f.occurrenceId();
             e.masterFails = all.fails();
             e.masterRuns = all.runs();
-            e.failStreak = master.failStreak();
+            e.failStreak = all.failStreak();
             e.lastSeen = now;
             if (now - failedAt <= RETAIN)
                 e.prSeen.merge(r.prNumber(), failedAt, Math::max);
@@ -304,6 +304,10 @@ public class FlakyStats implements SnapshotCache {
                 return new Cause(range.head(), range.base(), found.map(GithubClient.Commits::total).orElse(null),
                     found.map(GithubClient.Commits::commits).orElse(null));
             }).toList();
+    }
+
+    static boolean alwaysFailing(int runs, int failStreak) {
+        return runs >= 2 && failStreak >= Math.min(runs, BROKEN_STREAK);
     }
 
     /** How many rows each group of the board has before {@link #top} cuts it. */
@@ -471,7 +475,7 @@ public class FlakyStats implements SnapshotCache {
          * once the history is checked, a test whose newest run there passed is broken no more.
          */
         boolean broken() {
-            return masterRuns >= 2 && failStreak >= Math.min(masterRuns, BROKEN_STREAK)
+            return alwaysFailing(masterRuns, failStreak)
                 && (masterAnchorAt == 0 || masterHistory.isEmpty()
                     || "F".equals(masterHistory.get(masterHistory.size() - 1).status()));
         }

@@ -15,6 +15,7 @@ import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
+import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.dto.TcModel;
@@ -70,6 +71,7 @@ class OtherPrBranchesTest {
         AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
 
         assertThat(r.blockers()).isEmpty();
+        assertThat(only(r.filtered()).filterReason()).isEqualTo(FilterReason.OTHER_PRS);
         assertThat(only(r.filtered()).reason()).isEqualTo("flaky on other PR branches: fails 14/112 in 13 other PRs; "
             + "not seen failing in 101 master runs on JDK 17");
     }

@@ -3,6 +3,7 @@ package com.github.igniteprchecker.analysis;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
+import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.config.GithubProperties;
 import com.github.igniteprchecker.config.TeamcityProperties;
@@ -19,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -32,6 +35,9 @@ public class PublicVerdicts implements SnapshotCache {
     static final int KEPT = 1_000;
 
     private static final String TC = "https://ci2.ignite.apache.org/";
+
+    private static final Pattern OLD_MASTER_REASON = Pattern.compile(
+        "pre-existing: fails ([1-9][0-9]{0,8})/([1-9][0-9]{0,8}) on master(?: on JDK .+)?");
 
     private final ObjectMapper mapper;
     private final MasterSuites masters;
@@ -77,7 +83,7 @@ public class PublicVerdicts implements SnapshotCache {
             r.shrunkSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null,
                 "ran " + s.tests() + " of master's " + s.baseline() + " tests")).toList(),
             r.cancelledSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, null)).toList(),
-            tests(r.filtered()), TC));
+            r.filtered().stream().map(t -> test(t, filterReason(t))).toList(), TC));
     }
 
     private synchronized void keep(Report report) {
@@ -89,6 +95,14 @@ public class PublicVerdicts implements SnapshotCache {
             || !previous.incomplete() && report.incomplete()
             || !previous.matches(report.project(), report.pr(), null)
             || previous.revision() != null && !previous.revision().equalsIgnoreCase(report.revision())))
+            return;
+
+        // A public snapshot can lack reasons recovered from the same analysis. A pinned link still
+        // takes precedence when only that snapshot knows the revision confirmed at publication.
+        if (previous != null && previous.computedAt() == report.computedAt()
+            && previous.incomplete() == report.incomplete() && (previous.revision() != null || report.revision() == null)
+            && previous.filtered().stream().anyMatch(t -> t.reason() != null)
+            && report.filtered().stream().noneMatch(t -> t.reason() != null))
             return;
 
         reports.remove(report.buildId());
@@ -110,8 +124,43 @@ public class PublicVerdicts implements SnapshotCache {
     }
 
     private static List<Item> tests(List<TestVerdict> tests) {
-        return tests.stream().map(t -> new Item(t.suiteName(), t.suiteBuildId(),
-            t.name() == null ? null : CauseClusters.AGENT_WORK_DIR.matcher(t.name()).replaceAll(""), null)).toList();
+        return tests.stream().map(t -> test(t, null)).toList();
+    }
+
+    private static Item test(TestVerdict t, FilterReason reason) {
+        String name = t.name() == null ? null : CauseClusters.AGENT_WORK_DIR.matcher(t.name()).replaceAll("");
+
+        return new Item(t.suiteName(), t.suiteBuildId(), name, reason == null ? null : reason.name());
+    }
+
+    // Before the category was saved, the analysis cache still held the explanation. Never copy it to a guest
+    // or use today's master board to explain an old run. A failure count alone may not establish a streak.
+    private static FilterReason filterReason(TestVerdict t) {
+        if (t.filterReason() != null || t.reason() == null)
+            return t.filterReason();
+
+        String reason = t.reason();
+        if (reason.equals("not failing in the last finished run (passed on re-run)"))
+            return FilterReason.PASSED_LATER;
+        if (reason.startsWith("flaky on other PR branches: "))
+            return FilterReason.OTHER_PRS;
+        if (reason.contains("flaky on branch: failed only the latest of "))
+            return FilterReason.BRANCH_FLAKY;
+
+        Matcher old = OLD_MASTER_REASON.matcher(reason);
+        if (!old.matches())
+            return null;
+
+        int fails = Integer.parseInt(old.group(1));
+        int runs = Integer.parseInt(old.group(2));
+        if (fails > runs)
+            return null;
+        if (fails == runs && runs > 1)
+            return FilterReason.MASTER_FAILING;
+        if (fails < runs && fails < FlakyStats.BROKEN_STREAK)
+            return FilterReason.MASTER_FLAKY;
+
+        return FilterReason.MASTER_FAILURE;
     }
 
     // TeamCity messages can contain checkout commands, paths and credentials. Only publish known categories.
