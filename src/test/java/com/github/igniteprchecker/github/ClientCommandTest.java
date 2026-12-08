@@ -70,6 +70,9 @@ class ClientCommandTest {
 
     private static final long CHAIN = 9424100L;
 
+    private static final String QUEUE_HELP = "\n\nComment `/top` to move this build to the top of the queue. · "
+        + VisaService.COMMANDS_LINK;
+
     private static final String SUITE = "IgniteTests24Java8_WiPThinClientPython";
 
     private static final String IGNITE = "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c";
@@ -124,7 +127,7 @@ class ClientCommandTest {
             + " 9424005](https://ci2.example/viewLog.html?buildId=9424005): this PR's head `a1b2c3d` against Ignite"
             + " master at `1f2e3d4`. The checker's page shows the run's live progress and its verdict: [Ignite PR"
             + " Checker](" + PAGE + "). When the run finishes, the checker posts the verdict in a new comment and"
-            + " deletes this one.");
+            + " deletes this one." + QUEUE_HELP);
         verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
         verify(github, never()).appComment(anyInt(), any(), anyString());
         verify(github, never()).appReact(anyInt(), any(), anyLong(), anyString());
@@ -186,7 +189,8 @@ class ClientCommandTest {
         commands.updateEtas();
 
         verify(github).appEdit(eq(CLIENT_REPO), eq(PR), eq("author"), eq(88L),
-            endsWith("\n🏁 _Run finished — analysing; the verdict follows in a new comment._"));
+            endsWith("\n🏁 _Run finished — analysing; the verdict follows in a new comment._\n\n"
+                + VisaService.COMMANDS_LINK));
         verify(github, times(1)).appComment(eq(CLIENT_REPO), eq(PR), any(), anyString());
         verify(github, never()).appDelete(anyString(), anyInt(), any(), anyLong());
     }
@@ -252,11 +256,11 @@ class ClientCommandTest {
         verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("author"), endsWith(" master at `1f2e3d4`. The checker's"
             + " page shows the run's live progress and its verdict: [Ignite PR Checker](" + PAGE + "). The checker"
             + " cancelled your previous run. This run replaces it. When the run finishes, the checker posts the verdict"
-            + " in a new comment and deletes this one."));
+            + " in a new comment and deletes this one." + QUEUE_HELP));
         verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("author"), endsWith(" master at `1f2e3d4`. The checker's"
             + " page shows the run's live progress and its verdict: [Ignite PR Checker](" + PAGE + "). The checker"
             + " cancelled your previous runs. This run replaces them. When the run finishes, the checker posts the"
-            + " verdict in a new comment and deletes this one."));
+            + " verdict in a new comment and deletes this one." + QUEUE_HELP));
     }
 
     @Test
@@ -352,7 +356,7 @@ class ClientCommandTest {
             + " against Ignite master at `1f2e3d4`. The checker's page shows the run's live progress and its verdict:"
             + " [Ignite PR Checker](" + PAGE + "). TeamCity refused to move it up (HTTP 403): your ci2 account may not"
             + " have the permission to reorder the build queue. When the run finishes, the checker posts the verdict in"
-            + " a new comment and deletes this one.");
+            + " a new comment and deletes this one.\n\n" + VisaService.COMMANDS_LINK);
     }
 
     /**

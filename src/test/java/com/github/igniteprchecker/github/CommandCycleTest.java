@@ -1,10 +1,10 @@
 package com.github.igniteprchecker.github;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.inOrder;
@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
 
@@ -90,6 +91,18 @@ class CommandCycleTest {
     }
 
     @Test
+    void aRunAlreadyQueuedAtTheTopKeepsTheGuideWithoutSuggestingTopAgain() {
+        comment(1L, "/run-all top", "Author");
+        when(tc.getBuildState("tc", CHAIN)).thenReturn(chain("queued"));
+
+        commands.updateEtas();
+
+        ArgumentCaptor<String> queued = ArgumentCaptor.forClass(String.class);
+        verify(github).appEdit(eq(PR), eq("author"), eq(77L), queued.capture());
+        assertThat(queued.getValue()).containsOnlyOnce(VisaService.COMMANDS_LINK).doesNotContain("`/top`");
+    }
+
+    @Test
     void aStrangersCommandQueuesNothing() {
         comment(1L, "/run-all", "Someone");
 
@@ -126,9 +139,28 @@ class CommandCycleTest {
 
         verify(tc).moveToQueueTop("tc", CHAIN);
         verify(github).appReact(PR, "author", 2L, "rocket");
-        verify(github).appEdit(eq(PR), eq("author"), eq(77L), contains("\n⬆️ **Build 9400000 moved to the top of the"
-            + " queue.**"));
+        ArgumentCaptor<String> moved = ArgumentCaptor.forClass(String.class);
+        verify(github).appEdit(eq(PR), eq("author"), eq(77L), moved.capture());
+        assertThat(moved.getValue()).contains("\n⬆️ **Build 9400000 moved to the top of the queue.**")
+            .containsOnlyOnce(VisaService.COMMANDS_LINK).doesNotContain("`/top`");
         verify(github, times(1)).appComment(eq(PR), any(), anyString());
+    }
+
+    @Test
+    void anEstimateRequestedBeforeTopKeepsTheConfirmationWhenItArrives() {
+        comment(1L, "/run-all", "Author");
+        when(tc.getBuildState("tc", CHAIN)).thenReturn(chain("queued"));
+        when(tc.chainRemainingSeconds(eq("tc"), eq(CHAIN), any())).thenAnswer(call -> {
+            comment(2L, "/top", "Author");
+            return 600L;
+        });
+
+        commands.updateEtas();
+
+        ArgumentCaptor<String> edits = ArgumentCaptor.forClass(String.class);
+        verify(github, times(2)).appEdit(eq(PR), eq("author"), eq(77L), edits.capture());
+        assertThat(edits.getValue()).contains("moved to the top of the queue", "expected to finish")
+            .containsOnlyOnce(VisaService.COMMANDS_LINK).doesNotContain("`/top`");
     }
 
     private void comment(long id, String body, String login) {

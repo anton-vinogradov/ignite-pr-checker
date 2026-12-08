@@ -34,8 +34,8 @@ class BrokenGroupsVerdictTest {
 
             **Next:** fix the build and run RunAll again.
 
-            <sub>RunAll [9384769](https://ci2.ignite.apache.org/build/9384769) · [glossary](%s)</sub>"""
-            .formatted(VisaService.GLOSSARY));
+            <sub>RunAll [9384769](https://ci2.ignite.apache.org/build/9384769) · [glossary](%s) · %s</sub>"""
+            .formatted(VisaService.GLOSSARY, VisaService.COMMANDS_LINK));
         assertThat(md).doesNotContain("- > Build", "compilation error, timeout, crash", "never ran", "No blockers");
     }
 

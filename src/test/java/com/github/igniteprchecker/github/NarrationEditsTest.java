@@ -46,6 +46,9 @@ class NarrationEditsTest {
 
     private static final long NARRATION = 77L;
 
+    private static final String COMMANDS = "[All PR commands](https://github.com/anton-vinogradov/ignite-pr-checker"
+        + "/blob/main/docs/features.md#working-from-the-pr-commands)";
+
     private final GithubClient github = AppWriting.github();
 
     private final TcClient tc = mock(TcClient.class);
@@ -64,6 +67,7 @@ class NarrationEditsTest {
     @BeforeEach
     void setUp() {
         standing.linkGhLogin("newcomer", "commands-tc", GhUsers.of("Newcomer"));
+        standing.firstCommand("newcomer");
         when(github.recentIssueComments(anyString())).thenReturn(List.of(new GithubClient.IssueComment(1L, "/run-all",
             "https://github.com/apache/ignite/pull/" + PR + "#issuecomment-1", Instant.now().toString(),
             GhUsers.of("Newcomer"))));
@@ -72,6 +76,13 @@ class NarrationEditsTest {
             .thenReturn(new GithubClient.PostedComment(NARRATION, "https://github.com/apache/ignite/pull/13800#c77"));
         when(github.appEdit(anyInt(), any(), eq(NARRATION), anyString())).thenReturn(true);
         commands.poll();
+    }
+
+    @Test
+    void theFirstQueueNoticeOffersTopAndLinksAllCommands() {
+        ArgumentCaptor<String> ack = ArgumentCaptor.forClass(String.class);
+        verify(github).appComment(eq(PR), eq("newcomer"), ack.capture());
+        assertThat(ack.getValue()).endsWith("Comment `/top` to move this build to the top of the queue. · " + COMMANDS);
     }
 
     @Test
@@ -100,8 +111,9 @@ class NarrationEditsTest {
         ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
         verify(github, times(3)).appEdit(anyInt(), any(), eq(NARRATION), bodies.capture());
         assertThat(bodies.getAllValues().get(0)).contains("Queued — expected to finish **≈ ")
-            .endsWith("_ _Reply `/top` to move this build to the top of the queue._");
-        assertThat(bodies.getAllValues().get(1)).contains("Running — expected to finish **≈ ").doesNotContain("/top");
+            .endsWith("Comment `/top` to move this build to the top of the queue. · " + COMMANDS);
+        assertThat(bodies.getAllValues().get(1)).contains("Running — expected to finish **≈ ")
+            .containsOnlyOnce(COMMANDS).doesNotContain("/top");
     }
 
     /** GitHub answered 502 to the edit that moved the comment from queued to running. */

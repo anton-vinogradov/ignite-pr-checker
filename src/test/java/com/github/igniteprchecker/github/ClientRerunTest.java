@@ -140,14 +140,14 @@ class ClientRerunTest {
         verify(tc).queuePinned("tc", PINNED, true, AUTO_RERUN);
         verify(github).appEdit(eq(CLIENT_REPO), eq(PR), eq("author"), eq(88L), endsWith("\n🏁 _Run finished._ ♻️ _Auto"
             + " re-run [build 9424010](https://ci2.example/viewLog.html?buildId=9424010) of the suite on the same"
-            + " commits is queued, with no finish estimate yet._"));
+            + " commits is queued, with no finish estimate yet._\n\n" + VisaService.COMMANDS_LINK));
         verify(github, times(1)).appComment(eq(CLIENT_REPO), eq(PR), any(), anyString());
 
         when(tc.getBuildState("tc", RERUN)).thenReturn(build(RERUN, "running", null));
         commands.updateEtas();
 
         verify(github).appEdit(eq(CLIENT_REPO), eq(PR), eq("author"), eq(88L), endsWith(" of the suite on the same"
-            + " commits is running, with no finish estimate yet._"));
+            + " commits is running, with no finish estimate yet._\n\n" + VisaService.COMMANDS_LINK));
 
         when(tc.getBuildState("tc", RERUN)).thenReturn(build(RERUN, "finished", "SUCCESS"));
         when(analyzer.analyzeSuiteRun("tc", PR, "pull/69", RUN, RERUN)).thenReturn(verdict(false));
@@ -636,7 +636,7 @@ class ClientRerunTest {
         verify(tc).queuePinned("tc", PINNED, true, AUTO_RERUN);
         verify(github).appEdit(eq(CLIENT_REPO), eq(PR), eq("author"), eq(88L), endsWith("\n🛑 _TeamCity cancelled the"
             + " run by itself._ ♻️ _Auto re-run [build 9424010](https://ci2.example/viewLog.html?buildId=9424010) of"
-            + " the suite on the same commits is queued, with no finish estimate yet._"));
+            + " the suite on the same commits is queued, with no finish estimate yet._\n\n" + VisaService.COMMANDS_LINK));
         verify(analyzer, never()).analyzeSuiteRun(anyString(), anyInt(), anyString(), anyLong());
 
         when(tc.getBuildState("tc", RERUN)).thenReturn(build(RERUN, "finished", "FAILURE"));

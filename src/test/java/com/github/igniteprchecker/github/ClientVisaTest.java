@@ -421,7 +421,8 @@ class ClientVisaTest {
         commands.updateEtas();
 
         verify(github, times(1)).appEdit(eq(CLIENT_REPO), eq(PR), eq("author"), eq(88L), endsWith("\n🏁 _Run finished —"
-            + " the checker tries again to post the JIRA visa; the verdict follows in a new comment._"));
+            + " the checker tries again to post the JIRA visa; the verdict follows in a new comment._\n\n"
+            + VisaService.COMMANDS_LINK));
         verify(github, times(1)).appComment(eq(CLIENT_REPO), eq(PR), any(), anyString());
     }
 

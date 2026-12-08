@@ -246,8 +246,10 @@ class RerunWavesTest {
 
         ArgumentCaptor<String> comment = ArgumentCaptor.forClass(String.class);
         verify(github).appComment(eq(PR), any(), comment.capture());
-        assertThat(comment.getValue()).contains("\n\n**Next:** fix the blockers, push, and run RunAll again — a "
-            + "`/run-all` comment here does it when PR commands are on in the checker's ⚙.\n\n<sub>RunAll ");
+        assertThat(comment.getValue()).contains("\n\n**Next:** fix the blockers, push, and run RunAll again."
+            + " With PR commands enabled, comment `/run-all` to join the queue or `/run-all top` to request priority."
+            + "\n\n<sub>RunAll ")
+            .containsOnlyOnce(VisaService.COMMANDS_LINK);
     }
 
     @Test
