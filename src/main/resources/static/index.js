@@ -252,7 +252,10 @@ async function showPublicPage(guest, request) {
         if (request !== publicRequest || output.classList.contains('hidden')) return;
         const title = pr ? '<h1><a href="' + esc(prUrlOf(pr, repo)) + '">PR #' + esc(pr) + '</a> '
             + esc(info?.title) + '</h1>' : '';
+        // A late PR list can change the heading, but the reader may already have opened a group in this report.
+        const states = [...output.querySelectorAll('details')].map(d => d.open);
         output.innerHTML = title + publicVerdictHtml(response, info, query, repo, pr);
+        if (states.length) output.querySelectorAll('details').forEach((d, i) => { d.open = states[i]; });
     };
     publicRead(prApi('prs', null, repo)).then(({ body }) => {
         if (request !== publicRequest) return;
@@ -318,11 +321,11 @@ function publicVerdictHtml(response, info, query, repo, pr) {
     const broken = master ? T('Suites with the same problem on master') : T('Broken suites');
     for (const [key, label] of [['blockers', T('Blockers')], ['brokenSuites', broken],
         ['watch', T('Tests to watch')], ['unverified', T('Unverified failures')],
-        ['shrunkSuites', T('Fewer tests than master')], ['cancelledSuites', T('Cancelled suites')],
-        ['filtered', T('Filtered failures')]]) {
+        ['shrunkSuites', T('Fewer tests than master')], ['cancelledSuites', T('Cancelled suites')]]) {
         const rows = v[key];
-        if (rows?.length) html += publicGroup(label, rows, v.tcBase, key !== 'filtered');
+        if (rows?.length) html += publicGroup(label, rows.length, publicSuites(rows, v.tcBase), true);
     }
+    if (v.filtered?.length) html += publicFiltered(v.filtered, v.tcBase);
     return html;
 }
 
@@ -342,21 +345,51 @@ function publicBuildLink(base, id, label) {
     return '<a href="' + esc(base + 'build/' + id) + '">' + esc(label) + '</a>';
 }
 
-function publicGroup(label, rows, base, open) {
+function publicGroup(label, count, content, open = false) {
+    return '<details' + (open ? ' open' : '') + '><summary>' + esc(label) + ' (' + count + ')</summary>'
+        + content + '</details>';
+}
+
+function publicFiltered(rows, base) {
+    const reasons = new Map([
+        ['MASTER_FLAKY', T('Flaky on master')],
+        ['MASTER_FAILING', T('Failed consistently on master')],
+        ['MASTER_FAILURE', T('Also failed on master')],
+        ['BRANCH_FLAKY', T('Flaky on this PR branch')],
+        ['OTHER_PRS', T('Also failed in other PRs')],
+        ['PASSED_LATER', T('Passed on a later run')]
+    ]);
+    const groups = reasonGroups(rows.map(t => ({ ...t, reason: reasons.get(t.reason) || '' })), false);
+    let html;
+    if (groups.length === 1 && !groups[0][0]) {
+        html = '<p class="muted">' + T('This report has no saved reasons for these failures.') + '</p>'
+            + publicSuites(rows, base, true);
+    } else {
+        html = '<p class="muted">' + T('These reasons reflect the history available at the time of analysis. '
+            + 'Some failures may have been fixed on master since then.') + '</p>';
+        for (const [label, tests] of groups)
+            html += publicGroup(label || T('Reason unavailable'), tests.length, publicSuites(tests, base, true));
+    }
+    return publicGroup(T('Not blamed on this PR'), rows.length, html);
+}
+
+function publicSuites(rows, base, filtered = false) {
     const groups = new Map();
     for (const row of rows) {
         const key = JSON.stringify([row.suiteBuildId, row.suiteName]);
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(row);
     }
-    let html = '<details' + (open ? ' open' : '') + '><summary>' + label + ' (' + rows.length + ')</summary>';
+    let html = '';
     for (const entries of groups.values()) {
         const { suiteBuildId, suiteName } = entries[0];
-        html += '<p><b>' + publicBuildLink(base, suiteBuildId, suiteName || T('Unknown suite')) + '</b></p>';
-        const items = entries.map(row => [row.name, tr(row.reason)].filter(Boolean).map(esc).join(' — ')).filter(Boolean);
+        html += '<p><b>' + publicBuildLink(base, suiteBuildId, suiteName || T('Unknown suite')) + '</b>'
+            + (filtered ? ' (' + entries.length + ')' : '') + '</p>';
+        const items = entries.map(row => [row.name, filtered ? null : tr(row.reason)]
+            .filter(Boolean).map(esc).join(' — ')).filter(Boolean);
         if (items.length) html += '<ul><li>' + items.join('</li><li>') + '</li></ul>';
     }
-    return html + '</details>';
+    return html;
 }
 
 // The page's address of a PR, and the server's path of what the page asks about it.

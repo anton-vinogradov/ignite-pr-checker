@@ -13,6 +13,7 @@ import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
+import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.dto.TcModel;
@@ -77,6 +78,9 @@ class BlockerAnalyzerTest {
         assertThat(verdict(r, 3).reason()).contains("pre-existing");
         assertThat(verdict(r, 4).reason()).contains("no master history");
         assertThat(verdict(r, 5).reason()).contains("last finished run");
+        assertThat(verdict(r, 2).filterReason()).isEqualTo(FilterReason.MASTER_FLAKY);
+        assertThat(verdict(r, 3).filterReason()).isEqualTo(FilterReason.MASTER_FAILING);
+        assertThat(verdict(r, 5).filterReason()).isEqualTo(FilterReason.PASSED_LATER);
     }
 
     @Test
@@ -99,6 +103,7 @@ class BlockerAnalyzerTest {
         assertThat(r.blockers()).extracting(TestVerdict::testId).containsExactly(1L);
         assertThat(r.watch()).extracting(TestVerdict::testId).containsExactly(3L);
         assertThat(r.filtered()).extracting(TestVerdict::testId).containsExactly(2L);
+        assertThat(only(r.filtered()).filterReason()).isEqualTo(FilterReason.BRANCH_FLAKY);
     }
 
     /**

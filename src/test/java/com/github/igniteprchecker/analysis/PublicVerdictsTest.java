@@ -10,6 +10,7 @@ import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
+import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.config.GithubProperties;
 import com.github.igniteprchecker.config.PythonClientProperties;
@@ -108,6 +109,97 @@ class PublicVerdictsTest {
         reports.ignite(result(100, 3, SHA, false, 3));
 
         assertThat(reports.find("ignite", 42, 100L, SHA).orElseThrow().computedAt()).isEqualTo(2);
+    }
+
+    @Test
+    void onlyTheSavedCategoryIsPublicEvenWhenTheExplanationNamesAnAgent(@TempDir Path dir) throws Exception {
+        TestVerdict test = new TestVerdict(1, "Test.run", "cache", 44, "Cache", "private-occurrence", false, false,
+            "pre-existing: fails 10/100 on master on JDK /private-path", "F", 0, List.of(), FilterReason.MASTER_FAILING);
+        reports.ignite(filtered(List.of(test)));
+        Path file = dir.resolve(reports.fileName());
+        reports.saveTo(file);
+
+        assertThat(Files.readString(file)).doesNotContain("private-", "pre-existing", "testId", "branchRuns");
+        PublicVerdicts after = new PublicVerdicts(ServiceMapper.get(), TC, GH, clients, CFG, null);
+        after.loadFrom(file);
+        assertThat(after.find("ignite", 42, 100L, SHA).orElseThrow().filtered())
+            .containsExactly(new PublicVerdicts.Item("Cache", 44, "Test.run", "MASTER_FAILING"));
+    }
+
+    @Test
+    void oldAnalysisExplainsOnlyWhatTheSavedHistoryCanProve() {
+        List<TestVerdict> old = List.of(
+            oldTest(1, "pre-existing: fails 1/100 on master on JDK 17"),
+            oldTest(2, "pre-existing: fails 4/4 on master"),
+            oldTest(3, "pre-existing: fails 1/1 on master"),
+            oldTest(4, "pre-existing: fails 10/100 on master"),
+            oldTest(5, "flaky on other PR branches: fails 3/7 in 3 other PRs"),
+            oldTest(6, "rare on master: fails 1/100, passed the last 50; flaky on branch: failed only the latest of 2 runs"),
+            oldTest(7, "not failing in the last finished run (passed on re-run)"),
+            oldTest(8, "unknown private-error"));
+
+        reports.ignite(filtered(old));
+
+        assertThat(reports.find("ignite", 42, 100L, SHA).orElseThrow().filtered())
+            .extracting(PublicVerdicts.Item::reason).containsExactly("MASTER_FLAKY", "MASTER_FAILING", "MASTER_FAILURE",
+                "MASTER_FAILURE", "OTHER_PRS", "BRANCH_FLAKY", "PASSED_LATER", null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void restoredReasonsSurviveEitherSnapshotLoadOrder(boolean publicFirst, @TempDir Path dir) throws Exception {
+        TestVerdict old = oldTest(1, "pre-existing: fails 4/4 on master");
+        AnalysisCache cache = new AnalysisCache(CFG, ServiceMapper.get(), reports);
+        cache.putResult(100, filtered(List.of(old)));
+        Path analysis = dir.resolve(cache.fileName());
+        cache.saveTo(analysis);
+        Path file = dir.resolve(reports.fileName());
+        reports.saveTo(file);
+        Files.writeString(file, Files.readString(file).replace("\"MASTER_FAILING\"", "null"));
+
+        PublicVerdicts restored = new PublicVerdicts(ServiceMapper.get(), TC, GH, clients, CFG, null);
+        if (publicFirst)
+            restored.loadFrom(file);
+        new AnalysisCache(CFG, ServiceMapper.get(), restored).loadFrom(analysis);
+        if (!publicFirst)
+            restored.loadFrom(file);
+
+        assertThat(restored.find("ignite", 42, 100L, SHA).orElseThrow().filtered())
+            .extracting(PublicVerdicts.Item::reason).containsExactly("MASTER_FAILING");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aLinkPinnedWhenPostingStillOpensIfTheAnalysisHasNoRevision(boolean publicFirst, @TempDir Path dir)
+        throws Exception {
+        AnalysisResult run = filtered(List.of(oldTest(1, "pre-existing: fails 4/4 on master")), null);
+        reports.remember("ignite", SHA, 100, run);
+        Path file = dir.resolve(reports.fileName());
+        reports.saveTo(file);
+        Files.writeString(file, Files.readString(file).replace("\"MASTER_FAILING\"", "null"));
+
+        PublicVerdicts restored = new PublicVerdicts(ServiceMapper.get(), TC, GH, clients, CFG, null);
+        if (publicFirst)
+            restored.loadFrom(file);
+        restored.ignite(run);
+        if (!publicFirst)
+            restored.loadFrom(file);
+
+        assertThat(restored.find("ignite", 42, 100L, SHA)).isPresent();
+    }
+
+    private static TestVerdict oldTest(long id, String reason) {
+        return new TestVerdict(id, "Test.run" + id, "cache", 44, "Cache", "occ" + id, false, false,
+            reason, "F", 0);
+    }
+
+    private static AnalysisResult filtered(List<TestVerdict> tests) {
+        return filtered(tests, SHA);
+    }
+
+    private static AnalysisResult filtered(List<TestVerdict> tests, String revision) {
+        return new AnalysisResult(42, 100, "pull/42/head", 1, List.of(), List.of(), tests, List.of(), List.of(),
+            1, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(), 0, revision, 0);
     }
 
     @Test

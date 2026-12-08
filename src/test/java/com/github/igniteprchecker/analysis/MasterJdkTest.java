@@ -10,6 +10,7 @@ import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
+import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.dto.TcModel;
@@ -71,6 +72,31 @@ class MasterJdkTest {
 
         assertThat(r.blockers()).isEmpty();
         assertThat(only(r.filtered()).reason()).isEqualTo("pre-existing: fails 15/15 on master on JDK 21");
+        assertThat(only(r.filtered()).filterReason()).isEqualTo(FilterReason.MASTER_FAILING);
+    }
+
+    @Test
+    void aPassAfterTenMasterFailuresEndsTheStreak() {
+        String jdk = "/opt/java/jdk-open-11";
+        failingOn(jdk);
+        List<TcModel.TestOccurrence> runs = new ArrayList<>();
+        runs.add(master('P', jdk, 9390120L));
+        for (int i = 1; i <= 10; i++)
+            runs.add(master('F', jdk, 9390120L - i));
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS)).thenReturn(runs);
+
+        assertThat(only(analyzer.analyze(TOK, PR).orElseThrow().filtered()).filterReason())
+            .isEqualTo(FilterReason.MASTER_FLAKY);
+    }
+
+    @Test
+    void oneMasterFailureAloneDoesNotEstablishFlakinessOrAStreak() {
+        failingOn("/opt/java/jdk-open-11");
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS))
+            .thenReturn(List.of(master('F', "/opt/java/jdk-open-11", 9390120L)));
+
+        assertThat(only(analyzer.analyze(TOK, PR).orElseThrow().filtered()).filterReason())
+            .isEqualTo(FilterReason.MASTER_FAILURE);
     }
 
     /** Fewer than ten master runs on the PR's JDK are thin evidence, and the reason says so. */

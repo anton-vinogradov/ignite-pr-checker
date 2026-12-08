@@ -8,6 +8,7 @@ import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.Doubt;
+import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.github.ClientSpec;
 import com.github.igniteprchecker.tc.TcClient;
@@ -1038,7 +1039,7 @@ public class BlockerAnalyzer {
         // failure a flake, a pass on newer code means the branch fixed it; either way it no longer stands.
         // It stays anchored to its latest failure: the failure panel of a passing run showed a log with nothing in it.
         if (lastRun != null && "SUCCESS".equals(lastRun.status())) {
-            return verdict(t, lastFailure(runs), false, false,
+            return filtered(t, lastFailure(runs), FilterReason.PASSED_LATER,
                 "not failing in the last finished run (passed on re-run)", branchRuns, 0);
         }
 
@@ -1051,7 +1052,7 @@ public class BlockerAnalyzer {
         // failure only at another test scale factor that other PRs, run like this one, do not share.
         String preExisting = "pre-existing: fails " + h.fails() + "/" + h.runs() + " on master" + onJdk;
         if (h.fails() > 0 && !mayOutweigh(h, branchRuns) && !mayBeScaleOnly(master, env, h, branchRuns))
-            return verdict(t, lastRun, false, false, preExisting, branchRuns, 0);
+            return filtered(t, lastRun, h.masterFailure(), preExisting, branchRuns, 0);
 
         // Merge of the last N branch runs: a real block fails consistently, a test that passed within
         // the window is a within-branch flake. That merge is only sound over runs of the SAME code —
@@ -1076,7 +1077,7 @@ public class BlockerAnalyzer {
         else {
             scaleOnlyBar = scaleOnlyOnMaster(token, subject, t, master, env, h, failedLookups, footing);
             if (scaleOnlyBar == null)
-                return verdict(t, lastRun, false, false, preExisting, branchRuns, 0);
+                return filtered(t, lastRun, h.masterFailure(), preExisting, branchRuns, 0);
 
             reason = "fails " + h.fails() + "/" + h.runs() + " on master at " + TcModel.TEST_SCALE_FACTOR + "="
                 + masterScaleOfFailures(master, env, h) + ", but " + scaleOnlyBar.fails() + "/" + scaleOnlyBar.runs()
@@ -1105,8 +1106,8 @@ public class BlockerAnalyzer {
 
         String onOthers = "fails " + others.fails() + "/" + others.runs() + " in " + others.failingPrs() + " other PRs";
         if (!outweighs(others.fails(), others.runs(), streak)) {
-            return verdict(t, lastRun, false, false, "flaky on other PR branches: " + onOthers + "; " + reason,
-                branchRuns, code.length());
+            return filtered(t, lastRun, FilterReason.OTHER_PRS,
+                "flaky on other PR branches: " + onOthers + "; " + reason, branchRuns, code.length());
         }
 
         return onBranch(t, lastRun, reason + "; " + onOthers, true, branchRuns, code, head);
@@ -1151,8 +1152,8 @@ public class BlockerAnalyzer {
             return verdict(t, lastRun, false, true, because + failedRuns(streak, len, onCommit(head)) + afterAPass(head)
                 + (older > 0 ? "; " + discounted(older, head) : ""), branchRuns, len);
 
-        return verdict(t, lastRun, false, false, because + "flaky on branch: failed only the latest of " + len
-            + " runs" + onCommit(head) + notes(passedEarlier(head), discounted(older, head)), branchRuns, len);
+        return filtered(t, lastRun, FilterReason.BRANCH_FLAKY, because + "flaky on branch: failed only the latest of "
+            + len + " runs" + onCommit(head) + notes(passedEarlier(head), discounted(older, head)), branchRuns, len);
     }
 
     /**
@@ -1603,6 +1604,16 @@ public class BlockerAnalyzer {
         return null;
     }
 
+    private static TestVerdict verdict(FailedTest t, TcModel.TestOccurrence lastRun, boolean blocker,
+        boolean watch, String reason, String branchRuns, int codeRuns) {
+        return verdict(t, lastRun, blocker, watch, reason, branchRuns, codeRuns, null);
+    }
+
+    private static TestVerdict filtered(FailedTest t, TcModel.TestOccurrence lastRun, FilterReason category,
+        String reason, String branchRuns, int codeRuns) {
+        return verdict(t, lastRun, false, false, reason, branchRuns, codeRuns, category);
+    }
+
     /**
      * Builds the verdict, anchoring its suite/build/occurrence to the <b>last finished run</b> of the
      * test on the branch when we have it — so the link and grouping point at the run the verdict is
@@ -1610,7 +1621,7 @@ public class BlockerAnalyzer {
      * Falls back to the RunAll-dependency occurrence (e.g. for pre-existing tests, where no runs are fetched).
      */
     private static TestVerdict verdict(FailedTest t, TcModel.TestOccurrence lastRun, boolean blocker,
-        boolean watch, String reason, String branchRuns, int codeRuns) {
+        boolean watch, String reason, String branchRuns, int codeRuns, FilterReason category) {
         long suiteBuildId = t.suiteBuildId();
         String suite = t.suite();
         String suiteName = t.suiteName();
@@ -1628,6 +1639,6 @@ public class BlockerAnalyzer {
         }
 
         return new TestVerdict(t.testId(), t.name(), suite, suiteBuildId, suiteName, occurrenceId, blocker, watch,
-            reason, branchRuns, codeRuns);
+            reason, branchRuns, codeRuns, List.of(), category);
     }
 }

@@ -1,6 +1,7 @@
 package com.github.igniteprchecker.analysis.model;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 
 /**
@@ -17,6 +18,7 @@ import java.util.List;
  *                   the runs the verdict is based on, the rest having run on other code. Equals the whole
  *                   strip when TeamCity gave no revisions; 0 when the verdict never needed to look.
  * @param doubts     what a blocker or watch verdict rests on short of proof (see {@link Doubt}); empty otherwise.
+ * @param filterReason why the checker set this failure aside, if saved with the verdict.
  */
 public record TestVerdict(
     // A TeamCity test-name id is a 64-bit hash that overflows JS number precision; serialize as a string.
@@ -31,7 +33,8 @@ public record TestVerdict(
     String reason,
     String branchRuns,
     int codeRuns,
-    List<Doubt> doubts
+    List<Doubt> doubts,
+    @JsonInclude(JsonInclude.Include.NON_NULL) FilterReason filterReason
 ) {
     /**
      * Which classification rules produced these verdicts. Bump it whenever a change makes the same
@@ -45,11 +48,22 @@ public record TestVerdict(
         doubts = doubts == null ? List.of() : List.copyOf(doubts);
     }
 
+    public TestVerdict(long testId, String name, String suite, long suiteBuildId, String suiteName, String occurrenceId,
+        boolean blocker, boolean watch, String reason, String branchRuns, int codeRuns, List<Doubt> doubts) {
+        this(testId, name, suite, suiteBuildId, suiteName, occurrenceId, blocker, watch, reason, branchRuns, codeRuns,
+            doubts, null);
+    }
+
     /** A verdict that rests on nothing short of proof, in the shape callers used before doubts were stated. */
     public TestVerdict(long testId, String name, String suite, long suiteBuildId, String suiteName, String occurrenceId,
         boolean blocker, boolean watch, String reason, String branchRuns, int codeRuns) {
         this(testId, name, suite, suiteBuildId, suiteName, occurrenceId, blocker, watch, reason, branchRuns, codeRuns,
             List.of());
+    }
+
+    /** Only these categories can appear in the public report. Detailed reasons can include agent paths. */
+    public enum FilterReason {
+        MASTER_FLAKY, MASTER_FAILING, MASTER_FAILURE, BRANCH_FLAKY, OTHER_PRS, PASSED_LATER
     }
 
     /**

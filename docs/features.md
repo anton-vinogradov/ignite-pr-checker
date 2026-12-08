@@ -214,6 +214,18 @@ you are signed in. It identifies the TeamCity build and, when available, the SHA
 If that result is missing, the page says so even when a newer build has a verdict. Choose **Open current PR**
 to leave that report.
 
+Expand **Not blamed on this PR** to see failures grouped by reason. Each group and suite shows its test count.
+The checker counts each test once per suite, even if it failed repeatedly. Expand a group to see the tests.
+
+The groups reflect the history available at analysis time. A failure may have been fixed on master since then.
+Check the master board (`/master.html`) for recent results.
+**Failed consistently on master** means the test failed in the last 10 consecutive runs there
+(or in every run if only 2–9 were available). **Also failed on master** includes tests that failed their
+only run and older results that show the failure rate without the order of runs.
+Separate groups show tests that were flaky on master or this branch, failed in other PRs, or passed later.
+**Also failed in other PRs** means the test failed in at least three other PRs. The failures may have different causes.
+If an older report has no saved reasons, it lists the tests by suite.
+
 Sign in with your ci2 token to use the filters below, analyse a PR, manage runs or post a verdict.
 To start a run, your account needs permission to run builds in TeamCity. If you request priority without
 permission to reorder the queue, TeamCity queues the build at the end.

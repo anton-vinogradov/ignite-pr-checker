@@ -53,7 +53,94 @@ class PublicVerdictPageTest {
             "a".repeat(40), "b".repeat(40), "RunAll #9001", "https://ci2.example/build/9001", "Run finished",
             "Verdict saved", "Blockers (2)", "https://ci2.example/build/9002", "SQL &lt;core&gt;",
             "https://ci2.example/build/9003", "compilation error", "&lt;img src=x&gt;", "Tests to watch",
-            "Unverified failures", "Tiny", "No build", "Filtered failures").doesNotContain("<script>", "<img", "build/0");
+            "Unverified failures", "Tiny", "No build", "Not blamed on this PR (1)")
+            .doesNotContain("<script>", "<img", "build/0");
+    }
+
+    @Test
+    void failuresAreCountedByReasonThenBySuiteInTheSavedRun() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            const tests = (n, reason, suiteName, suiteBuildId) => Array.from({ length: n },
+                (_, i) => ({ reason, suiteName, suiteBuildId, name: suiteName + '.test' + i }));
+            saved.filtered = [
+                ...tests(69, 'MASTER_FLAKY', 'PDS (Compatibility)', 9551),
+                ...tests(2, 'MASTER_FLAKY', 'Queries 5', 9552),
+                ...tests(21, 'MASTER_FAILING', '.NET', 9553),
+                ...tests(1, 'MASTER_FAILURE', 'Cache 1', 9554),
+                ...tests(3, 'BRANCH_FLAKY', 'Cache 2', 9555),
+                ...tests(5, 'OTHER_PRS', 'Cache 3', 9556),
+                ...tests(11, 'PASSED_LATER', 'Cache 4', 9557)
+            ];
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/ignite?pr=13575');
+            report({ html: page.el('publicVerdict').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).contains("<details><summary>Not blamed on this PR (112)</summary>",
+            "at the time of analysis", "fixed on master since then", "<details><summary>Flaky on master (71)</summary>",
+            "<a href=\"https://ci2.example/build/9551\">PDS (Compatibility)</a></b> (69)",
+            "PDS (Compatibility).test68", "Queries 5</a></b> (2)", "Failed consistently on master (21)",
+            "Also failed on master (1)", "Flaky on this PR branch (3)", "Also failed in other PRs (5)",
+            "Passed on a later run (11)").doesNotContain("MASTER_FLAKY", "Reason unavailable", "Filtered failures");
+    }
+
+    @Test
+    void aReportSavedWithoutReasonsStillListsTheTestsDirectlyUnderTheTotal() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            saved.filtered = [{ name: 'Test A', suiteName: 'Cache', suiteBuildId: 9551, reason: null }];
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/ignite?pr=13575');
+            report({ html: page.el('publicVerdict').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).contains("Not blamed on this PR (1)", "no saved reasons",
+            "build/9551", "Test A").doesNotContain("Flaky on master", "Reason unavailable");
+    }
+
+    @Test
+    void unknownReasonsAreCountedWithoutExposingTheirText() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            saved.filtered = [
+                { name: 'Test A', reason: 'OTHER_PRS' },
+                { name: '<img src=x>', reason: 'private-error' },
+                { name: 'Test B', reason: 'constructor' },
+                { name: 'Test C' }
+            ];
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/ignite?pr=13575');
+            report({ html: page.el('publicVerdict').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).contains("Not blamed on this PR (4)", "Reason unavailable (3)",
+            "Also failed in other PRs (1)", "&lt;img src=x&gt;", "Test B", "Test C")
+            .doesNotContain("<img", "private-error", "constructor", "OTHER_PRS", "Flaky on master");
+    }
+
+    @Test
+    void thePrTitleArrivingLateKeepsTheReadersGroupsOpen() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            let finish;
+            page.route('/api/prs', () => new Promise(resolve => { finish = resolve; }));
+            saved.filtered = [{ name: 'Test A', reason: 'PASSED_LATER' }];
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/ignite?pr=13575');
+            const el = page.el('publicVerdict');
+            const groups = new Map();
+            el.querySelectorAll = () => {
+                if (!groups.has(el.htmlWrites)) groups.set(el.htmlWrites,
+                    [...el.innerHTML.matchAll(/<details( open)?>/g)].map(m => ({ open: !!m[1] })));
+                return groups.get(el.htmlWrites);
+            };
+            const details = el.querySelectorAll('details');
+            details[0].open = false;
+            details.at(-2).open = details.at(-1).open = true;
+            finish({ body: [{ number: 13575, title: 'The PR title', headSha: sha }] });
+            await page.settle();
+            report({ text: el.textContent, expanded: el.querySelectorAll('details').map(d => d.open) });
+            """);
+
+        assertThat(out.get("text").asText()).contains("The PR title");
+        assertThat(out.get("expanded").toString()).isEqualTo("[false,true,true,true]");
     }
 
     @ParameterizedTest
@@ -192,13 +279,16 @@ class PublicVerdictPageTest {
         String catalog = Files.readString(Path.of("src/main/resources/static/ru.json"));
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT
             + "page.route('/ru.json', { body: " + catalog + " });\n" + """
+            saved.filtered = [{ name: 'Test A', reason: 'MASTER_FAILING' }, { name: 'Test B', reason: 'PASSED_LATER' }];
             page.route('/api/public/verdict', { body: { ...saved, mixed: true, interrupted: true, incomplete: true } });
             await page.load('/ignite?pr=13575&lang=ru');
             report({ text: page.text('publicVerdict'), list: page.el('publicPrList').innerHTML });
             """);
 
         assertThat(out.get("text").asText()).contains("Найдены блокеры", "Битые сьюты", "ошибка компиляции",
-            "Прогон прервали", "с разных коммитов", "Вердикт сохранён", "Вердикт предварительный.");
+            "Прогон прервали", "с разных коммитов", "Вердикт сохранён", "Вердикт предварительный.",
+            "Не вменено этому PR (2)", "Стабильно падали на master (1)", "Прошли в более позднем прогоне (1)",
+            "на момент анализа");
         assertThat(out.get("list").asText()).contains("/ignite?pr=13461&amp;lang=ru");
     }
 }
