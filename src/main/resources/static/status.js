@@ -291,7 +291,7 @@ function prCommandsCard(w) {
     const repos = [w.prCommandsRepo, ...clients.map(client => client.repo)].filter(Boolean).map(esc);
     const where = repos.length ? T`in ${repos.join(', ')}` : '';
     const title = clients.map(client => T('In {0}, /run-all runs “{1}” instead of RunAll.', client.repo, client.suite)).join(' ');
-    return countedCard(T('PR commands'), T`${w.prCommands ?? 0} /run-all handled`,
+    return countedCard(T('PR commands'), T`${w.prCommands ?? 0} command${w.prCommands === 1 ? '' : 's'} handled`,
         ' · ' + passText(phrase('poll'), w.prCommandsLastPollAt, w.prCommandsFirstPollAt)
             + (where ? ' · ' + where : ''),
         '', title);

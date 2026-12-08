@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -36,6 +37,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -80,15 +82,16 @@ public class PrCommands implements SnapshotCache {
     /** How long a handled command is remembered: far past the age at which it could still run. */
     private static final long HANDLED_MEMORY_MS = 30 * 24 * 3600_000L;
 
-    /** A command named in the first line: "/run-all" with its typos ("/run all", "/run_all"), or "/top". */
-    private static final Pattern NEAR_MISS = Pattern.compile("(?<![\\w/-])/(run[-_ ]?all|top)(?![\\w-])");
+    /** A command named in the first line, including common separator typos. */
+    private static final Pattern NEAR_MISS = Pattern.compile("(?<![\\w/-])/(run[-_ ]?all|rerun[-_ ]?failed|top)(?![\\w-])");
 
     /** A longer first line mentions a command rather than tries one. */
     private static final int NEAR_MISS_MAX_WORDS = 4;
 
     /** What a participant is told when a comment tries a command without opening with it. */
     private static final String NEAR_MISS_HINT = "💡 _Nothing was run: a command has to be the very first word of"
-        + " the comment, as is — `/run-all`, `/run-all top` or `/top`. Post it that way in a new comment._";
+        + " the comment, as is — `/run-all`, `/run-all top`, `/top` or `/rerun-failed`."
+        + " Post it that way in a new comment._";
 
     /** The forms of the word that queues a run on a PR with merge conflicts; others close to it are typos. */
     private static final List<String> FORCE = List.of("force", "--force");
@@ -120,6 +123,7 @@ public class PrCommands implements SnapshotCache {
     private final TcClient tc;
     private final IgnitePrRuns ignite;
     private final RerunTracker tracker;
+    private final FailedSuiteReruns failedSuites;
     private final StyleFixService styleFix;
     private final com.github.igniteprchecker.analysis.SuiteBaseline baseline;
 
@@ -139,6 +143,8 @@ public class PrCommands implements SnapshotCache {
      * or a run and the one that replaced it, each get their story to the end.
      */
     private final ConcurrentMap<Long, CommandRun> watching = new ConcurrentHashMap<>();
+
+    private final ConcurrentMap<Long, ManualWave> manualWaves = new ConcurrentHashMap<>();
     /**
      * The replies on what a commander lacks, by "login#pr#case", and when they went: one per person, PR and case.
      * Survives restarts, as what they lack does.
@@ -162,28 +168,30 @@ public class PrCommands implements SnapshotCache {
         RerunTracker tracker, StyleFixService styleFix,
         com.github.igniteprchecker.analysis.SuiteBaseline baseline, String publicUrl, TeamcityProperties teamcity) {
         this(mapper, github, standing, tc, tracker, styleFix, baseline, publicUrl, teamcity, null,
-            IgnitePrRuns.unpinned(tc), ThinClients.defaults());
+            IgnitePrRuns.unpinned(tc), ThinClients.defaults(), null);
     }
 
     public PrCommands(ObjectMapper mapper, GithubClient github, StandingVisas standing, TcClient tc,
         RerunTracker tracker, StyleFixService styleFix, com.github.igniteprchecker.analysis.SuiteBaseline baseline,
         String publicUrl, TeamcityProperties teamcity, ClientRuns clients) {
         this(mapper, github, standing, tc, tracker, styleFix, baseline, publicUrl, teamcity, clients,
-            IgnitePrRuns.unpinned(tc), ThinClients.defaults());
+            IgnitePrRuns.unpinned(tc), ThinClients.defaults(), null);
     }
 
     public PrCommands(ObjectMapper mapper, GithubClient github, StandingVisas standing, TcClient tc,
         RerunTracker tracker, StyleFixService styleFix, com.github.igniteprchecker.analysis.SuiteBaseline baseline,
         String publicUrl, TeamcityProperties teamcity, ClientRuns clients, IgnitePrRuns ignite) {
         this(mapper, github, standing, tc, tracker, styleFix, baseline, publicUrl, teamcity, clients, ignite,
-            ThinClients.defaults());
+            ThinClients.defaults(), null);
     }
 
     @Autowired
     public PrCommands(ObjectMapper mapper, GithubClient github, StandingVisas standing, TcClient tc,
         RerunTracker tracker, StyleFixService styleFix, com.github.igniteprchecker.analysis.SuiteBaseline baseline,
         @Value("${app.public-url:https://ignite-pr-checker.is-a.dev}") String publicUrl,
-        TeamcityProperties teamcity, ClientRuns clients, IgnitePrRuns ignite, ThinClients projects) {
+        TeamcityProperties teamcity, ClientRuns clients, IgnitePrRuns ignite, ThinClients projects,
+        FailedSuiteReruns failedSuites) {
+        this.failedSuites = failedSuites;
         this.mapper = mapper;
         this.github = github;
         this.standing = standing;
@@ -339,6 +347,11 @@ public class PrCommands implements SnapshotCache {
 
             return;
         }
+        if (cmd.name().equals("/rerun-failed")) {
+            rerunFailed(c, actor.get(), pr, cmd);
+
+            return;
+        }
         if (!cmd.force() && reportsConflicts(pr)) {
             conflicts(pr, c, actor.get().username(), cmd);
 
@@ -415,6 +428,73 @@ public class PrCommands implements SnapshotCache {
                 explain(pr, user, c, "🚀 _Nothing was queued: " + queueFailure(e) + "._");
             }
         }
+    }
+
+    /** A suite command never passes through the RunAll replacement or checkstyle paths. */
+    private void rerunFailed(GithubClient.IssueComment c, StandingVisas.GhActor actor, PrRef pr, Cmd cmd) {
+        String user = actor.username();
+        FailedSuiteReruns.Answer answer;
+        try {
+            if (!pr.ignite())
+                answer = FailedSuiteReruns.Answer.skip("Use `/run-all` in this repository.");
+            else if (reportsConflicts(pr))
+                answer = FailedSuiteReruns.Answer.skip("Resolve the merge conflicts, then comment `/run-all`.");
+            else {
+                Set<Long> followed = manualWaves.values().stream().map(w -> w.batch().run()).collect(Collectors.toSet());
+                answer = standing.asUser(user, () -> failedSuites.start(pr.number(), actor, followed));
+            }
+        }
+        catch (RuntimeException e) {
+            log.warn("/rerun-failed on PR {} failed ({})", pr, e.getClass().getSimpleName());
+            if (standing.tcTokenRejected(user)) {
+                tcTokenRefused(pr, c, actor, cmd);
+
+                return;
+            }
+            answer = FailedSuiteReruns.Answer.skip("I couldn’t verify the run. " + queueFailure(e) + ".");
+        }
+
+        if (answer.batch() != null) {
+            manualWaves.put(c.id(), new ManualWave(user, c.user().login(), answer.batch(), clock.getAsLong()));
+            handledTotal.incrementAndGet();
+            log.info("/rerun-failed by {} on PR {} queued {} for RunAll {}", user, pr, answer.batch().builds(),
+                answer.batch().run());
+        }
+        react(pr, user, c.id(), answer.batch() == null ? "confused" : "rocket");
+        explain(pr, user, c, answer.text() + " · " + VisaService.COMMANDS_LINK);
+    }
+
+    /** The command author can differ from the RunAll starter. Only this command's builds decide when to reply. */
+    private record ManualWave(String user, String login, FailedSuiteReruns.Batch batch, long queuedAt) {
+    }
+
+    private void checkManualWave(long commentId, ManualWave wave) {
+        int pr = wave.batch().pr();
+        String outcome;
+        try {
+            if (clock.getAsLong() - wave.queuedAt() >= OPTION_WAIT_MS)
+                outcome = "I couldn’t confirm the outcome of `/rerun-failed` within a week.";
+            else {
+                StandingVisas.GhActor actor = standing.actor(wave.user()).orElse(null);
+                if (actor == null || actor.tcToken() == null)
+                    return;
+                Optional<String> result = standing.asUser(wave.user(),
+                    () -> failedSuites.finish(actor.tcToken(), wave.batch()));
+                if (result.isEmpty())
+                    return;
+                outcome = result.get();
+            }
+        }
+        catch (RuntimeException e) {
+            log.warn("Waiting for /rerun-failed on PR {} ({})", pr, e.getClass().getSimpleName());
+            return;
+        }
+
+        outbox.remove("explain:" + commentId);
+        // A deferred verdict may be stale by the next poll. Keep the IDs and recheck instead of saving the text.
+        String body = "@" + wave.login() + " " + outcome;
+        if (sent(new Reply("rerun-result:" + commentId, pr, wave.user(), 0, null, body, wave.queuedAt(), null)))
+            manualWaves.remove(commentId, wave);
     }
 
     /**
@@ -737,6 +817,8 @@ public class PrCommands implements SnapshotCache {
 
     private static Cmd command(String body) {
         String[] words = firstLine(body).toLowerCase(Locale.ROOT).split("\\s+");
+        if (words[0].equals("/rerun-failed"))
+            return new Cmd("/rerun-failed", true, false);
         if (words[0].equals("/top"))
             return TOP;
         if (!words[0].equals("/run-all") && !words[0].equals("/runall"))
@@ -885,10 +967,12 @@ public class PrCommands implements SnapshotCache {
                 + " commands work again.");
             default -> lacking(pr, c, stranger, cmd, UNLINKED, lead(cmd) + ": this GitHub account is not linked to a"
                 + " ci2 account in [Ignite PR Checker](" + publicUrl + "). Log in there with a [TeamCity access token]("
-                + tcBaseUrl + "/profile.html?item=accessTokens), " + linkSteps() + " After that, `/run-all` here"
-                + " queues " + (pr.ignite() ? "RunAll" : "the " + client(pr.repo()).label()
-                    + (client(pr.repo()).composite() ? " build chain" : " thin client suite"))
-                + " under your ci2 account.");
+                + tcBaseUrl + "/profile.html?item=accessTokens), " + linkSteps()
+                + (pr.ignite() && cmd.name().equals("/rerun-failed")
+                    ? " Then post `/rerun-failed` again to retry the failed suites under your ci2 account."
+                    : " After that, `/run-all` here queues " + (pr.ignite() ? "RunAll" : "the " + client(pr.repo()).label()
+                        + (client(pr.repo()).composite() ? " build chain" : " thin client suite"))
+                        + " under your ci2 account."));
         }
     }
 
@@ -1130,6 +1214,8 @@ public class PrCommands implements SnapshotCache {
     @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
     void updateEtas() {
         watching.values().forEach(this::look);
+        if (automation && !manualWaves.isEmpty() && github.canWrite())
+            manualWaves.forEach(this::checkManualWave);
     }
 
     /** One look at a narrated run; every story ends with a last line or the verdict, whatever ends it. */
@@ -1974,7 +2060,7 @@ public class PrCommands implements SnapshotCache {
             new HashMap<>(clientSinceMs), watching.values().stream()
                 .filter(r -> r.repo() != null && !pythonRepo.equals(r.repo())).toList(),
             outbox.values().stream()
-                .filter(r -> r.repo() != null && !pythonRepo.equals(r.repo())).toList()));
+                .filter(r -> r.repo() != null && !pythonRepo.equals(r.repo())).toList(), new HashMap<>(manualWaves)));
     }
 
     /**
@@ -1991,6 +2077,8 @@ public class PrCommands implements SnapshotCache {
         if (p.handled() != null)
             handled.putAll(p.handled());
         handledTotal.set(p.handledTotal());
+        if (p.manualWaves() != null)
+            manualWaves.putAll(p.manualWaves());
         if (p.narrations() != null)
             p.narrations().forEach(r -> watching.put(r.commentId(), r));
         if (p.watching() != null)
@@ -2062,7 +2150,8 @@ public class PrCommands implements SnapshotCache {
         Map<String, Long> strangerCommands, Map<String, Long> toldTcRefused, Map<Long, Long> hinted,
         List<CommandRun> narrations, List<Reply> outbox, Map<String, Long> explained, long clientSinceMs,
         List<CommandRun> clientRuns, List<Reply> clientOutbox, List<CommandRun> pageRuns,
-        Map<String, Long> clientSinceByRepo, List<CommandRun> otherClientRuns, List<Reply> otherClientOutbox) {
+        Map<String, Long> clientSinceByRepo, List<CommandRun> otherClientRuns, List<Reply> otherClientOutbox,
+        Map<Long, ManualWave> manualWaves) {
     }
 
     /**

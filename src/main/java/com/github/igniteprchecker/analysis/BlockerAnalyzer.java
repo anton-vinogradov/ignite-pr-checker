@@ -381,6 +381,11 @@ public class BlockerAnalyzer {
         return chains.findBuildId(token, prNumber).map(bid -> computeAfterNow(token, prNumber, bid, lookedUpAt));
     }
 
+    /** The caller already looked up the latest finished, non-cancelled chain in TeamCity. */
+    public AnalysisResult analyzeAfterNow(String token, int prNumber, long buildId) {
+        return computeAfterNow(token, prNumber, buildId, System.currentTimeMillis());
+    }
+
     private AnalysisResult computeAfterNow(String token, int prNumber, long buildId, long lookedUpAt) {
         CompletableFuture<AnalysisResult> underWay = inFlight.get(buildId);
         if (underWay != null)

@@ -128,7 +128,7 @@ class RussianStatusPageTest {
         JsonNode cards = out.get("cards");
         assertThat(cards.get("watcherCards").asText()).contains(
             "Постоянные опции3 пользователя с включённой опцией · отправлено виз в JIRA: 1 · обход 2 мин назад (3,2 с)",
-            "Команды в PR2 команды /run-all обработаны · опрос — ни разу · в apache/ignite,"
+            "Команды в PR2 команды обработаны · опрос — ни разу · в apache/ignite,"
                 + " apache/ignite-python-thin-client",
             "Тесты, добавленные в сьюты1 коммит · 3 пользователя с включённой опцией · 2 на паузе · обход 2 мин назад",
             "Нужны новые токены2 пользователя, чьи опции ждут");

@@ -49,7 +49,8 @@ each label means and what to do about it.
 - **PR commands.** With **PR commands** on and your GitHub account linked once with **Link GitHub**, a `/run-all`
   comment on any pull request queues RunAll under your TeamCity account. The checker's GitHub account answers: a
   comment of its own tells how the run goes, and a new one mentions you when the verdict is ready. On a PR with merge
-  conflicts, `/run-all` queues RunAll only with `force`, as in `/run-all force`. See
+  conflicts, `/run-all` queues RunAll only with `force`, as in `/run-all force`. In Apache Ignite PRs,
+  `/rerun-failed` re-runs suites with blockers and broken suites once. See
   [Working from the PR](docs/features.md#working-from-the-pr-commands). In Python, PHP and Node.js thin client PRs,
   `/run-all` runs the client's suite against Ignite master. There, too, `/run-all` on a PR with merge conflicts
   needs `force`. The auto re-run and the JIRA visa work there as well. Each project has its own PR list and pages,

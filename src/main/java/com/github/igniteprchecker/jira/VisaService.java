@@ -7,6 +7,7 @@ import com.github.igniteprchecker.analysis.PrTestRuns;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
+import com.github.igniteprchecker.analysis.model.FailedSuites;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.GithubProperties;
@@ -15,7 +16,6 @@ import com.github.igniteprchecker.github.GithubClient;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -140,7 +140,7 @@ public class VisaService {
         String base = tcBase();
         TestGroups tests = new TestGroups(base, page(pr));
         Broken broken = Broken.of(r, masters);
-        Found found = found(r, broken);
+        Found found = found(ink, r, broken);
         // A mixed run says of itself which commits it tested: its suites may have run on the PR's head.
         boolean old = r.otherCodeRuns().isEmpty() && commitsAhead != null && commitsAhead > 0;
 
@@ -153,8 +153,8 @@ public class VisaService {
             blocks.add(head(ink, pr, found.icon(), found.wikiIcon(), found.text()));
 
         for (BrokenGroup g : broken.roots()) {
-            String lines = rootLines(g, ink::text).stripTrailing();
-            String title = found.said() == Said.ROOT ? "" : ink.text(g.caveat());
+            String lines = rootLines(ink, g);
+            String title = found.said() == Said.ROOT ? "" : rootTitle(ink, g);
             if (!title.isEmpty() || !lines.isEmpty())
                 blocks.add(title.isEmpty() || lines.isEmpty() ? title + lines : title + ":\n" + lines);
         }
@@ -174,21 +174,28 @@ public class VisaService {
                 + " gave no result", suiteLines(ink, broken, broken.rerun())));
         }
         if (!broken.same().isEmpty()) {
-            blocks.add(broken.rerun().isEmpty()
+            blocks.add(broken.rerun().isEmpty() || ink == Ink.MARKDOWN && broken.same().size() > NAMES_SHOWN
                 ? under(count(broken.same().size(), "suite") + " gave no result, same as on master",
                     suiteLines(ink, broken, broken.same()))
-                : "Also without a result, same as on master: " + ink.text(names(broken.same().stream()
-                    .map(s -> BrokenGroup.nameOf(s.suiteName(), s.suite())).toList())) + ".");
+                : "Also without a result, same as on master: " + names(broken.same().stream()
+                    .map(s -> suiteName(ink, s)).toList()) + ".");
         }
         if (!r.shrunkSuites().isEmpty()) {
             blocks.add(under(found.said() == Said.SHRUNK ? null : count(r.shrunkSuites().size(), "suite")
-                + " ran fewer tests than on master", r.shrunkSuites().stream().map(s -> "- " + ink.text(s.suiteName())
-                + ": " + ranOfMasters(s) + " (" + ink.icon("−", "-") + s.dropPct() + "%)")
+                + " ran fewer tests than on master", r.shrunkSuites().stream().map(s -> "- "
+                + suiteName(ink, s.suiteName(), s.suiteBuildId()) + ": " + ranOfMasters(s)
+                + " (" + ink.icon("−", "-") + s.dropPct() + "%)")
                 .reduce((a, b) -> a + "\n" + b).orElseThrow()));
         }
         int neverRan = Caveats.neverRan(r);
         if (neverRan > 0 && found.said() != Said.INTERRUPTED)
             blocks.add("The RunAll was interrupted: " + count(neverRan, "suite") + " never ran.");
+        if (neverRan > 0 && ink == Ink.MARKDOWN) {
+            List<String> cancelled = r.cancelledSuites().stream().filter(c -> c.failedUpstream() == null)
+                .map(c -> suiteName(ink, BrokenGroup.nameOf(c.suiteName(), c.suite()), c.suiteBuildId())).toList();
+            if (!cancelled.isEmpty())
+                blocks.add("- Did not run: " + suiteNames(ink, cancelled));
+        }
         if (r.live() && found.said() != Said.GOING)
             blocks.add(going(r, true) + ": its unfinished suites can still fail.");
         if (!r.otherCodeRuns().isEmpty()) {
@@ -232,7 +239,7 @@ public class VisaService {
      * run that blames nothing but proves nothing either while it leaves the author nothing to do: its suites broke
      * as they do on master, or it is still going.
      */
-    private static Found found(AnalysisResult r, Broken broken) {
+    private static Found found(Ink ink, AnalysisResult r, Broken broken) {
         Caveats.Standing standing = Caveats.standing(r, null);
         if (standing == Caveats.Standing.BLOCKERS)
             return new Found("❌", "(x)", blockersIn(r.blockers()) + onOneRun(r.blockers()), Said.NOTHING);
@@ -243,7 +250,7 @@ public class VisaService {
         if (standing == Caveats.Standing.CLEAN)
             return new Found("✅", "(/)", "No blockers", Said.NOTHING);
         if (broken.nothingElseRan(r) && broken.roots().get(0).root() != null)
-            return new Found("🛑", "(x)", "No verdict: " + rootName(broken.roots().get(0)) + " failed", Said.ROOT);
+            return new Found("🛑", "(x)", "No verdict: " + rootName(ink, broken.roots().get(0)) + " failed", Said.ROOT);
         if (r.live()) {
             return new Found("🔎", "(?)", "No blockers so far, " + Character.toLowerCase(going(r, false).charAt(0))
                 + going(r, false).substring(1), Said.GOING);
@@ -253,7 +260,7 @@ public class VisaService {
         if (!broken.roots().isEmpty()) {
             BrokenGroup first = broken.roots().get(0);
 
-            return new Found("⚠️", "(!)", said + (first.root() != null ? rootName(first) + " failed"
+            return new Found("⚠️", "(!)", said + (first.root() != null ? rootName(ink, first) + " failed"
                 : count(first.suites().size() + first.cancelled().size(), "suite") + " never ran"), Said.NOTHING);
         }
         if (!broken.rerun().isEmpty()) {
@@ -289,6 +296,22 @@ public class VisaService {
             return "run RunAll on the current head.";
         if (r.live())
             return "wait for " + (r.liveBuildId() == r.buildId() ? "this run" : "the newer run") + " to finish.";
+        if (ink == Ink.MARKDOWN && FailedSuites.complete(r)
+            && (!r.blockers().isEmpty() || !broken.rerunnable().isEmpty())) {
+            int n = FailedSuites.of(r).size();
+            if (n > 0 && n <= StandingVisas.MAX_SUITES_PER_RERUN) {
+                String retry = "comment `/rerun-failed` to retry " + count(n, "failed suite")
+                    + " with priority on this commit.";
+                if (!r.blockers().isEmpty()) {
+                    String fix = TestGroups.oneRun(r.blockers()) == r.blockers().size()
+                        ? "If the failures repeat, fix them and push." : "Fix the blockers and push.";
+
+                    return retry + " " + fix + " On a new commit, use `/run-all` or `/run-all top` for priority.";
+                }
+                if (r.watch().isEmpty() && broken.roots().isEmpty())
+                    return retry;
+            }
+        }
         if (!r.blockers().isEmpty()) {
             return "fix the blockers, push, and run RunAll again." + ink.icon(" With PR commands enabled, comment"
                 + " `/run-all` to join the queue or `/run-all top` to request priority.", "");
@@ -337,9 +360,10 @@ public class VisaService {
     }
 
     /** The failed run of a group of suites it kept from running, as a sentence names it. */
-    private static String rootName(BrokenGroup g) {
-        return g.root() != null ? BrokenGroup.nameOf(g.root().suiteName(), g.root().suite())
-            : BrokenGroup.nameOf(g.upstream().name(), g.upstream().suite());
+    private static String rootName(Ink ink, BrokenGroup g) {
+        String name = BrokenGroup.nameOf(g.root().suiteName(), g.root().suite());
+
+        return ink == Ink.MARKDOWN ? ink.text(name) : name;
     }
 
     /** "Cache 1", "Cache 1 and Cache 2", "Cache 1, Cache 2 and Cache 3", "the 4 suites above". */
@@ -368,11 +392,14 @@ public class VisaService {
      */
     private String suiteLines(Ink ink, Broken broken, List<BrokenSuite> suites) {
         if (suites.size() > NAMES_SHOWN) {
-            return broken.others().stream()
-                .map(g -> new BrokenGroup(g.kind(), g.title(), null, null,
-                    g.suites().stream().filter(suites::contains).toList(), List.of(), List.of()))
-                .filter(g -> !g.suites().isEmpty())
-                .map(g -> "- " + ink.text(groupLine(g))).reduce((a, b) -> a + "\n" + b).orElseThrow();
+            List<String> lines = new ArrayList<>();
+            for (BrokenGroup g : broken.others()) {
+                List<BrokenSuite> listed = g.suites().stream().filter(suites::contains).toList();
+                if (!listed.isEmpty())
+                    lines.add("- " + groupLine(ink, g, listed));
+            }
+
+            return String.join("\n", lines).stripTrailing();
         }
 
         return suites.stream().map(s -> {
@@ -385,7 +412,7 @@ public class VisaService {
             if (broken.onMaster(s) == MasterSuites.OnMaster.FINE)
                 says.add("fine on master");
 
-            return "- " + (s.suiteBuildId() > 0 ? ink.link(name, tcBase() + "build/" + s.suiteBuildId()) : name)
+            return "- " + buildLink(ink, name, s.suiteBuildId())
                 + (says.isEmpty() ? "" : " — " + String.join(", ", says));
         }).reduce((a, b) -> a + "\n" + b).orElseThrow();
     }
@@ -495,41 +522,84 @@ public class VisaService {
      * "Cache 1 (ran 33 of master's 67 tests)": a suite among others broken the same way, with its own shortfall, as
      * the group's cause gives none; when the cause is that very shortfall, the name alone.
      */
-    private static String nameAmongOthers(BrokenGroup g, BrokenSuite s) {
-        String name = BrokenGroup.nameOf(s.suiteName(), s.suite());
+    private String nameAmongOthers(Ink ink, BrokenGroup g, BrokenSuite s) {
+        String name = suiteName(ink, s);
         String ran = BrokenSuite.ran(s.tests(), s.baseline());
 
         return ran == null || ran.equals(g.title()) ? name : name + " (" + ran + ")";
     }
 
-    /**
-     * Under a failed run the others need: what it failed with while it stays broken, and the suites it kept from
-     * running, in one line; TeamCity's words go through {@code text}, the markup's escape.
-     */
-    private static String rootLines(BrokenGroup g, UnaryOperator<String> text) {
-        List<String> victims = Stream.concat(
-            g.suites().stream().map(s -> BrokenGroup.nameOf(s.suiteName(), s.suite())),
-            g.cancelled().stream().map(c -> BrokenGroup.nameOf(c.suiteName(), c.suite()))).toList();
+    /** Once the build passes on a re-run, only the title still names the original failure. */
+    private String rootTitle(Ink ink, BrokenGroup g) {
+        String title = ink.text(g.caveat());
+        if (ink == Ink.WIKI || g.root() != null)
+            return title;
 
-        return (g.root() == null ? "" : "- " + text.apply(suiteLine(g.root())) + "\n")
-            + (victims.isEmpty() ? "" : "- Did not run: " + text.apply(names(victims)) + "\n");
+        String name = ink.text(BrokenGroup.nameOf(g.upstream().name(), g.upstream().suite()));
+
+        return title.startsWith(name) ? buildLink(ink, name, g.upstream().buildId()) + title.substring(name.length())
+            : title;
     }
 
-    /** One line for a group of broken suites: its cause and the suites it holds. */
-    private static String groupLine(BrokenGroup g) {
-        List<String> suites = g.suites().stream().map(s -> BrokenGroup.nameOf(s.suiteName(), s.suite())).toList();
+    /** The failed build and the suites it kept from running each have their own run in TeamCity. */
+    private String rootLines(Ink ink, BrokenGroup g) {
+        List<String> victims = Stream.concat(
+            g.suites().stream().map(s -> suiteName(ink, s)),
+            g.cancelled().stream().map(c -> suiteName(ink, BrokenGroup.nameOf(c.suiteName(), c.suite()),
+                c.suiteBuildId()))).toList();
 
-        return switch (g.kind()) {
-            case UPSTREAM, ARTIFACTS -> g.title() + ": " + names(suites);
-            case PROBLEM -> suites.size() == 1 ? suiteLine(g.suites().get(0))
-                : g.title() + " (" + suites.size() + " suites): "
-                    + names(g.suites().stream().map(s -> nameAmongOthers(g, s)).toList());
-        };
+        List<String> lines = new ArrayList<>();
+        if (g.root() != null) {
+            long id = g.root().suiteBuildId() > 0 ? g.root().suiteBuildId() : g.upstream().buildId();
+            lines.add("- " + suiteLine(ink, g.root(), id));
+        }
+        if (!victims.isEmpty())
+            lines.add("- Did not run: " + suiteNames(ink, victims));
+
+        return String.join("\n", lines).stripTrailing();
+    }
+
+    private String groupLine(Ink ink, BrokenGroup g, List<BrokenSuite> listed) {
+        boolean problem = g.kind() == BrokenGroup.Kind.PROBLEM;
+        if (problem && listed.size() == 1)
+            return suiteLine(ink, listed.get(0), listed.get(0).suiteBuildId());
+
+        List<String> suites = listed.stream()
+            .map(s -> problem ? nameAmongOthers(ink, g, s) : suiteName(ink, s)).toList();
+
+        return ink.text(g.title()) + (problem ? " (" + suites.size() + " suites)" : "") + ": "
+            + suiteNames(ink, suites);
     }
 
     /** "Cache 1: execution timeout — ran 33 of master's 67 tests". */
-    private static String suiteLine(BrokenSuite s) {
-        return BrokenGroup.nameOf(s.suiteName(), s.suite()) + ": " + String.join(" · ", s.problems()) + shortfall(s);
+    private String suiteLine(Ink ink, BrokenSuite s, long buildId) {
+        String name = suiteName(ink, BrokenGroup.nameOf(s.suiteName(), s.suite()), buildId);
+
+        return name + ": " + ink.text(String.join(" · ", s.problems())) + shortfall(s);
+    }
+
+    private String suiteName(Ink ink, BrokenSuite s) {
+        return suiteName(ink, BrokenGroup.nameOf(s.suiteName(), s.suite()), s.suiteBuildId());
+    }
+
+    private String suiteName(Ink ink, String name, long buildId) {
+        String label = ink.text(name);
+
+        return ink == Ink.MARKDOWN ? buildLink(ink, label, buildId) : label;
+    }
+
+    private String buildLink(Ink ink, String label, long buildId) {
+        return buildId > 0 ? ink.link(label, tcBase() + "build/" + buildId) : label;
+    }
+
+    /** Keep all run links in a PR without making a single failure take up the whole comment. */
+    private static String suiteNames(Ink ink, List<String> suites) {
+        if (ink == Ink.WIKI || suites.size() <= NAMES_SHOWN)
+            return names(suites);
+
+        return String.join(", ", suites.subList(0, NAMES_SHOWN)) + "\n\n<details><summary>"
+            + count(suites.size() - NAMES_SHOWN, "more suite") + "</summary>\n\n- "
+            + String.join("\n- ", suites.subList(NAMES_SHOWN, suites.size())) + "\n\n</details>\n";
     }
 
     /** "Cache 1, Cache 2, Cache 3, Cache 4, Cache 5 and 55 more". */

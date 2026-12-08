@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.inOrder;
@@ -81,6 +82,15 @@ class ConflictingClientPrCommandTest {
         when(github.appComment(eq(CLIENT_REPO), eq(PR), any(), anyString())).thenReturn(
             new GithubClient.PostedComment(88L, "https://github.com/" + CLIENT_REPO + "/pull/69#issuecomment-88"));
         when(github.reportsConflicts(CLIENT_REPO, PR)).thenReturn(true);
+    }
+
+    @Test
+    void rerunFailedDoesNotStartAClientBuild() {
+        clientComment(1L, "/rerun-failed");
+
+        verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
+        verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("author"),
+            contains("Use `/run-all` in this repository"));
     }
 
     @Test
@@ -202,7 +212,8 @@ class ConflictingClientPrCommandTest {
                 mock(BlockerAnalyzer.class),
                 new AnalysisProperties(null, "IgniteTests24Java8_RunAll", null, null, null, null, null),
                 new TeamcityProperties("https://ci2.example/")), IgnitePrRuns.unpinned(tc),
-            new ThinClients(new PythonClientProperties(null, suite, null, null), new ThinClientProperties(null, null)));
+            new ThinClients(new PythonClientProperties(null, suite, null, null), new ThinClientProperties(null, null)),
+            mock(FailedSuiteReruns.class));
     }
 
     private void clientComment(long id, String body) {

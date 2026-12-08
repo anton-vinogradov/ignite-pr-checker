@@ -1,0 +1,428 @@
+package com.github.igniteprchecker.github;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.github.igniteprchecker.Jackson2Defaults;
+import com.github.igniteprchecker.analysis.BlockerAnalyzer;
+import com.github.igniteprchecker.analysis.PendingCommits;
+import com.github.igniteprchecker.analysis.SuiteBaseline;
+import com.github.igniteprchecker.analysis.Warmer;
+import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.BrokenSuite;
+import com.github.igniteprchecker.analysis.model.CancelledSuite;
+import com.github.igniteprchecker.analysis.model.RunRef;
+import com.github.igniteprchecker.analysis.model.TestVerdict;
+import com.github.igniteprchecker.analysis.model.Upstream;
+import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.config.SessionProperties;
+import com.github.igniteprchecker.config.TeamcityProperties;
+import com.github.igniteprchecker.jira.JiraClient;
+import com.github.igniteprchecker.jira.StandingVisas;
+import com.github.igniteprchecker.jira.VisaService;
+import com.github.igniteprchecker.session.SessionCodec;
+import com.github.igniteprchecker.style.StyleFixService;
+import com.github.igniteprchecker.tc.PinnedRun;
+import com.github.igniteprchecker.tc.QueuedBelowTopException;
+import com.github.igniteprchecker.tc.RerunTracker;
+import com.github.igniteprchecker.tc.TcClient;
+import com.github.igniteprchecker.tc.TcDates;
+import com.github.igniteprchecker.tc.dto.TcModel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.client.HttpClientErrorException;
+import tools.jackson.databind.ObjectMapper;
+
+class RerunFailedCommandTest {
+    private static final String HEAD = "a".repeat(40);
+    private static final String BRANCH = "pull/42/head";
+    private static final String URL = "https://github.com/apache/ignite/pull/42#issuecomment-";
+    private static final String TOKEN = "commanders-token";
+    private static final String CHECKER = "https://checker.example";
+    private static final TeamcityProperties CI = new TeamcityProperties("https://ci2.example/");
+    private static final GithubClient.PullState OPEN = new GithubClient.PullState("PR", true, false, 0, HEAD);
+
+    private final GithubClient github = AppWriting.github();
+    private final TcClient tc = mock(TcClient.class);
+    private final StyleFixService style = mock(StyleFixService.class);
+    private final RerunTracker tracker = mock(RerunTracker.class);
+    private final BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
+    private final ObjectMapper mapper = Jackson2Defaults.mapper();
+    private final VisaService visas = new VisaService(CI, CHECKER);
+    private final StandingVisas standing = new StandingVisas(mapper,
+        new SessionCodec(new SessionProperties(false, "test-secret"), mapper), tc, github, analyzer,
+        mock(JiraClient.class), visas, tracker, mock(Warmer.class), mock(PendingCommits.class));
+
+    private final PrCommands commands = commands();
+
+    private PrCommands commands() {
+        FailedSuiteReruns reruns = new FailedSuiteReruns(github, tc, tracker, standing, analyzer, visas,
+            new AnalysisProperties(null, "RunAll", null, null, null, null, null));
+
+        return new PrCommands(mapper, github, standing, tc, tracker, style, mock(SuiteBaseline.class), CHECKER, CI,
+            null, IgnitePrRuns.unpinned(tc), ThinClients.defaults(), reruns);
+    }
+
+    @BeforeEach
+    void commandOnAnotherUsersRun() {
+        standing.linkGhLogin("alice", TOKEN, GhUsers.of("Alice"));
+        standing.firstCommand("alice");
+        when(github.pullState(42)).thenReturn(Optional.of(OPEN));
+        when(tc.findRunAllBuildForPr(TOKEN, 42)).thenReturn(Optional.of(chain(100)));
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("Cache"))));
+        when(tc.queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), anyString())).thenReturn(build(201, "Cache", "queued"));
+        comment(1);
+    }
+
+    @Test
+    void onePinnedBuildPerEligibleSuiteEvenWhenTwoBlockersShareIt() {
+        AnalysisResult result = new AnalysisResult(42, 100, BRANCH, 0, List.of(test(1, "SQL"), test(2, "SQL")),
+            List.of(test(3, "Watch")), List.of(test(4, "Filtered")), List.of(broken("Cache"),
+                new BrokenSuite("Compile", 104, "Compile", List.of("compilation error"), 0, 0),
+                new BrokenSuite("Dependent", 105, "Dependent", List.of("failed dependency"), 0, 0, List.of(),
+                    new Upstream("Build", 106, "Build")), broken("Build")),
+            List.of(), 10, 0, true, 1, false, 0, 0, 0, 10, 0, List.of(),
+            List.of(new CancelledSuite("Cancelled", 107, "Cancelled", null, null, true, 0)),
+            List.of(test(5, "Unverified")), 0, HEAD, 0);
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(result);
+
+        commands.poll();
+
+        ArgumentCaptor<PinnedRun> runs = ArgumentCaptor.forClass(PinnedRun.class);
+        verify(tc, times(3)).queuePinned(eq(TOKEN), runs.capture(), eq(true), contains("RunAll 100"));
+        assertThat(runs.getAllValues()).containsExactlyInAnyOrder(pin("Cache"), pin("SQL"), pin("Build"));
+        verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
+        verify(tc, never()).cancelOwnRunAllChains(anyString(), anyInt(), anyString());
+        verifyNoInteractions(style);
+    }
+
+    @Test
+    void noNewRunWhenAllFailedSuitesAreAlreadyActive() {
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of("Cache"));
+
+        commands.poll();
+
+        nothingQueued("1 already queued or running");
+    }
+
+    @Test
+    void anotherRunAllInTheQueueBlocksTheWave() {
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of("RunAll"));
+
+        commands.poll();
+
+        nothingQueued("Wait for RunAll");
+    }
+
+    @Test
+    void anOutstandingAutomaticDecisionBlocksTheCommandBeforeAnySuiteIsQueued() {
+        standing.change("starter", "other-token", null, null, new StandingVisas.OptionChange(false, true, false,
+            false, false));
+        when(tc.findRunAllBuildForPr(TOKEN, 42)).thenReturn(Optional.of(chain(100)));
+
+        commands.poll();
+
+        nothingQueued("automatic re-runs");
+    }
+
+    @Test
+    void repeatedCommentsWhileFollowingTheBuildDoNotDuplicateIt() {
+        commands.poll();
+        commands.poll();
+        comment(2);
+        commands.poll();
+
+        verify(tc).queuePinned(eq(TOKEN), any(), eq(true), anyString());
+        verify(github).appComment(eq(42), eq("alice"), contains("already in progress"));
+    }
+
+    @Test
+    void partialSuccessIncludesBuildsLeftAtTheEndOfTheQueue() {
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("SQL"), broken("Cache"),
+            broken("Active"))));
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of("Active"));
+        when(tc.queuePinned(eq(TOKEN), eq(pin("SQL")), eq(true), anyString()))
+            .thenThrow(new IllegalStateException("unknown result"));
+        when(tc.queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), anyString()))
+            .thenThrow(new QueuedBelowTopException(build(201, "Cache", "queued"),
+                new HttpClientErrorException(HttpStatus.FORBIDDEN)));
+
+        commands.poll();
+
+        verify(tracker).record(42, build(201, "Cache", "queued"));
+        verify(github).appComment(eq(42), eq("alice"), contains("1 of 3 queued"));
+        verify(github).appComment(eq(42), eq("alice"), contains("1 at the end of the queue"));
+        verify(github).appComment(eq(42), eq("alice"), contains("Could not confirm 1 (SQL)"));
+    }
+
+    @Test
+    void analysisMustStillMatchTheHeadWhenItFinishes() {
+        when(github.pullState(42)).thenReturn(Optional.of(OPEN), Optional.of(
+            new GithubClient.PullState("PR", true, false, 0, "b".repeat(40))));
+
+        commands.poll();
+
+        nothingQueued("changed");
+    }
+
+    @Test
+    void aMixedVerdictCannotChooseSuitesForTheHead() {
+        AnalysisResult mixed = new AnalysisResult(42, 100, BRANCH, 0, List.of(), List.of(), List.of(),
+            List.of(broken("Cache")), List.of(), 10, 0, false, 0, false, 0, 0, 0, 10, 0, List.of(),
+            List.of(), List.of(), 0, HEAD, 0, List.of(new RunRef("SQL", "SQL", 110, "b".repeat(40))), List.of());
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(mixed);
+
+        commands.poll();
+
+        nothingQueued("`/run-all`");
+        assertThat(visas.composeMarkdown(42, mixed)).doesNotContain("`/rerun-failed`");
+    }
+
+    @Test
+    void closedPrIsNotReanalysed() {
+        when(github.pullState(42)).thenReturn(Optional.of(new GithubClient.PullState("PR", false, true)));
+
+        commands.poll();
+
+        nothingQueued("closed");
+        verifyNoInteractions(analyzer);
+    }
+
+    @Test
+    void aMissingRunAllIsNotStartedImplicitly() {
+        when(tc.findRunAllBuildForPr(TOKEN, 42)).thenReturn(Optional.empty());
+
+        commands.poll();
+
+        nothingQueued("`/run-all`");
+        verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    void theAutomaticWaveLimitAlsoProtectsManualRequests() {
+        AnalysisResult systemic = verdict(IntStream.rangeClosed(1, 31).mapToObj(i -> broken("Suite" + i)).toList());
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(systemic);
+
+        commands.poll();
+
+        nothingQueued("limit of 30");
+        assertThat(visas.composeMarkdown(42, systemic)).doesNotContain("`/rerun-failed`");
+    }
+
+    @Test
+    void aCurrentVerdictOffersTheCommandOnlyOnGithub() {
+        AnalysisResult result = verdict(List.of(broken("Cache"), broken("SQL")));
+
+        assertThat(visas.composeMarkdown(42, result)).contains("2 failed suites", "`/rerun-failed`",
+            VisaService.COMMANDS_LINK);
+        assertThat(visas.compose(42, result)).doesNotContain("/rerun-failed");
+    }
+
+    @Test
+    void afterRestartOnlyTheLastFinishPromptsANewVerdictForTheCommander(@TempDir Path dir) throws Exception {
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("SQL"), broken("Cache"))),
+            verdict(List.of()));
+        when(tc.queuePinned(eq(TOKEN), eq(pin("SQL")), eq(true), anyString())).thenReturn(build(202, "SQL", "queued"));
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "running"), build(201, "Cache", "finished"));
+        when(tc.suiteRun(TOKEN, 202)).thenReturn(build(202, "SQL", "finished"));
+
+        commands.poll();
+        Path snapshot = dir.resolve("commands.json");
+        commands.saveTo(snapshot);
+        assertThat(Files.readString(snapshot)).doesNotContain(TOKEN);
+        PrCommands restarted = commands();
+        restarted.loadFrom(snapshot);
+        restarted.poll();
+        restarted.updateEtas();
+        verify(analyzer).analyzeAfterNow(TOKEN, 42, 100);
+        restarted.updateEtas();
+        restarted.updateEtas();
+
+        verify(tc, times(2)).queuePinned(eq(TOKEN), any(), eq(true), anyString());
+        verify(analyzer, times(2)).analyzeAfterNow(TOKEN, 42, 100);
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(github, times(2)).appComment(eq(42), eq("alice"), message.capture());
+        assertThat(message.getValue()).startsWith("@Alice").contains("No blockers", "RunAll [100]", "aaaaaaa",
+            "https://checker.example/ignite?pr=42");
+    }
+
+    @Test
+    void aNewerRunMakesTheReplyHistorical() {
+        commands.poll();
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+        when(tc.findRunAllBuildForPr(TOKEN, 42)).thenReturn(Optional.of(chain(110)));
+
+        commands.updateEtas();
+
+        verify(analyzer).analyzeAfterNow(TOKEN, 42, 100);
+        verify(github).appComment(eq(42), eq("alice"), contains("no longer current"));
+    }
+
+    @Test
+    void aNewerChainQueuedDuringAnalysisSuppressesTheVerdict() {
+        commands.poll();
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of(), Set.of("RunAll"));
+
+        commands.updateEtas();
+
+        verify(analyzer, times(2)).analyzeAfterNow(TOKEN, 42, 100);
+        verify(github).appComment(eq(42), eq("alice"), contains("no longer current"));
+    }
+
+    @Test
+    void aDeferredResultIsCheckedAgainstTheHeadAgainBeforeSending() {
+        commands.poll();
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+        when(github.appComment(eq(42), eq("alice"), contains("Updated after")))
+            .thenThrow(new GithubClient.WriteDeferred("rate limit"));
+        commands.updateEtas();
+        when(github.pullState(42)).thenReturn(Optional.of(new GithubClient.PullState("PR", true, false, 0,
+            "b".repeat(40))));
+
+        commands.poll();
+        commands.updateEtas();
+
+        verify(github).appComment(eq(42), eq("alice"), contains("Updated after"));
+        verify(github).appComment(eq(42), eq("alice"), contains("no longer current"));
+    }
+
+    @Test
+    void aRemovedBuildGivesAnInconclusiveReplyAndReleasesTheWave() {
+        commands.poll();
+        when(tc.suiteRun(TOKEN, 201)).thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
+
+        commands.updateEtas();
+        comment(2);
+        commands.poll();
+
+        verify(github).appComment(eq(42), eq("alice"), contains("cancelled or removed"));
+        verify(tc, times(2)).queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), anyString());
+    }
+
+    @Test
+    void aCommandEditedIntoTheCommentCannotQueueAnything() {
+        when(github.recentIssueComments(anyString())).thenReturn(List.of(new GithubClient.IssueComment(2,
+            "/rerun-failed", URL + 2, Instant.now().minusSeconds(10).toString(), GhUsers.of("Alice"),
+            Instant.now().toString())));
+
+        commands.poll();
+
+        nothingQueued("comment was edited");
+    }
+
+    @Test
+    void aStrangerCannotUseSomeoneElsesRunToQueueSuites() {
+        when(github.recentIssueComments(anyString())).thenReturn(List.of(new GithubClient.IssueComment(2,
+            "/rerun-failed", URL + 2, Instant.now().toString(), GhUsers.of("Bob"))));
+
+        commands.poll();
+
+        verifyNoInteractions(tc, analyzer);
+        verify(github).appComment(eq(42), any(), contains("not linked"));
+    }
+
+    @Test
+    void theReplyWaitsForAnAlreadyRunningSuiteThatWasSkipped() {
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("Cache"), broken("SQL"))),
+            verdict(List.of()));
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of("SQL"), Set.of("SQL"), Set.of());
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+
+        commands.poll();
+        commands.updateEtas();
+        verify(analyzer).analyzeAfterNow(TOKEN, 42, 100);
+        commands.updateEtas();
+
+        verify(github).appComment(eq(42), eq("alice"), contains("No blockers"));
+        verify(tc, never()).queuePinned(eq(TOKEN), eq(pin("SQL")), anyBoolean(), anyString());
+    }
+
+    @Test
+    void theFirstFailureOffersOneRetryOfAllThirteenSuitesBeforeSuggestingAPush() {
+        List<TestVerdict> blockers = IntStream.rangeClosed(1, 7).mapToObj(i ->
+            new TestVerdict(i, "Test" + i, "Suite" + i, 110 + i, "Suite " + i, null, true, false, "", "F", 1,
+                List.of(TestVerdict.Doubt.ONE_RUN))).toList();
+        List<BrokenSuite> broken = IntStream.rangeClosed(1, 6).mapToObj(i ->
+            new BrokenSuite("Broken" + i, 120 + i, "Broken " + i, List.of("timeout"), 0, 0)).toList();
+        AnalysisResult result = new AnalysisResult(42, 100, BRANCH, 0, blockers, List.of(), List.of(), broken,
+            List.of(), 149, 0, false, 0, false, 0, 0, 0, 10, 0, List.of(), List.of(), List.of(), 0, HEAD, 0);
+
+        assertThat(visas.composeMarkdown(42, result)).containsSubsequence("[Broken 6](https://ci2.example/build/126)",
+            "**Next:** comment `/rerun-failed` to retry 13 failed suites", "If the failures repeat", "`/run-all top`",
+            VisaService.COMMANDS_LINK);
+    }
+
+    @Test
+    void aVerifiedAccountWithCommandsOffCannotStartAWave() {
+        // The repository poll stays on while at least one other account accepts commands.
+        standing.linkGhLogin("bob", "another-token", GhUsers.of("Bob"));
+        standing.change("alice", TOKEN, null, null, new StandingVisas.OptionChange(false, false, true, false, false));
+
+        commands.poll();
+
+        nothingQueued("**PR commands** are off");
+    }
+
+    private void nothingQueued(String reason) {
+        verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
+        verify(github).appComment(eq(42), eq("alice"), contains(reason));
+    }
+
+    private void comment(long id) {
+        when(github.recentIssueComments(anyString())).thenReturn(List.of(new GithubClient.IssueComment(id,
+            "/rerun-failed", URL + id, Instant.now().toString(), GhUsers.of("Alice"))));
+    }
+
+    private static TcModel.Build chain(long id) {
+        return new TcModel.Build(id, "FAILURE", "finished", BRANCH, "RunAll", null, null, null,
+            TcDates.format(Instant.now().getEpochSecond() + 1), null, null, null,
+            new TcModel.Triggered("user", new TcModel.User("starter")), null, null, null, null, null);
+    }
+
+    private static TcModel.Build build(long id, String type, String state) {
+        return new TcModel.Build(id, "finished".equals(state) ? "SUCCESS" : null, state, BRANCH, type,
+            null, null, null, null, null, null, null, null, null, null, null,
+            new TcModel.Revisions(List.of(new TcModel.Revision(HEAD))), null);
+    }
+
+    private static PinnedRun pin(String suite) {
+        return new PinnedRun(suite, BRANCH, List.of(PinnedRun.Pin.forRoot("GitHubApacheIgnite",
+            "refs/" + BRANCH, HEAD)), Map.of());
+    }
+
+    private static AnalysisResult verdict(List<BrokenSuite> broken) {
+        return new AnalysisResult(42, 100, BRANCH, 0, List.of(), List.of(), List.of(), broken, List.of(), 10, 0,
+            false, 0, false, 0, 0, 0, 10, 0, List.of(), List.of(), List.of(), 0, HEAD, 0);
+    }
+
+    private static BrokenSuite broken(String suite) {
+        return new BrokenSuite(suite, 102, suite, List.of("timeout"), 0, 0);
+    }
+
+    private static TestVerdict test(long id, String suite) {
+        return new TestVerdict(id, "Test" + id, suite, id + 110, suite, null, true, false, "", "F", 1);
+    }
+}
