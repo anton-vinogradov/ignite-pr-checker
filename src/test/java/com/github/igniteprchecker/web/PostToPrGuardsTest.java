@@ -89,7 +89,7 @@ class PostToPrGuardsTest {
                 new PrTitleController(github, merged), clients, mock(ClientRuns.class), PROJECTS, mock(PrCommands.class),
                 mock(ClientPrsController.class)),
             new JiraController(mock(JiraClient.class), tc, standing, merged, users), mock(ClientRuns.class),
-            clients, PROJECTS, "https://checker.example")))
+            clients, PROJECTS, "https://checker.example", mock(PrCommands.class))))
         .addFilters(new SameOriginFilter())
         .build();
 

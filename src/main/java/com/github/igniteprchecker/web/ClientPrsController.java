@@ -3,6 +3,7 @@ package com.github.igniteprchecker.web;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.github.igniteprchecker.analysis.Caveats;
 import com.github.igniteprchecker.analysis.ClientVerdicts;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrCommands;
@@ -79,6 +80,8 @@ public class ClientPrsController {
 
     private final AuthInterceptor auth;
 
+    private final PublicVerdicts published;
+
     private final LongSupplier clock;
 
     private final Map<ClientPr, Title> titles = new ConcurrentHashMap<>();
@@ -86,15 +89,23 @@ public class ClientPrsController {
     /** When GitHub was asked for a title, over the last hour. */
     private final Deque<Long> askedTitles = new ArrayDeque<>();
 
-    @Autowired
+    /** Without a public report store, only signed-in callers can list PRs. */
     public ClientPrsController(ClientVerdicts clients, ClientRuns clientRuns, TcClient tc, GithubClient github,
         PrHeads heads, YourPrs yours, StandingVisas standing, PrCommands commands, AuthInterceptor auth, ThinClients projects) {
-        this(clients, clientRuns, tc, github, heads, yours, standing, commands, auth, projects, System::currentTimeMillis);
+        this(clients, clientRuns, tc, github, heads, yours, standing, commands, auth, projects, null);
+    }
+
+    @Autowired
+    public ClientPrsController(ClientVerdicts clients, ClientRuns clientRuns, TcClient tc, GithubClient github,
+        PrHeads heads, YourPrs yours, StandingVisas standing, PrCommands commands, AuthInterceptor auth,
+        ThinClients projects, PublicVerdicts published) {
+        this(clients, clientRuns, tc, github, heads, yours, standing, commands, auth, projects, published,
+            System::currentTimeMillis);
     }
 
     ClientPrsController(ClientVerdicts clients, ClientRuns clientRuns, TcClient tc, GithubClient github,
-        PrHeads heads, YourPrs yours, StandingVisas standing, PrCommands commands, AuthInterceptor auth, ThinClients projects,
-        LongSupplier clock) {
+        PrHeads heads, YourPrs yours, StandingVisas standing, PrCommands commands, AuthInterceptor auth,
+        ThinClients projects, PublicVerdicts published, LongSupplier clock) {
         this.clients = clients;
         this.clientRuns = clientRuns;
         this.projects = projects;
@@ -105,6 +116,7 @@ public class ClientPrsController {
         this.standing = standing;
         this.commands = commands;
         this.auth = auth;
+        this.published = published;
         this.clock = clock;
     }
 
@@ -113,6 +125,9 @@ public class ClientPrsController {
     public List<PrSummary> prs(@RequestParam String repo, HttpServletRequest req) {
         ClientSpec spec = projects.require(repo);
         boolean signedIn = auth.signedIn(req).isPresent();
+
+        if (!signedIn && (published == null || !published.supports(spec.key())))
+            return List.of();
 
         return clients.openPrs(spec).stream().map(p -> listed(spec, p, signedIn)).toList();
     }
@@ -133,13 +148,10 @@ public class ClientPrsController {
     private PrSummary listed(ClientSpec spec, PrSummary p, boolean signedIn) {
         String starter = signedIn ? clients.starter(spec, p.number()) : null;
         Caveats.Glance g = clients.glance(spec, p.number());
-        if (g == null)
-            return new PrSummary(p.number(), p.title(), p.url(), starter, null, null, p.headSha(), null);
+        if (!signedIn && g == null)
+            g = PrsController.publishedGlance(published, spec.key(), p.number());
 
-        Caveats.Standing s = g.against(p.headSha());
-
-        return new PrSummary(p.number(), p.title(), p.url(), starter, g.blockers(), s == Caveats.Standing.CLEAN,
-            p.headSha(), s.name());
+        return PrsController.badge(p, starter, g, null);
     }
 
     /** The verdict of the PR's newest run that tested its own commit; 404 with {@code noRun} when it has none. */

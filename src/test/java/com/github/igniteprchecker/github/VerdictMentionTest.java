@@ -23,7 +23,6 @@ import com.github.igniteprchecker.config.SessionProperties;
 import com.github.igniteprchecker.config.TeamcityProperties;
 import com.github.igniteprchecker.jira.JiraClient;
 import com.github.igniteprchecker.jira.StandingVisas;
-import com.github.igniteprchecker.jira.VisaService;
 import com.github.igniteprchecker.session.SessionCodec;
 import com.github.igniteprchecker.style.StyleFixService;
 import com.github.igniteprchecker.tc.RerunTracker;
@@ -46,19 +45,20 @@ class VerdictMentionTest {
 
     private static final long CHAIN = 9400000L;
 
-    private static final String MENTION = "@Newcomer the verdict of your `/run-all` is ready: RunAll [9400000]"
-        + "(https://ci2.example/build/9400000) — [see the verdict](https://checker.example/ignite?pr=13800)."
-        + " · " + VisaService.COMMANDS_LINK;
+    private static final String MENTION = "@Newcomer " + CommandVerdicts.VISAS.composeMarkdown(PR,
+        CommandVerdicts.clean(PR, CHAIN), null, CommandVerdicts.SHA, true);
 
     private final GithubClient github = AppWriting.github();
 
     private final TcClient tc = mock(TcClient.class);
 
+    private final BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
+
     private final ObjectMapper mapper = Jackson2Defaults.mapper();
 
     private final StandingVisas standing = new StandingVisas(mapper,
         new SessionCodec(new SessionProperties(false, "test-secret"), mapper), tc, github,
-        mock(BlockerAnalyzer.class), mock(JiraClient.class), mock(VisaService.class), mock(RerunTracker.class),
+        analyzer, mock(JiraClient.class), CommandVerdicts.VISAS, mock(RerunTracker.class),
         mock(Warmer.class), mock(PendingCommits.class));
 
     private final StyleFixService styleFix = mock(StyleFixService.class);
@@ -72,7 +72,7 @@ class VerdictMentionTest {
         when(github.appComment(eq(PR), any(), anyString()))
             .thenReturn(new GithubClient.PostedComment(77L, "https://github.com/apache/ignite/pull/13800#c77"));
         command("Newcomer");
-        when(tc.getBuildState("tc", CHAIN)).thenReturn(build("finished", "FAILURE"));
+        CommandVerdicts.finished(github, tc, analyzer, "tc", PR, build("finished", "FAILURE"));
 
         commands.updateEtas();
         commands.updateEtas();
@@ -89,7 +89,7 @@ class VerdictMentionTest {
         when(github.appComment(eq(PR), any(), anyString()))
             .thenReturn(new GithubClient.PostedComment(77L, "https://github.com/apache/ignite/pull/13800#c77"));
         command("Newcomer");
-        when(tc.getBuildState("tc", CHAIN)).thenReturn(build("finished", "FAILURE"));
+        CommandVerdicts.finished(github, tc, analyzer, "tc", PR, build("finished", "FAILURE"));
         when(github.appComment(PR, "newcomer", MENTION)).thenThrow(new GithubClient.WriteDeferred("wait a minute"))
             .thenReturn(new GithubClient.PostedComment(78L, "https://github.com/apache/ignite/pull/13800#c78"));
 
@@ -116,11 +116,12 @@ class VerdictMentionTest {
         when(github.appComment(eq(PR), any(), anyString()))
             .thenReturn(new GithubClient.PostedComment(77L, "https://github.com/apache/ignite/pull/13800#c77"));
         command("Author");
-        when(tc.getBuildState("tc", CHAIN)).thenReturn(build("finished", "FAILURE"));
+        CommandVerdicts.finished(github, tc, analyzer, "tc", PR, build("finished", "FAILURE"));
 
         commands.updateEtas();
 
-        verify(github).appComment(PR, "author", MENTION.replace("@Newcomer", "@Author") + "\n\n🎨 _Checkstyle"
+        verify(github).appComment(PR, "author", "@Author " + CommandVerdicts.VISAS.composeMarkdown(PR,
+            CommandVerdicts.clean(PR, CHAIN), null, CommandVerdicts.SHA, false) + "\n\n🎨 _Checkstyle"
             + " autofix: pushed `abc1234` to your branch `x` — `git pull` before your next push._");
         verify(github).appDelete(PR, "author", 77L);
         verify(github, never()).appEdit(anyInt(), any(), anyLong(), contains("🏁"));

@@ -72,13 +72,26 @@ public class ClientVerdicts {
         }
     });
 
-    @Autowired
+    private final PublicVerdicts published;
+
     public ClientVerdicts(TcClient tc, BlockerAnalyzer analyzer, GithubClient github, AnalysisProperties analysis) {
         this(tc, analyzer, github, analysis, System::currentTimeMillis);
     }
 
     ClientVerdicts(TcClient tc, BlockerAnalyzer analyzer, GithubClient github, AnalysisProperties analysis,
         LongSupplier clock) {
+        this(tc, analyzer, github, analysis, clock, null);
+    }
+
+    @Autowired
+    public ClientVerdicts(TcClient tc, BlockerAnalyzer analyzer, GithubClient github, AnalysisProperties analysis,
+        PublicVerdicts published) {
+        this(tc, analyzer, github, analysis, System::currentTimeMillis, published);
+    }
+
+    private ClientVerdicts(TcClient tc, BlockerAnalyzer analyzer, GithubClient github, AnalysisProperties analysis,
+        LongSupplier clock, PublicVerdicts published) {
+        this.published = published;
         this.tc = tc;
         this.analyzer = analyzer;
         this.github = github;
@@ -270,6 +283,8 @@ public class ClientVerdicts {
                     ? analyzer.analyzeSuiteRun(token, pr, branch, run.buildId())
                     : analyzer.analyzeSuiteRun(token, pr, branch, run.buildId(), run.rerunId());
             results.put(key, r);
+            if (published != null)
+                published.remember(spec.key(), run.clientSha(), run.buildId(), r);
             inFlight.remove(key, mine);
             mine.complete(r);
 

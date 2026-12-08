@@ -1,0 +1,204 @@
+package com.github.igniteprchecker.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+
+/** GitHub links can reach readers with no account, or an account that can already manage runs. */
+class PublicVerdictPageTest {
+    private static final String GUEST = """
+        page.route('/api/me', { status: 401, body: {} });
+        """;
+
+    private static final String REPORT = """
+        const sha = 'a'.repeat(40);
+        const saved = verdict({ project: 'ignite', pr: 13575, revision: sha, standing: 'BLOCKERS',
+            tcBase: 'https://ci2.example/', brokenSuites: [{ suiteName: 'SQL <core>', suiteBuildId: 9003,
+                reason: 'compilation error' }] });
+        """;
+
+    @Test
+    void aGuestCanReadTheVerdictAndBrowsePrsWithoutStartingAnalysis() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/prs', { body: [{ number: 13575, title: '<script>PR title</script>', headSha: 'b'.repeat(40) },
+                { number: 69, title: 'Next PR' }] });
+            saved.blockers.push(blocker('<img src=x>', 'occ-2'));
+            saved.watch = [blocker('Watch', 'occ-3')];
+            saved.unverified = [blocker('Unverified', 'occ-4')];
+            saved.shrunkSuites = [{ suiteName: 'Tiny', reason: "ran 8 of master's 20 tests" }];
+            saved.cancelledSuites = [{ suiteName: 'No build', suiteBuildId: 0 }];
+            saved.filtered = [blocker('Filtered', 'occ-5')];
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/ignite?pr=13575');
+            await page.tick(120000);
+            await page.setHidden(true);
+            await page.setHidden(false);
+            report({ html: page.el('publicVerdict').innerHTML, list: page.el('publicPrList').innerHTML,
+                login: !page.el('loginView').classList.contains('hidden'),
+                controls: !page.el('analyzeView').classList.contains('hidden'),
+                reads: page.fetches('/api/').map(f => f.url).sort() });
+            """);
+
+        assertThat(out.get("reads").toString()).isEqualTo("[\"/api/config\",\"/api/me\",\"/api/prs\","
+            + "\"/api/public/verdict?project=ignite&pr=13575\",\"/api/version\"]");
+        assertThat(out.get("login").asBoolean()).isTrue();
+        assertThat(out.get("controls").asBoolean()).isFalse();
+        assertThat(out.get("list").asText()).contains("href=\"/ignite?pr=69\"", "Next PR");
+        assertThat(out.get("html").asText()).contains("PR #13575", "&lt;script&gt;PR title", "older commit",
+            "a".repeat(40), "b".repeat(40), "RunAll #9001", "https://ci2.example/build/9001", "Run finished",
+            "Verdict saved", "Blockers (2)", "https://ci2.example/build/9002", "SQL &lt;core&gt;",
+            "https://ci2.example/build/9003", "compilation error", "&lt;img src=x&gt;", "Tests to watch",
+            "Unverified failures", "Tiny", "No build", "Filtered failures").doesNotContain("<script>", "<img", "build/0");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ignite", "python", "php", "nodejs", "extensions"})
+    void aBuildLinkSurvivesLoginAndDoesNotNeedThePrInTheOpenList(String project) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            saved.project = '%s';
+            page.route('/api/client/prs', { body: [] });
+            page.route('/api/prs', { body: [] });
+            page.route('/api/public/verdict', { body: saved });
+            page.route('/api/login', { body: { username: 'alice' } }, 'POST');
+            await page.load('/' + saved.project + '?pr=13575&build=9001&sha=' + sha);
+            const before = page.el('publicVerdict').innerHTML;
+            page.el('token').value = 'login';
+            await page.run('login')();
+            await page.settle();
+            report({ before, after: page.el('publicVerdict').innerHTML, nav: page.el('publicNav').innerHTML,
+                login: !page.el('loginView').classList.contains('hidden'),
+                controls: !page.el('analyzeView').classList.contains('hidden'),
+                url: page.fetches('/api/public/verdict')[0].url,
+                privateReads: page.fetches('/api/').filter(f => /analyze|runs|settling|visa/.test(f.url)) });
+            """.formatted(project));
+
+        assertThat(out.get("url").asText()).isEqualTo("/api/public/verdict?project=" + project
+            + "&pr=13575&build=9001&sha=" + "a".repeat(40));
+        assertThat(out.get("before").asText()).contains("PR #13575", "build/9001", "Blockers found");
+        assertThat(out.get("after").asText()).isEqualTo(out.get("before").asText());
+        assertThat(out.get("login").asBoolean()).isFalse();
+        assertThat(out.get("controls").asBoolean()).isFalse();
+        assertThat(out.get("nav").asText()).contains("href=\"/" + project + "?pr=13575\"", "Open current PR");
+        assertThat(out.get("privateReads").size()).isZero();
+    }
+
+    @Test
+    void signedInReadersCanOpenABuildWithoutAShaEvenWhenGithubIsSlow() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
+            page.route('/api/prs', () => new Promise(() => {}));
+            page.route('/api/public/verdict', { body: { ...saved, revision: null } });
+            await page.load('/ignite?pr=13575&build=9001');
+            report({ text: page.text('publicVerdict'), url: page.fetches('/api/public/verdict')[0].url,
+                analyses: page.fetches('/api/analyze').length });
+            """);
+
+        assertThat(out.get("text").asText()).contains("RunAll #9001", "Commit unknown");
+        assertThat(out.get("url").asText()).isEqualTo("/api/public/verdict?project=ignite&pr=13575&build=9001");
+        assertThat(out.get("analyses").asInt()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"&build=9002", "&build=x", "&build=9001&sha=bad", "&build=9001&build=9002",
+        "&sha=bad", "&build=9001&sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
+    void aMalformedOrMismatchedLinkCannotShowADifferentRun(String link) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/ignite?pr=13575%s');
+            report({ text: page.text('publicVerdict'), analyses: page.fetches('/api/analyze').length });
+            """.formatted(link));
+
+        assertThat(out.get("text").asText()).contains("unavailable").doesNotContain("RunAll #9001");
+        assertThat(out.get("analyses").asInt()).isZero();
+    }
+
+    @Test
+    void noReportRunningMissingBuildAndFailedReadHaveDifferentMessages() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + """
+            page.route('/api/prs', { body: [{ number: 42, run: { step: 2, leftSec: 980 } }] });
+            page.route('/api/public/verdict', { status: 404 });
+            await page.load('/ignite?pr=42');
+            const running = page.text('publicVerdict');
+            page.location.search = '?pr=69';
+            await page.popstate();
+            const empty = page.text('publicVerdict');
+            page.location.search = '?pr=42&build=100';
+            await page.popstate();
+            const missing = page.text('publicVerdict');
+            page.route('/api/public/verdict', { status: 503 });
+            await page.popstate();
+            report({ running, empty, missing, failed: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("running").asText()).contains("run is in progress");
+        assertThat(out.get("empty").asText()).contains("No saved verdict yet");
+        assertThat(out.get("missing").asText()).contains("unavailable").doesNotContain("in progress");
+        assertThat(out.get("failed").asText()).contains("Could not load");
+    }
+
+    @Test
+    void failuresSeenOnMasterNeedAConfirmedCurrentCommitAndNoActiveRun() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            const pr = { number: 13575, headSha: sha };
+            const body = { ...saved, blockers: [], standing: 'UNPROVEN', onlyMasterFailures: true };
+            page.route('/api/public/verdict', { body });
+            page.route('/api/prs', { body: [pr] });
+            await page.load('/ignite?pr=13575');
+            const current = page.el('publicVerdict').innerHTML;
+            const others = [];
+            for (const fields of [{ headSha: null }, { headSha: 'b'.repeat(40) }, { headSha: sha.slice(0, 7) },
+                { run: { step: 3, leftSec: 60 } }, { onlyMasterFailures: false }]) {
+                page.route('/api/prs', { body: [{ ...pr, ...fields }] });
+                if (fields.onlyMasterFailures === false) body.onlyMasterFailures = false;
+                await page.popstate();
+                others.push(page.el('publicVerdict').innerHTML);
+            }
+            report({ current, others });
+            """);
+
+        assertThat(out.get("current").asText()).contains("rev-ok", "Suites with the same problem on master",
+            "Nothing to fix or re-run for this PR.");
+        for (JsonNode other : out.get("others")) {
+            assertThat(other.asText()).contains("Broken suites", "not proven clean")
+                .doesNotContain("rev-ok", "Nothing to fix", "Suites with the same problem on master");
+        }
+    }
+
+    @Test
+    void incompleteTeamCityDataCannotConfirmACleanRunOrClearFailuresSeenOnMaster() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/prs', { body: [{ number: 13575, headSha: sha }] });
+            page.route('/api/public/verdict', { body: { ...saved, blockers: [], brokenSuites: [],
+                standing: 'CLEAN', incomplete: true } });
+            await page.load('/ignite?pr=13575');
+            const clean = page.el('publicVerdict').innerHTML;
+            page.route('/api/public/verdict', { body: { ...saved, blockers: [], standing: 'UNPROVEN',
+                onlyMasterFailures: true, incomplete: true } });
+            await page.popstate();
+            report({ clean, master: page.el('publicVerdict').innerHTML });
+            """);
+
+        assertThat(out.get("clean").asText()).contains("This verdict is preliminary.").doesNotContain("rev-ok");
+        assertThat(out.get("master").asText()).contains("This verdict is preliminary.", "Broken suites", "build/9003")
+            .doesNotContain("rev-ok", "Nothing to fix", "Suites with the same problem on master");
+    }
+
+    @Test
+    void russianGuestsSeeTranslatedReasonsAndKeepTheirLanguageInTheList() throws Exception {
+        String catalog = Files.readString(Path.of("src/main/resources/static/ru.json"));
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT
+            + "page.route('/ru.json', { body: " + catalog + " });\n" + """
+            page.route('/api/public/verdict', { body: { ...saved, mixed: true, interrupted: true, incomplete: true } });
+            await page.load('/ignite?pr=13575&lang=ru');
+            report({ text: page.text('publicVerdict'), list: page.el('publicPrList').innerHTML });
+            """);
+
+        assertThat(out.get("text").asText()).contains("Найдены блокеры", "Битые сьюты", "ошибка компиляции",
+            "Прогон прервали", "с разных коммитов", "Вердикт сохранён", "Вердикт предварительный.");
+        assertThat(out.get("list").asText()).contains("/ignite?pr=13461&amp;lang=ru");
+    }
+}

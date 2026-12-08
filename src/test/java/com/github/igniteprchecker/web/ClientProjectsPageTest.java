@@ -71,14 +71,14 @@ class ClientProjectsPageTest {
             report({ head: page.text('loginPrHead'), link: page.el('loginPrNote').innerHTML,
                 introHidden: page.el('loginIntro').classList.contains('hidden'),
                 tokenNoteHidden: page.el('loginTokenNote').classList.contains('hidden'),
-                read: page.fetches('/api/client/').length });
+                read: page.fetches('/api/client/').map(f => f.url) });
             """);
 
-        assertThat(out.get("head").asText()).startsWith("Log in to see " + language + " client PR #69");
+        assertThat(out.get("head").asText()).startsWith("Log in to manage runs for " + language + " client PR #69");
         assertThat(out.get("link").asText()).contains("https://github.com/apache/ignite-" + key + "-thin-client/pull/69");
         assertThat(out.get("introHidden").asBoolean()).isTrue();
         assertThat(out.get("tokenNoteHidden").asBoolean()).isFalse();
-        assertThat(out.get("read").asInt()).isZero();
+        assertThat(out.get("read").toString()).isEqualTo("[\"/api/client/prs?repo=" + key + "\"]");
     }
 
     /** Given a client home without a PR, its login introduction names that client and its one suite. */

@@ -14,7 +14,6 @@ import com.github.igniteprchecker.analysis.BlockerAnalyzer;
 import com.github.igniteprchecker.analysis.PendingCommits;
 import com.github.igniteprchecker.analysis.SuiteBaseline;
 import com.github.igniteprchecker.analysis.Warmer;
-import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.config.SessionProperties;
 import com.github.igniteprchecker.config.TeamcityProperties;
 import com.github.igniteprchecker.jira.JiraClient;
@@ -77,13 +76,10 @@ class ReadyCommentAfterKeyChangeTest {
         when(github.recentIssueComments(anyString())).thenReturn(List.of(new GithubClient.IssueComment(1L, "/run-all",
             PR_URL + "#issuecomment-1", Instant.now().toString(), GhUsers.of("Author"))));
         commands.poll();
-        when(tc.findRunAllBuildForPr("tc-a", PR)).thenReturn(Optional.of(new TcModel.Build(CHAIN, "SUCCESS",
+        CommandVerdicts.finished(github, tc, analyzer, "tc-a", PR, new TcModel.Build(CHAIN, "SUCCESS",
             "finished", "pull/13440/head", null, null, null, null, null, null, null, null,
-            new TcModel.Triggered("user", new TcModel.User("author")), null, null, null, null, null)));
-        when(analyzer.analyzeForAction("tc-a", PR)).thenReturn(Optional.of(new AnalysisResult(PR, CHAIN,
-            "pull/13440/head", System.currentTimeMillis(), List.of(), List.of(), List.of(), List.of(), List.of(), 140, 1,
-            false, 0, false, 0, 0, 0, 1, 0)));
-        when(tc.getBuildState("tc-a", CHAIN)).thenReturn(chain("finished", "SUCCESS"));
+            new TcModel.Triggered("user", new TcModel.User("author")), null, null, null, null, null));
+        when(analyzer.analyzeForAction("tc-a", PR)).thenReturn(Optional.of(CommandVerdicts.clean(PR, CHAIN)));
         standing.settleRequested(PR);
         long deadline = System.currentTimeMillis() + 5_000;
         while (!standing.buildHandled("author", PR, CHAIN)) {
@@ -94,11 +90,10 @@ class ReadyCommentAfterKeyChangeTest {
         commands.updateEtas();
 
         verify(jira, never()).addCommentWithId(anyString(), anyString(), anyString());
-        verify(github).appComment(PR, "author", "@Author the verdict of your `/run-all` is ready: RunAll [" + CHAIN
-            + "](https://ci2.example/build/" + CHAIN + ") — [see the verdict](https://checker.example/ignite?pr=" + PR
-            + "). No JIRA visa yet: the server key was changed, so the checker could no longer read the JIRA token it"
-            + " stored. The visa goes out once whoever started the run saves a new token in ⚙."
-            + " · " + VisaService.COMMANDS_LINK);
+        verify(github).appComment(PR, "author", "@Author " + CommandVerdicts.VISAS.composeMarkdown(PR,
+            CommandVerdicts.clean(PR, CHAIN), null, CommandVerdicts.SHA)
+            + "\n\n_No JIRA visa yet: the server key was changed, so the checker could no longer read the JIRA token it"
+            + " stored. The visa goes out once whoever started the run saves a new token in ⚙._");
     }
 
     private StandingVisas standing(String secret) {

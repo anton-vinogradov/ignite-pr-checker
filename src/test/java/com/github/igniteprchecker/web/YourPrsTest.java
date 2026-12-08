@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.analysis.Caveats.Glance;
 import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.config.AdminProperties;
@@ -132,7 +133,7 @@ class YourPrsTest {
         when(analyzer.glance(13461)).thenReturn(new Glance(0, 0, true, HEAD));
         when(analyzer.triggeredBy(12950)).thenReturn("alice");
         PrsController prs = new PrsController(github, analyzer, mock(AuthInterceptor.class), yours,
-            mock(StandingVisas.class));
+            mock(StandingVisas.class), mock(PublicVerdicts.class));
 
         YourPrs.Lists lists = prs.yourPrs("alice");
 

@@ -119,7 +119,7 @@ class PostToPrControllerTest {
         JiraController runs = new JiraController(mock(JiraClient.class), tc, standing, merged,
             mock(UserDirectory.class));
         mvc = MockMvcBuilders.standaloneSetup(new PostToPrController(standing, github, visas, runs, python, clients, PROJECTS,
-                "https://checker.example"))
+                "https://checker.example", commands))
             .setControllerAdvice(new ApiExceptionHandler(tc, mock(Warmer.class)))
             .build();
     }
@@ -309,8 +309,8 @@ class PostToPrControllerTest {
             .startsWith("@bob-gh the verdict of your run: **Thin client: Python** [build 9424200]"
                 + "(https://ci2.example/build/9424200) ran this PR's head [`a1b2c3d`](https://github.com/" + CLIENT_REPO
                 + "/pull/69/commits/a1b2c3d4e5f6) against Ignite master at [`1f2e3d4`](https://github.com/apache/ignite"
-                + "/commit/1f2e3d4c5b6a). The checker's page shows this verdict and the PR's runs: [Ignite PR Checker]"
-                + "(https://checker.example/python?pr=69).")
+                + "/commit/1f2e3d4c5b6a). [Full verdict]"
+                + "(https://checker.example/python?pr=69&build=9424200).")
             .contains("♻️ This verdict counts [build 9424210](https://ci2.example/build/9424210) too: a later run of"
                 + " the suite on the same commits.")
             .doesNotContain("📝");
@@ -395,6 +395,17 @@ class PostToPrControllerTest {
 
         verify(standing).runCommentUrl(CLIENT_REPO, CLIENT_PR, CLIENT_RUN, 9424210L);
         verifyNoInteractions(analyzer);
+    }
+
+    @Test
+    void aPendingRunAllCommandWillPostEvenWhenTheOptionIsOff() throws Exception {
+        when(standing.runCommentUrl(null, PR, RUN, 0)).thenReturn(Optional.empty());
+        when(standing.commentLine(eq("alice"), eq(PR), eq(RUN), any(), eq(false)))
+            .thenReturn(new StandingVisas.CommentLine("bob", false, false));
+        when(commands.awaitsComment(PR, RUN)).thenReturn(true, false);
+
+        asAlice(get("/api/pr-comment")).andExpect(jsonPath("$.auto").value(true));
+        asAlice(get("/api/pr-comment")).andExpect(jsonPath("$.auto").value(false));
     }
 
     /**

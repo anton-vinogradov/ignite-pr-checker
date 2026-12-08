@@ -44,6 +44,22 @@
         .logins-list li + li { margin-top: 0.3rem; }
 
         .content { flex: 1; min-height: 0; }
+        .public-view { display: flex; height: 100%; }
+        .public-pane { width: min(320px, 35%); overflow-y: auto; border-right: 1px solid var(--line); background: var(--pane-bg); }
+        .public-pane summary { cursor: pointer; padding: 0.8rem; color: var(--muted); font-size: 0.9rem; }
+        .public-main { flex: 1; min-width: 0; overflow-y: auto; }
+        .public-nav, .public-verdict { max-width: 56rem; margin: auto; padding: 1rem 1.5rem; }
+        .public-nav { display: flex; flex-wrap: wrap; gap: 1rem; font-size: 0.9rem; }
+        .public-nav a:last-child { margin-left: auto; }
+        .public-verdict { line-height: 1.55; overflow-wrap: anywhere; }
+        .public-verdict h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
+        .public-verdict h2 { font-size: 1.15rem; margin: 1rem 0 0.4rem; }
+        .public-verdict p { margin: 0.3rem 0; }
+        .public-verdict .notice { padding: 0.5rem 0.8rem; color: var(--warn); background: var(--warn-bg); }
+        .public-verdict details { margin-top: 1rem; padding-top: 0.7rem; border-top: 1px solid var(--line); }
+        .public-verdict summary { font-weight: 600; cursor: pointer; }
+        .public-verdict ul { margin: 0; padding-left: 1.5rem; }
+        .public-verdict li { font-size: 0.9rem; }
 
         .login-card { max-width: 560px; margin: 4rem auto; border: 1px solid var(--line); border-radius: var(--radius-card); padding: 1.75rem; }
         .login-card .row { margin-bottom: 0.5rem; }
@@ -344,6 +360,9 @@
         /* Phones and narrow windows: the list folds away while a PR is open and slides over the result
            when brought back; with no PR open it takes the whole width. */
         @media (max-width: 768px) {
+            .public-view { flex-direction: column; }
+            .public-pane { width: 100%; max-height: 35%; border: 0; border-bottom: 1px solid var(--line); }
+            .public-nav, .public-verdict { padding: 0.75rem; }
             .settings-panel { margin: 0.6rem 0.75rem 0; }
             .login-card { margin: 1.5rem 0.75rem; padding: 1.1rem; }
             .login-card .row { flex-wrap: wrap; }
@@ -456,7 +475,7 @@
                 <summary>Details</summary>
                 <p class="option-help"><b>Re-run failed suites of my runs</b> — re-runs failures in your Ignite, Python, PHP, Node.js or Extensions runs at the top; ci2 may refuse priority.</p>
                 <p class="option-help"><b>Post my runs' verdicts in the PR</b> — the checker's account<span id="ghCommentApp"></span>
-                    posts the verdicts of runs you start in any project as PR comments.</p>
+                    posts verdicts for your runs in any project and always posts them for runs started by PR commands.</p>
             </details>
         </section>
         <section id="groupJira" class="settings-group" tabindex="-1">
@@ -577,6 +596,14 @@
     </div>
 
     <div class="content">
+        <div id="publicView" class="public-view hidden">
+        <details id="publicPane" class="public-pane" open>
+            <summary>Open PRs</summary>
+            <ul id="publicPrList" class="pr-list"></ul>
+        </details>
+        <div class="public-main">
+        <nav id="publicNav" class="public-nav"></nav>
+        <section id="publicVerdict" class="public-verdict hidden" aria-live="polite"></section>
         <!-- login -->
         <section id="loginView" class="login-card hidden">
             <div id="loginPr" class="login-pr hidden">
@@ -615,7 +642,7 @@
                     <li>Register an account on <a id="registerLink" href="#" target="_self" rel="noopener">ci2</a>, the
                         TeamCity of Apache Ignite.</li>
                     <li>Create an access token there: Profile → Access Tokens (“Create a token” above opens it).</li>
-                    <li>The token acts with your account's rights. Reading verdicts needs only view access. “Run” and
+                    <li>Saved verdicts are public. The token acts with your account's rights. “Run” and
                         “Rerun” need the right to run builds. “Run at top” and “Rerun at top” also need the right to
                         reorder the build queue. Without it, TeamCity queues them at the end. “Cancel my runs” needs
                         the right to stop builds and remove them from the queue.</li>
@@ -626,6 +653,9 @@
                 <a href="https://github.com/anton-vinogradov/ignite-pr-checker" target="_self" rel="noopener">GitHub</a>).
                 It reads test results from Ignite's CI server, TeamCity (ci2).</p>
         </section>
+
+        </div>
+        </div>
 
         <!-- split navigation -->
         <section id="analyzeView" class="split hidden">

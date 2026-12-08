@@ -7,10 +7,9 @@ test failures in my pull request's run did my change cause? It reads the project
 with master and with other PRs, and filters out what they explain, with the reason for each. From the same page you
 start RunAll, re-run suites, and post the verdict to the JIRA ticket or the pull request.
 
-There is no database and no shared TeamCity account. Every user works under their own ci2 token, and the state is a
-few JSON files on disk.
+The checker stores its state in JSON files on disk. It has no database or shared TeamCity account.
 
-➡ **Live instance: <https://ignite-pr-checker.is-a.dev>**. Log in with your ci2 access token.
+➡ **Live instance: <https://ignite-pr-checker.is-a.dev>**. You can read a public verdict without logging in.
 
 ➡ **[Feature tour](docs/features.md)**. It starts with the [verdict glossary](docs/features.md#verdict-glossary): what
 each label means and what to do about it.
@@ -32,11 +31,11 @@ each label means and what to do about it.
   open PRs. **Mine** lists your open PRs, also those outside the 50. **Involved** lists other people's open PRs where
   someone asked you to review, you reviewed or you commented. Mine and Involved need your GitHub account linked in ⚙.
   See [Finding your PR](docs/features.md#finding-your-pr).
-- **Standing options.** ⚙ groups them by what they need. Auto re-run of failed suites and a PR comment for each of
-  your runs need only your TeamCity login. A JIRA visa needs a JIRA token, PR commands need your linked GitHub
+- **Standing options.** With a TeamCity login, you can enable automatic re-runs. You can also have the checker
+  post verdicts for runs you start on the page or in TeamCity. A JIRA visa needs a JIRA token, PR commands need your linked GitHub
   account, and a checkstyle fix and tests added to suites need a GitHub token for commits. The options work while the
   page is closed. When something is missing, ⚙ and the PR replies say what to do. See
-  [Standing options](docs/features.md#standing-options).
+  [Personal settings](docs/features.md#personal-settings).
 - **Visa and PR comment from the page.** **Post to JIRA** on the PR page posts the visa of the run on the page now, to
   the IGNITE ticket the PR title names. The visa is your comment in JIRA, posted with the JIRA token you saved in ⚙.
   **Post to PR** next to it puts the verdict of the run into the PR as a comment of the checker's GitHub account. When
@@ -47,15 +46,16 @@ each label means and what to do about it.
   Russian in every browser you log in from. PR comments and visas stay in English. See
   [Language](docs/features.md#language).
 - **PR commands.** With **PR commands** on and your GitHub account linked once with **Link GitHub**, a `/run-all`
-  comment on any pull request queues RunAll under your TeamCity account. The checker's GitHub account answers: a
-  comment of its own tells how the run goes, and a new one mentions you when the verdict is ready. On a PR with merge
-  conflicts, `/run-all` queues RunAll only with `force`, as in `/run-all force`. In Apache Ignite PRs,
+  comment on an Ignite PR queues RunAll under your TeamCity account. The checker's GitHub account answers: a
+  comment of its own tells how the run goes, and a new one mentions you when the verdict is ready. After automatic
+  re-runs finish, `/run-all` posts the full verdict even if **Post my runs' verdicts in the PR** is off.
+  On a PR with merge conflicts, `/run-all` queues RunAll only with `force`, as in `/run-all force`. In Apache Ignite PRs,
   `/rerun-failed` re-runs suites with blockers and broken suites once. See
   [Working from the PR](docs/features.md#working-from-the-pr-commands). In Python, PHP and Node.js thin client PRs,
   `/run-all` runs the client's suite against Ignite master. There, too, `/run-all` on a PR with merge conflicts
   needs `force`. The auto re-run and the JIRA visa work there as well. Each project has its own PR list and pages,
   for example `/python?pr=69`, `/php?pr=42`, `/nodejs?pr=42`. **Run** on that page queues the same run
-  as `/run-all`, and your options act on it the same way. See
+  as `/run-all`. For **Run**, your settings determine whether the checker posts the verdict. See
   [Thin client PRs](docs/features.md#thin-client-prs). In **Extensions**, `/run-all` and **Run** queue the complete
   **Extensions: All Tests** build chain for `apache/ignite-extensions`, with its PR head and Ignite master.
   Open `/extensions?pr=42` for its suite results, whole-chain re-runs and final verdict comment. See
@@ -91,6 +91,10 @@ are listed apart as broken suites. The [glossary](docs/features.md#verdict-gloss
 
 ## Accounts and tokens
 
+- **Guests** can browse open PRs and read saved verdicts without a token. A visit never starts an analysis or a build.
+  Guest access requires <https://ci2.ignite.apache.org> and `apache/ignite` on GitHub.com. Ignite must use its default
+  RunAll configuration. Each thin client and Extensions must use its default repository, VCS roots and suite.
+  Sign in to view a project with other settings.
 - **Users** log in with their own ci2 access token. It travels encrypted (AES-GCM) in an HttpOnly session cookie, and
   the runs a user starts or cancels on the page go under their account. Until the user logs out, but no longer than
   about an hour after their last request, the server also holds the token in memory. It uses the token only to read
@@ -159,8 +163,12 @@ pressed **Post to JIRA**.
 
 ## Quick start
 
-**Use it.** Open <https://ignite-pr-checker.is-a.dev> and log in with a ci2 access token (TeamCity: Profile → Access
-Tokens). Pick a PR on the left, or type its number in the filter.
+**Read a verdict.** Open a project link such as `/ignite?pr=42` for the latest available public verdict.
+On projects with guest access, **full verdict** in a GitHub comment opens the result for that build.
+The link includes the commit SHA when known.
+
+**Analyse a PR or start a run.** Log in at <https://ignite-pr-checker.is-a.dev> with your ci2 access token
+(TeamCity → Profile → Access Tokens). Pick a PR on the left or type its number in the filter.
 
 **Run your own instance** on Debian or Ubuntu, as root:
 
@@ -495,10 +503,14 @@ each boot, or the tokens can stay in the swap file.
 | `logins.json` | Each user's logins: the browser and its system, when it logged in and when it was last seen. No tokens and no IP addresses. If the file loses a browser's login, that browser goes to the login form. |
 | `journal.json` | Each user's journal in ⚙: each change of their settings and the browser it came from, each token a service refused or the checker could not read, each visa posted or edited with their JIRA token. The last 100 switches of options, the last 100 saved tokens and the last 100 other entries of each user. No tokens. |
 | `analysis.json`, `flaky.json`, `master-suites.json`, `suite-baseline.json`, `delta.json`, `github.json`, `metrics.json` | Caches: verdicts and what TeamCity said, the master board's tests and its suites, master's test counts, run-to-run deltas, the open PRs, the status page's counters. Without them the service starts slower. |
+| `public-verdicts.json` | Caches: public results of up to 1000 finished builds across all projects. If the linked build has left this cache, the guest page says the verdict is unavailable. |
 | `merged/<pr>.json` | The verdict of a merged PR as it stood at the merge. When runs queued before the merge ended after that verdict was computed, it holds their results too. Written when the checker finds the PR merged, and once more when it has looked at those runs. Never removed. |
 | `backups/cache-YYYY-MM-DD.zip` | All snapshot files, zipped once a day, the newest 7 kept. `merged/` is not in them. |
 | `<file>.bad-<time>` | A file that could not be read at the start, set aside; that part started empty. |
 | `<file>.before-<version>-built-<time>` | A file as it was before a new build first ran; the newest 5 kept per file. |
+
+On the first upgrade to a version with guest access, the checker skips old analysis results whose source it cannot
+verify. Guests see verdicts as the checker analyses PRs in the background or at a signed-in user's request.
 
 State is written within a second of a change, the caches every 5 minutes, and everything at shutdown. The service
 writes each file to a `.tmp` file first and then renames it. A stop in the middle of a write or a backup leaves the

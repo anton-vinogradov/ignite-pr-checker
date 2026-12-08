@@ -198,8 +198,8 @@ class ClientPageRunTest {
                 + CLIENT_REPO + "/pull/69/commits/" + CLIENT + ") against Ignite master at [`1f2e3d4`]"
                 + "(https://github.com/apache/ignite/commit/" + IGNITE + ").")
             .contains("❌ **1 blocker:**\n- `test_sql.test_sql_fields_query` — not seen failing in 100 master runs")
-            .contains("**1 failing test is not blamed on this PR.** [The checker's page](" + PAGE + ") shows it with"
-                + " its reason.");
+            .contains("**1 failing test is not blamed on this PR.** [The checker's page](" + PAGE
+                + "&build=" + RUN + "&sha=" + CLIENT + ") shows it.");
         verify(github, never()).appEdit(anyString(), anyInt(), any(), anyLong(), anyString());
         verify(github, never()).appDelete(anyString(), anyInt(), any(), anyLong());
         verify(analyzer, times(1)).analyzeSuiteRun("tc", PR, "pull/69", RUN);

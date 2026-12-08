@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The PR comment and the JIRA visa say "1 run", "blockers" and "no result", and nothing in them said where those
- * words are explained. Whatever a verdict says, its last line names the run and links the verdict glossary.
+ * words are explained. Every verdict links the glossary. GitHub keeps help in a collapsed section.
  */
 class VerdictFooterTest {
     private static final int PR = 13575;
@@ -38,7 +38,17 @@ class VerdictFooterTest {
 
         assertEndsWithTheLink(PR, result(List.of(blocker)));
         assertThat(visas.composeMarkdown(PR, result(List.of(blocker))))
-            .contains("</sub>\n\n<sub>RunAll [9001](https://ci2.example/build/9001) · [glossary](");
+            .contains("</sub>\n\n<sub>RunAll [9001](https://ci2.example/build/9001)</sub>\n\n<details>");
+    }
+
+    @Test
+    void settingsHelpGoesInTheSameCollapsedSectionAsCommands() {
+        String body = visas.composeMarkdown(PR, result(List.of()), null, null, true);
+
+        assertThat(body).containsOnlyOnce("<details>").containsOnlyOnce(COMMANDS).containsOnlyOnce(GLOSSARY)
+            .containsOnlyOnce("docs/features.md#personal-settings").endsWith("</details>");
+        assertThat(body.indexOf("<details>")).isGreaterThan(body.indexOf("RunAll [9001]"));
+        assertThat(body.indexOf("#personal-settings")).isGreaterThan(body.indexOf("</summary>"));
     }
 
     /** A failed Build is the whole verdict: nothing else ran, and the verdict stops right after it. */
@@ -49,7 +59,8 @@ class VerdictFooterTest {
 
     private void assertEndsWithTheLink(int pr, AnalysisResult r) {
         assertThat(visas.composeMarkdown(pr, r))
-            .endsWith(" · [glossary](" + GLOSSARY + ") · [All PR commands](" + COMMANDS + ")</sub>")
+            .endsWith("[All PR commands](" + COMMANDS + ") · [Verdict glossary](" + GLOSSARY + ")\n\n</details>")
+            .doesNotContain("#personal-settings")
             .containsOnlyOnce(COMMANDS)
             .containsOnlyOnce(GLOSSARY);
         assertThat(visas.compose(pr, r))

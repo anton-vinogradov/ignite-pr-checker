@@ -36,7 +36,7 @@ class LoginContextTest {
         assertThat(out.get("shown").asBoolean()).isTrue();
         assertThat(out.get("introHidden").asBoolean()).as("the PR context replaces the general introduction").isTrue();
         assertThat(out.get("tokenNoteHidden").asBoolean()).isFalse();
-        assertThat(out.get("head").asText()).startsWith("Log in to see PR #13575");
+        assertThat(out.get("head").asText()).startsWith("Log in to manage runs for PR #13575");
         assertThat(out.get("note").asText()).contains("href=\"https://github.com/apache/ignite/pull/13575\"");
         assertThat(out.get("register").asText()).isEqualTo("https://ci2.example/");
         assertThat(out.get("settings").asBoolean()).as("⚙ hidden before login").isTrue();
@@ -48,11 +48,16 @@ class LoginContextTest {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + SIGNED_OUT + """
             await page.load('');
             report({ shown: !page.el('loginPr').classList.contains('hidden'),
-                introHidden: page.el('loginIntro').classList.contains('hidden') });
+                introHidden: page.el('loginIntro').classList.contains('hidden'),
+                browse: page.text('publicNav'), list: page.el('publicPrList').innerHTML,
+                reports: page.fetches('/api/public/verdict').length });
             """);
 
         assertThat(out.get("shown").asBoolean()).isFalse();
         assertThat(out.get("introHidden").asBoolean()).as("the home page still introduces the checker").isFalse();
+        assertThat(out.get("browse").asText()).contains("without logging in");
+        assertThat(out.get("list").asText()).contains("href=\"/ignite?pr=13575\"");
+        assertThat(out.get("reports").asInt()).isZero();
     }
 
     /**
