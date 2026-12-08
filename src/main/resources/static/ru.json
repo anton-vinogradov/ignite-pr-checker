@@ -321,7 +321,7 @@
     "These suites ran at least 10% fewer tests than on master. Tests that never ran can't fail.": "Эти сьюты прогнали минимум на 10% меньше тестов, чем на master. Незапущенный тест упасть не может.",
     "Tests that did not run cannot fail. Nothing to do if this PR removes tests on purpose. If not, compare the test list with master and re-run.": "Незапущенный тест упасть не может. Если PR удаляет тесты намеренно, делать ничего не нужно. Если нет, сравни список тестов с master и перезапусти.",
     "Blockers": "Блокеры",
-    "Tests this PR most likely broke: they fail in its runs, and neither master nor other PRs explain them": "Тесты, которые этот PR, скорее всего, сломал: они падают в его прогонах, и ни master, ни другие PR этого не объясняют",
+    "Tests this PR most likely broke. Failures in other PRs alone cannot clear a blocker.": "Тесты, которые этот PR, скорее всего, сломал. Сами по себе падения в других PR не снимают блокер.",
     "Group by:": "Группировать:",
     "Group by the suite they failed in": "Сгруппировать по сьюте, в которой они упали",
     "Suites": "По сьютам",

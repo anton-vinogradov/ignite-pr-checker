@@ -2,10 +2,10 @@
 
 **English** · [Русский](README.ru.md)
 
-Ignite PR Checker answers one question for an [Apache Ignite](https://github.com/apache/ignite) contributor: which
-test failures in my pull request's run did my change cause? It reads the project's TeamCity, ci2, compares each failure
-with master and with other PRs, and filters out what they explain, with the reason for each. From the same page you
-start RunAll, re-run suites, and post the verdict to the JIRA ticket or the pull request.
+Ignite PR Checker helps [Apache Ignite](https://github.com/apache/ignite) contributors see which test failures
+their changes may have caused. It compares each failure with past runs on master and the PR branch in TeamCity (ci2).
+The report explains each result. From the same page you can start RunAll, re-run suites and post the verdict
+to the JIRA ticket or the pull request.
 
 The checker stores its state in JSON files on disk. It has no database or shared TeamCity account.
 
@@ -80,14 +80,20 @@ A failed test is a **blocker** when all of these hold:
   master failure makes the test pre-existing, unless that failure is rare and old (at most 2% of the runs, none of the
   newest 10) and the PR's failures in a row are too many to be chance, or master fails it only at a
   `TEST_SCALE_FACTOR` the PR did not run at.
-- **Other PRs do not explain it.** It does not fail on the branches of 3 or more other PRs, unless the PR's failures in
-  a row outweigh their rate.
 
-A test that master and other PRs do not explain, but that the branch fails too little to block, goes to **Recently
-started failing** when it failed the only run of newly pushed code after passing on the branch before, or its last two
-or more runs on the same code after passing on that code. A re-run decides. Everything else is not blamed on the PR and
-is listed with its reason. Suites with no reliable result (a compilation error, a timeout, a crash, a failed build step)
-are listed apart as broken suites. The [glossary](docs/features.md#verdict-glossary) has every reason and threshold.
+If a blocker or a test awaiting a re-run also failed in 3 or more other PRs, the checker shows the counts.
+Those failures may have different causes. They cannot clear a blocker or cancel a re-run.
+
+Other PRs affect the verdict only when the test fails on master at a different scale and never at this PR's scale.
+The checker then compares this PR with runs at the same scale in other PRs.
+
+A test can appear under **Recently started failing** when it failed the only run of newly pushed code after
+passing on the branch before, or its last two or more runs on the same code after passing on that code.
+Re-run the suite to check whether the failure persists.
+
+The report lists other failures with the reason for each. Broken suites appear separately when a compilation
+error, timeout, crash or failed build step leaves no reliable result. The [glossary](docs/features.md#verdict-glossary)
+has every reason and threshold.
 
 ## Accounts and tokens
 

@@ -16,7 +16,7 @@ The PR comment and the JIRA visa link here. The numbers are the defaults in the 
 
 | Card or heading | What it means | What to do |
 |---|---|---|
-| **Blockers** | Tests this PR most likely broke: they fail in its runs, and neither master nor other PRs explain them. Each suite is judged on its own. The line under a test says why ([reasons](#reasons-under-a-test)). When tests of a suite have the same reason, the line stands once above them. | Open **failure ▸** or **TC**, fix the code, push, run RunAll again. |
+| **Blockers** | Tests this PR likely broke, based on the history of master and the PR branch. The checker judges each suite separately. The [reason](#reasons-under-a-test) appears below each test or above the tests that share it. | Open **failure ▸** or **TC**, fix the code, push, run RunAll again. |
 | **Not confirmed: 1 run** | Blockers that failed the only time they ran on this branch. They still count as blockers: in the count, the PR list badge, the visa and the comment. The heading says that each of these tests failed its only run on this branch. So their rows leave out `failed the only run on this branch`, the `1 run` tag and a strip of one bar. If every blocker failed its only run on this branch, the line **Not confirmed yet** above the Blockers list says so, and this group is not shown. | **Rerun** their suites. A second failure confirms the blocker, a pass drops it. |
 | **Recently started failing** | Tests failing on the code this run tested, with too few runs of it to tell a break from a flake. Not blockers yet. | **Rerun** the suite. If it keeps failing, it becomes a blocker; if it passes, it drops out. |
 | **Could not be checked** | Failed tests that TeamCity errors kept from being compared with master and the branch. Not counted as blockers. | Nothing: the checker tries them again on its own. |
@@ -44,7 +44,7 @@ run where the test was ignored does not count as a run.
 | `no master history (can't prove pre-existing)` | Master has no run of the test on the PR's JDK: a new test, or one master does not run. Tagged `new test / no master history`. | Make sure the test is stable: this PR is all there is to judge it by. |
 | `rare on master: fails F/R, passed the last G` | Master fails the test in at most 2% of its runs, none of the newest 10, and the PR's failures in a row are too many to be that chance. | Treat it as a blocker. |
 | `fails F/R on master at TEST_SCALE_FACTOR=1.0, but f/r on other PR branches at 0.1` | Master fails the test in at least half its runs, but only at a scale factor this PR did not run at. Other PRs, run like this one, seldom fail it, and this PR's failures in a row are too many for their rate. | Treat it as a blocker. |
-| `…; fails F/R in K other PRs` (on a blocker) | It fails in 3 or more other PRs too, but this PR's failures in a row are too many to be that flakiness. | Treat it as a blocker. |
+| `…; fails F/R in K other PRs` | The test failed in 3 or more other PRs. Those failures may have different causes. These counts cannot clear a blocker or cancel a re-run. | If the result is unconfirmed, re-run the suite on the same commit. |
 | `failed all N runs on this branch`, `failed the last N of M runs on this branch` | The last 3 finished runs of the suite on the branch failed the test, or all of them when there were fewer. A blocker. | Fix the code. |
 | `failed the only run on this branch` | The test ran once on the branch and failed. A blocker that is not confirmed yet. The line under the test leaves this part out, because **Not confirmed: 1 run** or **Not confirmed yet** above the test already says so. | **Rerun** the suite to confirm it. |
 | `failed all N runs on commit abc1234` | Every run of the PR's current code failed the test, and there were at least 2. A blocker. | Fix the code. |
@@ -53,7 +53,6 @@ run where the test was ignored does not count as a run.
 | `failed the last N of M runs on commit abc1234, after a pass on the same commit` | At least 2 failures in a row on the current code, after a pass on the same code. Listed under **Recently started failing**. | **Rerun** the suite. |
 | `…; too few failures on this code yet to outweigh other PRs` | The scale factor case above, without enough failures yet to beat the other PRs' rate. Listed under **Recently started failing**. | **Rerun** the suite. |
 | `pre-existing: fails F/R on master` | Master fails the test too. Listed under **Not blamed on this PR**. | Nothing for the PR. |
-| `flaky on other PR branches: fails F/R in K other PRs; …` | It fails in 3 or more other PRs, and this PR's failures are not enough to outweigh that. Listed under **Not blamed on this PR**. | Nothing for the PR. |
 | `flaky on branch: failed only the latest of N runs on commit abc1234 (an earlier run on the same code passed)` | It failed once after passing on the same code. Listed under **Not blamed on this PR**. | Nothing, or re-run to be sure. |
 | `not failing in the last finished run (passed on re-run)` | The newest finished run of the test on the branch passed. Listed under **Not blamed on this PR**. | Nothing. |
 | `could not verify (TeamCity error: …)` | A TeamCity error stopped the check. Listed under **Could not be checked**. | Nothing: it is tried again. |
@@ -112,7 +111,7 @@ On the master board the row of a problem suite names the same causes with tags: 
 | `1 run` | The test ran once on this code and failed. The tag is not shown under **Not confirmed: 1 run** and **Not confirmed yet**. Both say that each test there failed its only run on this branch. | **Rerun** the suite: it confirms or clears it. |
 | `new test / no master history` | Master has no runs of the test on this JDK to compare with: a new test, or one master does not run. | Make sure the test is stable. |
 | `not in any suite` (on a test class) | Ignite's own check (GitHub Actions job Check java code, step "Run abandoned tests checks.") finds the class in no test suite, so CI never runs it. Shown in **This PR's tests**; the PR comment and the visa say it too, and the verdict stays as it is. | Add it to a test suite or mark it `@Ignore`, or switch on **Add my PR's tests that no suite runs** in ⚙. |
-| `unverified` | A TeamCity error kept part of the check from being made: other PRs' runs of the test. The checker tries again. | Wait. |
+| `unverified` | In older verdicts, TeamCity could not supply the counts from other PRs. Missing optional counts no longer delay the verdict. | Check the latest result. |
 | `⚖ assertion — likely a real logic failure` (in **failure ▸**) | A failed check. | Fix the code. |
 | `environment/timing — a re-run may pass` | Environment or timing trouble. | Re-run. |
 | `environment/timing — but it failed all N runs of this code, …` | The same, but every run of this code failed. | A re-run alone is unlikely to pass: fix it. |
@@ -187,9 +186,9 @@ On the master board the row of a problem suite names the same causes with tags: 
 | Failed branch runs in a row for a blocker | 3, or every run when fewer (`BLOCKER_FAIL_STREAK`) | `failed all N runs on this branch` |
 | Thin master history | fewer than 10 master runs on the PR's JDK | `only N master runs` |
 | A rare master failure | at most 2% of master runs, and none of the newest 10 | `rare on master` |
-| Too many failures for chance | at most 1 in 10,000: 2 in a row against a 1% rate, 3 against 2%, 5 against 12.5% | `rare on master`, the other PR and scale factor reasons |
-| Flaky in other PRs | failing in 3 or more other PRs | `flaky on other PR branches` |
-| Master's failures set aside as down to the scale factor | master fails at least half its runs, only at another scale factor, and other PRs have at least 10 runs | `fails F/R on master at TEST_SCALE_FACTOR=1.0` |
+| Too many failures for chance | at most 1 in 10,000: 2 in a row against a 1% rate, 3 against 2%, 5 against 12.5% | `rare on master` and the scale factor check |
+| Failures in other PRs | failing in 3 or more other PRs | `fails F/R in K other PRs` |
+| Master's failures set aside as down to the scale factor | master fails in at least half its runs, only at a different scale. At this PR's scale, other PRs have at least 10 runs and fewer than 3 PRs with failures | `fails F/R on master at TEST_SCALE_FACTOR=1.0` |
 | Fewer tests than master | at least 10% fewer, for suites with 20 or more tests on master | **Fewer tests than master** |
 | A crashed suite whose results stand | ran over 90% of master's tests | **Crashed near the end of the run** |
 | An incomplete verdict held back | 20 minutes | **Could not be checked** |
@@ -222,8 +221,9 @@ Check the master board (`/master.html`) for recent results.
 **Failed consistently on master** means the test failed in the last 10 consecutive runs there
 (or in every run if only 2–9 were available). **Also failed on master** includes tests that failed their
 only run and older results that show the failure rate without the order of runs.
-Separate groups show tests that were flaky on master or this branch, failed in other PRs, or passed later.
-**Also failed in other PRs** means the test failed in at least three other PRs. The failures may have different causes.
+Separate groups show tests that were flaky on master or this branch, or that passed later.
+Older reports may still list **Also failed in other PRs**. In the current analysis, a failure in another PR
+cannot clear a blocker on its own.
 If an older report has no saved reasons, it lists the tests by suite.
 
 Sign in with your ci2 token to use the filters below, analyse a PR, manage runs or post a verdict.

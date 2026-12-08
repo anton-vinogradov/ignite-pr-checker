@@ -100,13 +100,12 @@ class VerdictDoubtsTest {
         assertThat(only(analyzer.analyze(TOK, PR).orElseThrow().watch()).doubts()).isEmpty();
     }
 
-    /** Whether the test fails on other PRs could not be asked: the blocker stands, unchecked. */
     @Test
-    void aBlockerOtherPrsCouldNotBeCheckedForIsUnverified() {
+    void missingOtherPrStatisticsDoNotCastDoubtOnAReproducedBlocker() {
         failing(masterRuns(85), "FFF");
         when(tc.otherBranchRuns(TOK, TEST, SUITE)).thenThrow(new HttpServerErrorException(HttpStatus.BAD_GATEWAY));
 
-        assertThat(only(analyzer.analyze(TOK, PR).orElseThrow().blockers()).doubts()).containsExactly(Doubt.UNCHECKED);
+        assertThat(only(analyzer.analyze(TOK, PR).orElseThrow().blockers()).doubts()).isEmpty();
     }
 
     @Test

@@ -218,7 +218,6 @@ class ExtensionsCompositeTest {
         verify(tc, never()).getFailedTests(TOKEN, failedBuild.id());
     }
 
-    /** Given failures on other Extensions PR branches, when judged, then only three other PRs make this test flaky. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void comparesExtensionsPrBranchesWithoutCountingTheCurrentPr(boolean threeOtherPrs) {
@@ -239,10 +238,12 @@ class ExtensionsCompositeTest {
 
         ClientVerdicts.Verdict verdict = clients.verdict(TOKEN, extensions, PR).orElseThrow();
 
-        assertThat(verdict.result().blockers().isEmpty()).isEqualTo(threeOtherPrs);
-        if (threeOtherPrs)
-            assertThat(verdict.result().filtered()).singleElement().satisfies(v -> assertThat(v.reason())
-                .contains("fails 3/4 in 3 other PRs"));
+        assertThat(verdict.result().blockers()).singleElement().satisfies(v -> {
+            if (threeOtherPrs)
+                assertThat(v.reason()).contains("fails 3/4 in 3 other PRs");
+            else
+                assertThat(v.reason()).doesNotContain("other PRs");
+        });
     }
 
     /** Given no usable Extensions commit in test history, when judged, then Ignite's commit alone proves nothing. */

@@ -116,7 +116,7 @@ class GlossaryTest {
             "failed all ", "failed the last ", " on this branch", " on commit ", ", after a pass on the same commit",
             "after a pass; TeamCity gave no commits to prove that was the same code",
             "an earlier run on the same code passed", "; too few failures on this code yet to outweigh other PRs",
-            "pre-existing: fails ", "flaky on other PR branches: ", "flaky on branch: failed only the latest of ",
+            "pre-existing: fails ", "flaky on branch: failed only the latest of ",
             "not failing in the last finished run (passed on re-run)", "could not verify (TeamCity error: ",
             " on other code", "TeamCity gave no commit for it, so ", " not count",
             "passed just before, but TeamCity gave no commits to prove that was the same code");
@@ -183,8 +183,8 @@ class GlossaryTest {
             .contains("the newest " + constant(BlockerAnalyzer.class, "RECENT_MASTER_GREEN"));
         assertThat(table.get("Too many failures for chance")).contains(
             String.format(Locale.ROOT, "at most 1 in %,d", constant(BlockerAnalyzer.class, "OUTWEIGHS_ONE_IN")));
-        assertThat(table.get("Flaky in other PRs"))
-            .contains("failing in " + constant(BlockerAnalyzer.class, "FLAKY_IN_PRS") + " or more other PRs");
+        assertThat(table.get("Failures in other PRs"))
+            .contains("failing in " + constant(BlockerAnalyzer.class, "OTHER_PR_FAILURE_THRESHOLD") + " or more other PRs");
         assertThat(table.get("Master's failures set aside as down to the scale factor"))
             .contains("at least " + constant(BlockerAnalyzer.class, "MIN_OTHER_PR_RUNS") + " runs");
         assertThat(table.get("Fewer tests than master")).contains("at least " + shrink + "% fewer")
@@ -256,8 +256,6 @@ class GlossaryTest {
      * The page names its cards Recently started failing and Not blamed on this PR, and the comment and the visa say
      * "commit". The glossary's reasons ended in "To watch." and "Filtered out.", and the tours and the READMEs said
      * "filtered-out noise", "tests to watch" and "revision". Only the row on a merged PR's old words quotes "revision".
-     * The flaky board's tour said the checker "filters out" its tests; the READMEs' first lines keep the verb for what
-     * the checker does with the failures that master and other PRs explain.
      */
     @Test
     void theDocsUseThePagesNames() throws IOException {

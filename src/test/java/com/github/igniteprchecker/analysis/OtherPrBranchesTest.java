@@ -15,7 +15,7 @@ import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
-import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
+import com.github.igniteprchecker.analysis.model.TestVerdict.Doubt;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.dto.TcModel;
@@ -29,10 +29,9 @@ import org.junit.jupiter.api.Test;
  * The nightly master RunAll runs at TEST_SCALE_FACTOR 1.0, PR chains at 0.1, so master is not always the
  * baseline a PR failure should be judged by. The cases are ci2's answers of 2026-10-06 for two tests of
  * IgniteClusterSnapshotSelfTest: {@code testClientHandlesSnapshotFailOnStartStage} is green in all 101 master
- * runs and failed 14 of 112 runs on the branches of 13 PRs, a false blocker in each of them;
+ * runs and failed 14 of 112 runs on the branches of 13 PRs. Those failures can have different causes.
  * {@code testRestoreSnapshotProgress} fails all 101 master runs and passes 94 of 95 runs on the branches of
- * other PRs, so a break of it in a PR was always "pre-existing". Other PRs' branches are now the second
- * signal.
+ * other PRs. Here the different scale matters when judging a PR.
  */
 class OtherPrBranchesTest {
     private static final String TOK = "tok";
@@ -64,21 +63,21 @@ class OtherPrBranchesTest {
         cache, new RunDeltaStore(Jackson2Defaults.mapper()));
 
     @Test
-    void aTestFailingInThreeOtherPrsIsFlakyUnderPrConditions() {
+    void otherPrsCannotClearTheFirstFailure() {
         failing(PR, "F", master(101, 0, "1.0"));
         when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenReturn(onOtherPrs(98, FAILED_ON_START_STAGE));
 
         AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
 
-        assertThat(r.blockers()).isEmpty();
-        assertThat(only(r.filtered()).filterReason()).isEqualTo(FilterReason.OTHER_PRS);
-        assertThat(only(r.filtered()).reason()).isEqualTo("flaky on other PR branches: fails 14/112 in 13 other PRs; "
-            + "not seen failing in 101 master runs on JDK 17");
+        TestVerdict v = only(r.blockers());
+        assertThat(v.reason()).isEqualTo("not seen failing in 101 master runs on JDK 17; failed the only run on "
+            + "this branch; fails 14/112 in 13 other PRs");
+        assertThat(v.doubts()).containsExactly(Doubt.ONE_RUN);
     }
 
     /** The PR's own runs are its evidence, never its baseline: 13614's failures are not "another PR". */
     @Test
-    void thePrsOwnFailuresDoNotMakeItFlaky() {
+    void thePrsOwnFailuresDoNotCountTowardsTheOtherPrs() {
         failing(13614, "F", master(101, 0, "1.0"));
         when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenReturn(onOtherPrs(98, 13614, 13614, 13653, 13554));
 
@@ -95,36 +94,39 @@ class OtherPrBranchesTest {
             others.add(run(pr, "FAILURE", JDK17, "1.0", 9390000L + pr));
         when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenReturn(others);
 
-        assertThat(analyzer.analyze(TOK, PR).orElseThrow().blockers()).hasSize(1);
+        assertThat(only(analyzer.analyze(TOK, PR).orElseThrow().blockers()).reason()).doesNotContain("other PRs");
     }
 
-    /** Three failures in a row on the PR's code outweigh a test failing 1.5% of the time on other PRs. */
     @Test
-    void aRepeatingFailureOutweighsRareFailuresOnOtherPrs() {
-        failing(PR, "FFF", master(101, 0, "1.0"));
-        when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenReturn(onOtherPrs(197, 13653, 13554, 13644));
+    void failuresOnFourRunsOfTheSameCodeStillBlockWhenOtherPrsAlsoFail() {
+        failing(PR, "FFFF", master(101, 0, "1.0"));
+        when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenReturn(onOtherPrs(98, FAILED_ON_START_STAGE));
 
         TestVerdict v = only(analyzer.analyze(TOK, PR).orElseThrow().blockers());
 
-        assertThat(v.reason()).isEqualTo("not seen failing in 101 master runs on JDK 17; fails 3/200 in 3 other PRs; "
-            + "failed all 3 runs on this branch");
+        assertThat(v.reason()).isEqualTo("not seen failing in 101 master runs on JDK 17; failed all 4 runs on this "
+            + "branch; fails 14/112 in 13 other PRs");
+        assertThat(v.doubts()).isEmpty();
     }
 
-    /**
-     * At the 14 in 112 seen on other PRs, five failures in a row on the PR's code happen by chance about once
-     * in 33,000 tries, four once in 4,000. Before other PRs were asked, five were a blocker.
-     */
     @Test
-    void fiveFailuresInARowOutweighFlakinessOnOtherPrs() {
-        failing(PR, "FFFF", master(101, 0, "1.0"));
-        when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenReturn(onOtherPrs(98, FAILED_ON_START_STAGE));
-        assertThat(analyzer.analyze(TOK, PR).orElseThrow().blockers()).isEmpty();
+    void twoFailuresAfterAPassStayOnWatchEvenIfEveryOtherPrFailed() {
+        failing(PR, "PFF", master(101, 0, "1.0"));
+        when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenReturn(onOtherPrs(0, 13653, 13554, 13644));
 
-        failing(PR, "FFFFF", master(101, 0, "1.0"));
-        TestVerdict v = only(analyzer.forceRefresh(TOK, PR).orElseThrow().blockers());
+        TestVerdict v = only(analyzer.analyze(TOK, PR).orElseThrow().watch());
 
-        assertThat(v.reason()).isEqualTo("not seen failing in 101 master runs on JDK 17; fails 14/112 in 13 other "
-            + "PRs; failed all 5 runs on this branch");
+        assertThat(v.reason()).contains("fails 3/3 in 3 other PRs", "failed the last 2", "after a pass");
+    }
+
+    @Test
+    void aSuccessfulRerunClearsTheFailureWithoutAskingOtherPrs() {
+        failing(PR, "FP", master(101, 0, "1.0"));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(only(r.filtered()).reason()).contains("passed on re-run");
+        verify(tc, never()).otherBranchRuns(anyString(), anyLong(), anyString());
     }
 
     @Test
@@ -194,9 +196,8 @@ class OtherPrBranchesTest {
                 + "failed all 3 runs on this branch");
     }
 
-    /** Failing in three other PRs, the test is flaky under PR conditions as well: master's verdict stands. */
     @Test
-    void aTestFlakyOnOtherPrsKeepsItsScaleOnlyMasterFailure() {
+    void threeOtherFailingPrsKeepTheMasterBaselineAtADifferentScale() {
         failing(PR, "FFF", master(101, 101, "1.0"));
         when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenReturn(onOtherPrs(197, 13653, 13554, 13644));
 
@@ -230,9 +231,8 @@ class OtherPrBranchesTest {
         verify(tc, times(1)).otherBranchRuns(TOK, TEST, SNAPSHOTS);
     }
 
-    /** Other PRs only ever override master; when TeamCity can't say, master's verdict stands and is retried. */
     @Test
-    void aTeamCityErrorAboutOtherPrsLeavesMastersVerdict() {
+    void missingOptionalStatisticsDoNotDelayTheVerdict() {
         failing(PR, "F", master(101, 0, "1.0"));
         when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenThrow(new IllegalStateException("ci2 timeout"));
 
@@ -240,6 +240,17 @@ class OtherPrBranchesTest {
 
         assertThat(only(r.blockers()).reason())
             .isEqualTo("not seen failing in 101 master runs on JDK 17; failed the only run on this branch");
+        assertThat(r.incompleteSince()).isZero();
+    }
+
+    @Test
+    void aFailedScaleComparisonKeepsMasterAndSchedulesAnotherCheck() {
+        failing(PR, "FFF", master(101, 101, "1.0"));
+        when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenThrow(new IllegalStateException("ci2 timeout"));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(only(r.filtered()).reason()).isEqualTo("pre-existing: fails 101/101 on master on JDK 17");
         assertThat(r.incompleteSince()).isPositive();
     }
 

@@ -45,18 +45,13 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientResponseException;
 
 /**
- * Classifies each failed test of a PR chain as a blocker (broke by this PR) or noise. A test is a
- * blocker only if it (1) fails in the PR, (2) never fails in the last {@code analysis.historyDepth}
- * master runs of the suite it failed in that ran on the PR run's JDK, and (3) still fails in the last
- * fully-finished run of that suite on the PR branch (a passing re-run clears it). A master failure means
- * the test is pre-existing or flaky on master, not this PR's fault, unless that failure is rare and old
- * and the test keeps failing on the PR's code, or master only fails it at another test scale factor
- * while other PRs pass it. A test failing on the branches of several other PRs run like this one is flaky,
- * not this PR's blocker. All of it looks at that one suite only: the same test id runs in several suites
- * of a chain (the C++ tests run on Windows, Linux and Clang), and another platform's pass is not a
- * re-run, nor are its master failures this one's. Results are cached per build; a request serves the
- * cached result and, if something finished on the branch since, triggers a background refresh. A result
- * that TeamCity errors left incomplete is retried on its own, and is not acted on while it is retried.
+ * Judges a failed test against the PR branch and master, in the same suite and on the PR's JDK. A passing
+ * re-run clears the failure. Repeated failures on the PR can outweigh a rare, old failure on master.
+ * Other PRs affect the verdict only when master fails the test at a different scale. Otherwise the checker
+ * reports the counts for context because the same test can fail for unrelated reasons in different PRs.
+ * A pass on one platform says nothing about a failure on another, even for the same test id.
+ * Requests serve the cached result for that build. A new finished run triggers a background refresh.
+ * When TeamCity errors leave a required check incomplete, automatic actions wait for a retry.
  */
 @Component
 public class BlockerAnalyzer {
@@ -84,8 +79,8 @@ public class BlockerAnalyzer {
      */
     private static final int OUTWEIGHS_ONE_IN = 10_000;
 
-    /** In how many other PRs a test must have failed to count as flaky under PR conditions. */
-    private static final int FLAKY_IN_PRS = 3;
+    /** At this many distinct failing PRs, show the count and keep master as the baseline for the scale check. */
+    private static final int OTHER_PR_FAILURE_THRESHOLD = 3;
 
     /** How many runs on other PRs' branches it takes to set master's failures aside. */
     private static final int MIN_OTHER_PR_RUNS = 10;
@@ -680,8 +675,8 @@ public class BlockerAnalyzer {
     /**
      * The verdict of one suite run on its own branch, by the rules each suite of a RunAll is judged by. A PR of the
      * Python thin client runs the client's suite on {@code branch}, such as {@code pull/69}, pinned to the PR's head
-     * and to Ignite's master. Its failed tests are judged against master's runs of the suite, other Ignite PRs' runs of
-     * it and its own runs on that branch. Two of those runs are the same code only when the commit of every VCS root
+     * and to Ignite's master. The checker compares its runs on that branch with master's runs of the suite.
+     * Two of those runs are the same code only when the commit of every VCS root
      * matches, and a run that did not test the client at its own commit does not count (see {@link #clientRuns}).
      * The result is not cached. TeamCity errors that left tests unchecked set {@code incompleteSince}, and the caller
      * computes the verdict again; that try reuses the branch runs the last one read.
@@ -1001,20 +996,7 @@ public class BlockerAnalyzer {
         }
     }
 
-    /**
-     * The test's verdict, a blocker or a test to watch saying what it rests on short of proof: one run of the
-     * test on the branch, no master history to compare with, a check TeamCity errors kept from being made. On
-     * PRs 13655, 13566 and others all 31 blockers rested on one run, and read like proven ones.
-     */
     private TestVerdict classifyVerified(String token, Subject subject, FailedTest t, FailedLookups failedLookups) {
-        Footing footing = new Footing();
-        TestVerdict v = judge(token, subject, t, failedLookups, footing);
-
-        return v.blocker() || v.watch() ? withDoubts(v, footing.doubtsOf(v)) : v;
-    }
-
-    private TestVerdict judge(String token, Subject subject, FailedTest t, FailedLookups failedLookups,
-        Footing footing) {
         RunHistory master = subject.masterUntil() > 0
             ? RunHistory.ofMaster(tc.getBaseBranchHistory(token, t.testId(), t.suite(), subject.masterUntil()))
             : cache.history(t.testId(), t.suite(),
@@ -1032,7 +1014,6 @@ public class BlockerAnalyzer {
         RunEnv env = RunEnv.of(lastRun == null ? null : lastRun.build());
         HistoryStats h = master.onJdkOf(env);
         String onJdk = env.jdk() != null && master.knowsJdk() ? " on " + env.jdkLabel() : "";
-        footing.noMasterHistory = h.runs() == 0;
 
         // A failure only stands if it still stands in the last finished run: if that run passed, it
         // clears the failure. The revision is not compared here — a pass on the same code makes the
@@ -1075,7 +1056,7 @@ public class BlockerAnalyzer {
             reason = "rare on master: fails " + h.fails() + "/" + h.runs() + onJdk + ", passed the last "
                 + h.greenStreak();
         else {
-            scaleOnlyBar = scaleOnlyOnMaster(token, subject, t, master, env, h, failedLookups, footing);
+            scaleOnlyBar = scaleOnlyOnMaster(token, subject, t, master, env, h, failedLookups);
             if (scaleOnlyBar == null)
                 return filtered(t, lastRun, h.masterFailure(), preExisting, branchRuns, 0);
 
@@ -1086,42 +1067,39 @@ public class BlockerAnalyzer {
 
         TestVerdict v = onBranch(t, lastRun, reason, h.fails() > 0, branchRuns, code, head);
 
-        // Other PRs set the bar once master's failures are set aside as down to the scale factor. Short
-        // of outweighing their rate the test is watched, so the auto re-run gives it the runs it takes:
-        // nothing re-runs a pre-existing failure, and testRestoreSnapshotProgress would never get there.
-        if (scaleOnlyBar != null && v.blocker() && !outweighs(scaleOnlyBar.fails(), scaleOnlyBar.runs(), streak)) {
-            return verdict(t, lastRun, false, true,
-                v.reason() + "; too few failures on this code yet to outweigh other PRs", branchRuns, code.length());
-        }
         if (!v.blocker() && !v.watch())
             return v;
 
-        // Other PRs run like this one are the second signal: a test that fails in several of them is
-        // flaky under PR conditions, whatever master says. The nightly master RunAll runs at test scale
-        // factor 1.0 and PR chains at 0.1, so a test green in all 101 master runs failed 14 of 131 runs
-        // in 13 other PRs, and was a blocker in each.
-        HistoryStats others = otherPrs(token, subject, t, env, failedLookups, footing);
-        if (others == null || others.failingPrs() < FLAKY_IN_PRS)
-            return v;
-
-        String onOthers = "fails " + others.fails() + "/" + others.runs() + " in " + others.failingPrs() + " other PRs";
-        if (!outweighs(others.fails(), others.runs(), streak)) {
-            return filtered(t, lastRun, FilterReason.OTHER_PRS,
-                "flaky on other PR branches: " + onOthers + "; " + reason, branchRuns, code.length());
+        // Only a scale comparison can change the verdict. A short streak needs another run at the PR's scale.
+        if (scaleOnlyBar != null && v.blocker() && !outweighs(scaleOnlyBar.fails(), scaleOnlyBar.runs(), streak)) {
+            v = verdict(t, lastRun, false, true,
+                v.reason() + "; too few failures on this code yet to outweigh other PRs", branchRuns, code.length());
         }
 
-        return onBranch(t, lastRun, reason + "; " + onOthers, true, branchRuns, code, head);
+        String context = scaleOnlyBar == null ? otherPrContext(token, subject, t, env) : "";
+
+        return withEvidence(v, h, context);
     }
 
-    /**
-     * The verdict by the test's runs on this branch, once master has let it through: {@code reason} says
-     * why, and the evidence from the branch runs is appended to it. A blocker always carries it, any other
-     * verdict only when {@code setAside}: failures on master or other PRs that were set aside must stay in
-     * sight, while a clean master goes without saying.
-     */
-    private TestVerdict onBranch(FailedTest t, TcModel.TestOccurrence lastRun, String reason, boolean setAside,
+    private String otherPrContext(String token, Subject subject, FailedTest t, RunEnv env) {
+        try {
+            HistoryStats others = otherPrs(token, subject, t, env);
+            if (others.failingPrs() < OTHER_PR_FAILURE_THRESHOLD)
+                return "";
+
+            return "; fails " + others.fails() + "/" + others.runs() + " in " + others.failingPrs() + " other PRs";
+        }
+        catch (RuntimeException e) {
+            // Missing optional counts must not hold back the verdict or the automatic re-run.
+            log.debug("Other PR statistics unavailable for test {} in {}: {}", t.testId(), t.suite(), rootMessage(e));
+            return "";
+        }
+    }
+
+    /** Blockers always explain the master comparison. Other outcomes only need it for a master exception. */
+    private TestVerdict onBranch(FailedTest t, TcModel.TestOccurrence lastRun, String reason, boolean masterException,
         String branchRuns, String code, String head) {
-        String because = setAside ? reason + "; " : "";
+        String because = masterException ? reason + "; " : "";
         int len = code.length();
         int older = branchRuns.length() - len;
         int streak = trailingFailStreak(code);
@@ -1176,52 +1154,41 @@ public class BlockerAnalyzer {
     }
 
     /**
-     * How other PRs do with the test, when master's failures are to be set aside for them; otherwise
-     * null. Only when master fails the test at least half the time, only ever at another scale factor
-     * than this PR ran at, and other PRs run at this PR's scale factor ran it often enough and are not
-     * flaky with it. On master testRestoreSnapshotProgress fails all 101 runs at 1.0; on other PRs'
-     * branches, at 0.1, it passes 94 of 95, so a break of it in a PR could never be caught. Half the
-     * time, not any failure: a test master broke last week also passes on older PR branches, and that
-     * must stay pre-existing.
+     * Compare against other PRs at the same scale only when master fails at least half the time and
+     * only at a different scale. Require at least {@value #MIN_OTHER_PR_RUNS} comparable runs with
+     * failures in fewer than {@value #OTHER_PR_FAILURE_THRESHOLD} distinct PRs.
+     * For example, testRestoreSnapshotProgress failed all 101 master runs at 1.0 and passed 94 of
+     * 95 runs in PRs at 0.1. A comparison with master alone would miss a regression at 0.1.
      */
     private HistoryStats scaleOnlyOnMaster(String token, Subject subject, FailedTest t, RunHistory master,
-        RunEnv env, HistoryStats h, FailedLookups failedLookups, Footing footing) {
+        RunEnv env, HistoryStats h, FailedLookups failedLookups) {
         if (masterScaleOfFailures(master, env, h) == null)
             return null;
 
-        HistoryStats others = otherPrs(token, subject, t, env, failedLookups, footing);
-        if (others == null || others.runs() < MIN_OTHER_PR_RUNS || others.failingPrs() >= FLAKY_IN_PRS)
+        HistoryStats others;
+        try {
+            others = otherPrs(token, subject, t, env);
+        }
+        catch (RuntimeException e) {
+            failedLookups.add("other PRs' runs of " + t.name(), e);
+            return null;
+        }
+        if (others.runs() < MIN_OTHER_PR_RUNS || others.failingPrs() >= OTHER_PR_FAILURE_THRESHOLD)
             return null;
 
         return others;
     }
 
-    /**
-     * How the test does in its suite on other PRs' branches under this PR's run conditions, or null when
-     * TeamCity can't say. It only ever overrides master's verdict, so a TeamCity error leaves master's
-     * verdict standing rather than turning the test into an unverified one; the result is incomplete
-     * all the same, and is retried, and the verdict says it went unchecked. A merged PR's subject reads the runs
-     * that finished before the merge only, as it reads master's: a PR that took master after the merge holds the
-     * merged PR's code.
-     */
-    private HistoryStats otherPrs(String token, Subject subject, FailedTest t, RunEnv env,
-        FailedLookups failedLookups, Footing footing) {
-        try {
-            RunHistory onPrs = subject.masterUntil() > 0
-                ? RunHistory.ofPrBranches(tc.otherBranchRuns(token, t.testId(), t.suite(), subject.masterUntil()),
-                    subject.branchSuffix())
-                : cache.prBranchHistory(t.testId(), t.suite(),
-                    () -> RunHistory.ofPrBranches(tc.otherBranchRuns(token, t.testId(), t.suite()),
-                        subject.branchSuffix()));
+    /** Other PRs can pick up the merged code, so only their runs before the merge count for a merged PR. */
+    private HistoryStats otherPrs(String token, Subject subject, FailedTest t, RunEnv env) {
+        RunHistory onPrs = subject.masterUntil() > 0
+            ? RunHistory.ofPrBranches(tc.otherBranchRuns(token, t.testId(), t.suite(), subject.masterUntil()),
+                subject.branchSuffix())
+            : cache.prBranchHistory(t.testId(), t.suite(),
+                () -> RunHistory.ofPrBranches(tc.otherBranchRuns(token, t.testId(), t.suite()),
+                    subject.branchSuffix()));
 
-            return onPrs.otherPrsAs(env, subject.pr());
-        }
-        catch (RuntimeException e) {
-            failedLookups.add("other PRs' runs of " + t.name(), e);
-            footing.unchecked = true;
-
-            return null;
-        }
+        return onPrs.otherPrsAs(env, subject.pr());
     }
 
     /**
@@ -1526,32 +1493,16 @@ public class BlockerAnalyzer {
     private record KeptRuns(Set<Long> builds, ConcurrentMap<Long, List<TcModel.TestOccurrence>> runs) {
     }
 
-    /** What a test's verdict leans on besides its runs on the branch, noted while the test is judged. */
-    private static final class Footing {
-        private boolean noMasterHistory;
+    /** Count only the trailing failures that support the current blocker or watch. */
+    private static TestVerdict withEvidence(TestVerdict v, HistoryStats master, String context) {
+        List<Doubt> doubts = new ArrayList<>();
+        if (trailingFailStreak(v.branchRuns()) <= 1)
+            doubts.add(Doubt.ONE_RUN);
+        if (master.runs() == 0)
+            doubts.add(Doubt.NO_MASTER_HISTORY);
 
-        private boolean unchecked;
-
-        /**
-         * A blocker or watch rests on one run when no more than one failure of the test on the branch backs it. A
-         * blocker is made of one failure only when that is the test's only run on the branch ("failed the only run").
-         */
-        List<Doubt> doubtsOf(TestVerdict v) {
-            List<Doubt> out = new ArrayList<>();
-            if (trailingFailStreak(v.branchRuns()) <= 1)
-                out.add(Doubt.ONE_RUN);
-            if (noMasterHistory)
-                out.add(Doubt.NO_MASTER_HISTORY);
-            if (unchecked)
-                out.add(Doubt.UNCHECKED);
-
-            return out;
-        }
-    }
-
-    private static TestVerdict withDoubts(TestVerdict v, List<Doubt> doubts) {
         return new TestVerdict(v.testId(), v.name(), v.suite(), v.suiteBuildId(), v.suiteName(), v.occurrenceId(),
-            v.blocker(), v.watch(), v.reason(), v.branchRuns(), v.codeRuns(), doubts);
+            v.blocker(), v.watch(), v.reason() + context, v.branchRuns(), v.codeRuns(), doubts);
     }
 
     /** The TeamCity lookups one compute could not make: how many, and the first, for the log. */
