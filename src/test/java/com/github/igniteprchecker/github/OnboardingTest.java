@@ -98,7 +98,7 @@ class OnboardingTest {
 
         verify(tc, never()).triggerRunAll(eq("tc-2"), anyInt(), anyBoolean());
         verify(github).appComment(13701, "nsamelchev", "@NSAmelchev nothing was queued: **PR commands** are off for"
-            + " you. Switch them on in ⚙ at https://checker.example, under **GitHub account**.");
+            + " you. Switch them on in [GitHub account settings](https://checker.example/settings?repo=ignite&pr=13701&section=github).");
     }
 
     @Test
@@ -112,9 +112,8 @@ class OnboardingTest {
         assertThat(PrCommands.readsAsCommand(reply.getValue())).isFalse();
     }
 
-    /** The reply asked for a GitHub token with no scopes, which ⚙ no longer takes: it links accounts through GitHub. */
     @Test
-    void theReplyPointsAtLinkGithub() {
+    void afterTeamCitySignInTheReplyPointsAtTheSeparateGithubLinkStep() {
         when(github.linksAccounts()).thenReturn(true);
 
         command(13704, "stranger");
@@ -122,10 +121,10 @@ class OnboardingTest {
         ArgumentCaptor<String> reply = ArgumentCaptor.forClass(String.class);
         verify(github).appComment(eq(13704), any(), reply.capture());
         assertThat(reply.getValue()).isEqualTo("@stranger nothing was queued: this GitHub account is not linked to a"
-            + " ci2 account in [Ignite PR Checker](https://checker.example). Log in there with a [TeamCity access"
-            + " token](https://ci2.example/profile.html?item=accessTokens), open ⚙ and press **Link GitHub** under"
-            + " **GitHub account**: that also switches on **PR commands**. After that, `/run-all` here queues RunAll"
-            + " under your ci2 account.");
+            + " ci2 account. Open [GitHub account settings](https://checker.example/settings?repo=ignite&pr=13704&section=github)."
+            + " After signing in with your [TeamCity access token](https://ci2.example/profile.html?item=accessTokens),"
+            + " click **Link GitHub** and confirm your GitHub account. This enables **PR commands**."
+            + " Post your original command in a new comment to queue RunAll under your ci2 account.");
     }
 
     /** A checker with no OAuth App: a GitHub token for commits is what links an account there. */
@@ -135,8 +134,10 @@ class OnboardingTest {
 
         ArgumentCaptor<String> reply = ArgumentCaptor.forClass(String.class);
         verify(github).appComment(eq(13705), any(), reply.capture());
-        assertThat(reply.getValue()).contains("switch on **Add my PR's tests that no suite runs** with a GitHub token"
-            + " of this account, which links it. Then switch on **PR commands**.").doesNotContain("Link GitHub");
+        assertThat(reply.getValue()).contains("[commit settings](https://checker.example/settings?repo=ignite&pr=13705&section=commits)",
+            "switch on **Add my PR's tests that no suite runs** with a GitHub token for this account",
+            "enable **PR commands** in [GitHub account settings](https://checker.example/settings?repo=ignite&pr=13705&section=github)")
+            .doesNotContain("Link GitHub");
         assertThat(reply.getValue().split("\\s+")).hasSizeLessThan(100);
     }
 
