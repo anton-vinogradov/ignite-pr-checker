@@ -41,7 +41,7 @@ class YourPrsTest {
     private static final String HEAD = "5be1c0d9a2f84f0b8a2d51c3e8e0f6b0c1d2e3f4";
 
     private static final GithubClient.PrsOf FOUND = new GithubClient.PrsOf(
-        List.of(new PrSummary(12950, "IGNITE-28000 Old but mine", "u", null, null, null, HEAD, null)), List.of());
+        List.of(new PrSummary(12950, "IGNITE-28000 Old but mine", "u", null, null, null, HEAD, null, null, "master")), List.of());
 
     private final GithubClient github = mock(GithubClient.class);
 
@@ -126,7 +126,8 @@ class YourPrsTest {
     @Test
     void theTabsBadgeThePrsAsTheListOfAllDoes() {
         linked();
-        PrSummary involved = new PrSummary(13461, "IGNITE-28972 x", "u", null, null, null, "0a1b2c3d", null);
+        PrSummary involved = new PrSummary(13461, "IGNITE-28972 x", "u", null, null, null, "0a1b2c3d",
+            null, null, "master");
         when(github.prsOf("alice-gh")).thenReturn(new GithubClient.PrsOf(FOUND.mine(), List.of(involved)));
         BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
         when(analyzer.glance(12950)).thenReturn(new Glance(0, 0, true, HEAD));

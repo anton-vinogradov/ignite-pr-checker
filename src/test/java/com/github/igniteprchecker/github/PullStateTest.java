@@ -62,6 +62,20 @@ class PullStateTest {
         assertThat(github.pullState(13711)).contains(new GithubClient.PullState("y", true, false, 0, "abc1234"));
     }
 
+    @Test
+    void readsTheTargetAndHeadTogetherAfterARetarget() {
+        answer(13930, """
+            {"state":"open","head":{"sha":"%s"},"base":{"ref":"master"}}
+            """.formatted(HEAD));
+        answer(13930, """
+            {"state":"open","head":{"sha":"%s"},"base":{"ref":"ignite-2.19"}}
+            """.formatted(HEAD));
+
+        assertThat(github.prTarget(13930)).isEqualTo(new GithubClient.PrTarget("master", HEAD));
+        assertThat(github.prTarget(13930)).isEqualTo(new GithubClient.PrTarget("ignite-2.19", HEAD));
+        server.verify();
+    }
+
     private void answer(int pr, String json) {
         server.expect(requestTo("https://api.github.com/repos/apache/ignite/pulls/" + pr))
             .andRespond(withSuccess(json, MediaType.APPLICATION_JSON));

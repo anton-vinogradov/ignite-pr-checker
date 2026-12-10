@@ -45,6 +45,7 @@ class ConflictingPrTriggerTest {
 
     @BeforeEach
     void setUp() {
+        when(github.prTarget(PR)).thenReturn(new GithubClient.PrTarget("master", null));
         when(github.reportsConflicts(PR)).thenReturn(true);
         when(tc.triggerRunAll(anyString(), anyInt(), anyBoolean())).thenReturn(build("IgniteTests24Java8_RunAll"));
         when(tc.triggerOwnBuildReplacingQueued(anyString(), anyString(), anyString(), anyInt(), anyBoolean()))
@@ -72,13 +73,46 @@ class ConflictingPrTriggerTest {
     }
 
     @Test
-    void runAnywayQueuesRunAllWithoutAskingGithub() throws Exception {
+    void runAnywaySkipsTheConflictCheck() throws Exception {
         asAlice(post("/api/trigger").param("top", "true").param("replace", "true").param("force", "true"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.replaced").value(1));
 
         verify(tc).triggerRunAll("tok", PR, true);
         verify(github, never()).reportsConflicts(anyInt());
+    }
+
+    @Test
+    void forceAndReplaceWaitForTheFirstReleaseRun() throws Exception {
+        when(github.prTarget(PR)).thenReturn(new GithubClient.PrTarget("ignite-2.19", null));
+        when(tc.pendingBaseline("tok", "ignite-2.19")).thenReturn(java.util.Optional.of(
+            new TcClient.PendingBaseline(true, "https://ci2.example/viewLog.html?buildId=123")));
+
+        asAlice(post("/api/trigger").param("force", "true").param("replace", "true"))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.baseline").value("running"))
+            .andExpect(jsonPath("$.targetBranch").value("ignite-2.19"))
+            .andExpect(jsonPath("$.buildUrl").value("https://ci2.example/viewLog.html?buildId=123"));
+
+        verify(tc, never()).cancelOwnBuilds(anyString(), anyInt(), anyString(), any());
+        verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    void aTeamCityReadFailureDoesNotClaimTheTargetHasNoHistory() throws Exception {
+        when(tc.pendingBaseline("tok", "master")).thenThrow(new IllegalStateException("TeamCity unavailable"));
+
+        asAlice(post("/api/trigger").param("force", "true")).andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.baseline").value("teamCityUnavailable"));
+        verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    void anUnknownTargetCannotFallBackToMaster() throws Exception {
+        when(github.prTarget(PR)).thenReturn(new GithubClient.PrTarget(null, null));
+        asAlice(post("/api/trigger").param("force", "true")).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.baseline").value("unknownTarget"));
+        verify(tc, never()).pendingBaseline(anyString(), anyString());
+        verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
     }
 
     @Test
@@ -98,15 +132,16 @@ class ConflictingPrTriggerTest {
         verify(github, never()).reportsConflicts(anyInt());
     }
 
-    /** The page keeps the token's last calls for PR commands, comments and visas: RunAll is queued unasked. */
+    /** The page keeps the token's last calls for PR commands. RunAll waits until its target can be checked. */
     @Test
     void withNoCallsToSpareGithubIsNotAsked() throws Exception {
         when(github.appQuota()).thenReturn(new GithubClient.Quota(100, 5000, now / 1000 + 600));
 
-        asAlice(post("/api/trigger")).andExpect(status().isOk());
+        asAlice(post("/api/trigger")).andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.baseline").value("githubUnavailable"));
 
-        verify(github, never()).reportsConflicts(anyInt());
-        verify(tc).triggerRunAll("tok", PR, false);
+        verify(github, never()).prTarget(anyInt());
+        verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
     }
 
     private ResultActions asAlice(MockHttpServletRequestBuilder req) throws Exception {

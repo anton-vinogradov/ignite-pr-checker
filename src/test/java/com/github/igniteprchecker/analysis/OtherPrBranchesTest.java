@@ -17,6 +17,7 @@ import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.Doubt;
 import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.dto.TcModel;
 import java.util.ArrayList;
@@ -24,6 +25,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * The nightly master RunAll runs at TEST_SCALE_FACTOR 1.0, PR chains at 0.1, so master is not always the
@@ -61,6 +64,56 @@ class OtherPrBranchesTest {
     private final BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, chains, cfg,
         Executors.newFixedThreadPool(2), Executors.newFixedThreadPool(2), Executors.newFixedThreadPool(2),
         cache, new RunDeltaStore(Jackson2Defaults.mapper()));
+
+    @Test
+    void aReleaseFailureIsJudgedOnlyAgainstTheRelease() {
+        String target = "ignite-2.19";
+        failing(PR, "F", master(30, 30, "0.1"));
+        long build = 9391879L;
+        var chain = chains.collectForBuild(TOK, PR, build, null);
+        GithubClient github = mock(GithubClient.class);
+        when(github.listedTarget(eq(PR), anyLong())).thenReturn(target);
+        when(chains.collectForTarget(eq(TOK), eq(PR), eq(build), any(), any(), eq(target), eq(0L))).thenReturn(chain);
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS, target)).thenReturn(List.of(
+            run(PR, "FAILURE", JDK17, "1.0", 9390120L),
+            run(PR, "FAILURE", null, "0.1", 9390119L),
+            run(PR, "FAILURE", JDK17, null, 9390118L)));
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var checker = new BlockerAnalyzer(tc, chains, cfg, pool, pool, pool, pool, cache,
+                new RunDeltaStore(Jackson2Defaults.mapper()), mock(MergedVerdicts.class), github);
+            AnalysisResult result = checker.analyze(TOK, PR).orElseThrow();
+
+            assertThat(result.targetBranch()).isEqualTo(target);
+            assertThat(result.blockers()).singleElement().extracting(TestVerdict::reason).asString().contains(target);
+            verify(tc, never()).otherBranchRuns(TOK, TEST, SNAPSHOTS);
+            verify(tc, never()).getBaseBranchHistory(TOK, TEST, SNAPSHOTS);
+        }
+        finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "?", value = {
+        "/opt/jdk-17, 0.1, /opt/jdk-17, 0.1, true",
+        "/opt/jdk-17, 0.1, /opt/jdk-21, 0.1, false",
+        "?,           0.1, /opt/jdk-17, 0.1, false",
+        "/opt/jdk-17, 0.1, ?,           0.1, false",
+        "?,           0.1, ?,           0.1, false",
+        "/opt/java,   0.1, /opt/java,   0.1, false",
+        "/opt/jdk-17, 0.1, /opt/jdk-17, 1.0, false",
+        "/opt/jdk-17, ?,   /opt/jdk-17, 0.1, false",
+        "/opt/jdk-17, 0.1, /opt/jdk-17, ?,   false",
+        "/opt/jdk-17, ?,   /opt/jdk-17, ?,   false"
+    })
+    void countingAReleaseFailureRequiresAKnownMatchingJdkAndScale(String prJdk, String prScale, String baseJdk,
+        String baseScale, boolean comparable) {
+        RunEnv prEnv = RunEnv.of(run(PR, "FAILURE", prJdk, prScale, 9392300L).build());
+        RunHistory history = RunHistory.ofMaster(List.of(run(PR, "FAILURE", baseJdk, baseScale, 9390120L)));
+
+        assertThat(history.under(prEnv).fails()).isEqualTo(comparable ? 1 : 0);
+    }
 
     @Test
     void otherPrsCannotClearTheFirstFailure() {

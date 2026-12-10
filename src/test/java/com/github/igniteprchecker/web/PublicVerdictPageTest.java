@@ -230,7 +230,7 @@ class PublicVerdictPageTest {
     @Test
     void failuresSeenOnMasterNeedAConfirmedCurrentCommitAndNoActiveRun() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
-            const pr = { number: 13575, headSha: sha };
+            const pr = { number: 13575, headSha: sha, targetBranch: 'master' };
             const body = { ...saved, blockers: [], standing: 'UNPROVEN', onlyMasterFailures: true };
             page.route('/api/public/verdict', { body });
             page.route('/api/prs', { body: [pr] });

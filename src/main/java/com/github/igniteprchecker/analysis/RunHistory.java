@@ -89,6 +89,12 @@ record RunHistory(String results, String envOf, List<RunEnv> envs, List<Integer>
         return stats(i -> envAt(i).sameJdk(env));
     }
 
+    /** Missing parameters cannot establish that the PR and release failed under the same conditions. */
+    HistoryStats under(RunEnv env) {
+        boolean known = env.jdk() != null && env.jdk().matches("[0-9]+") && env.scale() != null;
+        return stats(i -> known && env.equals(envAt(i)));
+    }
+
     /** Runs on other PRs' branches than {@code pr}'s, made under the same conditions as {@code env}. */
     HistoryStats otherPrsAs(RunEnv env, int pr) {
         return stats(i -> prs.get(i) != pr && envAt(i).sameAs(env));

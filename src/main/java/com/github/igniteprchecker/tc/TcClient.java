@@ -9,6 +9,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -280,6 +281,36 @@ public class TcClient {
         return builds.stream().filter(matching).findFirst();
     }
 
+    /** Empty when an ordinary RunAll has finished on the branch, including one in a Nightly chain. */
+    public Optional<PendingBaseline> pendingBaseline(String token, String branch) {
+        if (baseRunAllId(token, branch, 0).isPresent())
+            return Optional.empty();
+
+        // A chain can leave the queue or finish between these two reads.
+        String locator = "buildType:(id:" + analysis.runAllBuildType() + ")," + baseBranchLocator(branch)
+            + ",state:any,defaultFilter:false,personal:false,canceled:false,failedToStart:false,count:1";
+        TcModel.BuildPage page = get("baseline", token, url("app/rest/builds",
+            query("locator", locator, "fields", "count,build(id,state)")), TcModel.BuildPage.class);
+        if (page == null || page.count() == null || page.count() != (page.build() == null ? 0 : page.build().size()))
+            throw new IllegalStateException("TeamCity did not identify the target branch builds");
+        if (page.count() > 0) {
+            TcModel.Build build = page.build().get(0);
+            if (build == null || build.id() <= 0 || build.state() == null)
+                throw new IllegalStateException("TeamCity did not identify the baseline build or its state");
+            if (finished(build))
+                return Optional.empty();
+            if (!"running".equals(build.state()) && !"queued".equals(build.state()))
+                throw new IllegalStateException("TeamCity returned an unknown build state");
+            return Optional.of(new PendingBaseline(true, baseUrl + "viewLog.html?buildId=" + build.id()));
+        }
+
+        return Optional.of(new PendingBaseline(false, url("buildConfiguration/" + analysis.runAllBuildType(),
+            query("branch", isMaster(branch) ? "<default>" : branch)).toString()));
+    }
+
+    public record PendingBaseline(boolean active, String url) {
+    }
+
     /** The chain still running for this PR, newest first; empty when nothing is under way. */
     private Optional<TcModel.Build> findRunningRunAll(String token, int prNumber) {
         String locator = "buildType:" + analysis.runAllBuildType()
@@ -483,17 +514,79 @@ public class TcClient {
 
     /** Master test counts of the named composite, without mixing another project's baseline. */
     public MasterSuiteStats masterSuiteStats(String token, String buildTypeId) {
-        TcModel.BuildList chains = get("baseline", token, url("app/rest/builds", query(
-            "locator", "buildType:(id:" + buildTypeId + "),branch:(default:true),"
-                + "state:finished,canceled:false,count:1",
-            "fields", "build(id)")), TcModel.BuildList.class);
+        return suiteStats(token, buildTypeId, "master", 0);
+    }
 
-        if (chains == null || chains.build() == null || chains.build().isEmpty())
+    /** The branch name supplied by GitHub as a literal TeamCity locator value. */
+    public static String baseBranchLocator(String branch) {
+        if (branch == null || branch.isBlank())
+            throw new IllegalArgumentException("Expected a PR target branch");
+        if (isMaster(branch))
+            return "branch:(default:true)";
+
+        String name = branch.matches("[A-Za-z0-9._/-]+") ? branch : "($base64:"
+            + Base64.getUrlEncoder().withoutPadding().encodeToString(branch.getBytes(StandardCharsets.UTF_8)) + ")";
+
+        return "branch:(name:" + name + ")";
+    }
+
+    public static boolean isMaster(String branch) {
+        return "master".equals(branch) || "refs/heads/master".equals(branch);
+    }
+
+    private static String finishedByLocator(long finishedBy) {
+        return finishedBy > 0 ? "finishDate:(date:" + TcDates.format(finishedBy + 1) + ",condition:before)," : "";
+    }
+
+    /** The newest complete RunAll of the target branch. A failed chain can still provide usable suite runs. */
+    public Optional<Long> baseRunAllId(String token, String targetBranch, long finishedBy) {
+        return baseChainId(token, analysis.runAllBuildType(), targetBranch, finishedBy);
+    }
+
+    /** A later release RunAll may have supplied the suite coverage that an open PR's verdict lacked. */
+    public boolean baseRunAllFinishedAfter(String token, String branch, long epochSec) {
+        String locator = "buildType:(id:" + analysis.runAllBuildType() + ")," + baseBranchLocator(branch) + ","
+            + "finishDate:(date:" + TcDates.format(epochSec) + ",condition:after),state:finished,canceled:false,count:1";
+        return firstBaselineBuild(token, locator).isPresent();
+    }
+
+    private Optional<Long> baseChainId(String token, String buildTypeId, String branch, long finishedBy) {
+        String locator = "buildType:(id:" + buildTypeId + ")," + baseBranchLocator(branch) + ","
+            + finishedByLocator(finishedBy) + "state:finished,canceled:false,count:1";
+        return firstBaselineBuild(token, locator);
+    }
+
+    private Optional<Long> firstBaselineBuild(String token, String locator) {
+        TcModel.BuildPage chains = get("baseline", token, url("app/rest/builds",
+            query("locator", locator, "fields", "count,build(id)")), TcModel.BuildPage.class);
+
+        if (chains == null || (chains.build() == null && !Integer.valueOf(0).equals(chains.count()))
+            || (chains.count() != null && chains.build() != null && chains.count() != chains.build().size()))
+            throw new IllegalStateException("TeamCity returned an incomplete list of baseline RunAll builds");
+        if (chains.build() == null || chains.build().isEmpty())
+            return Optional.empty();
+        TcModel.Build build = chains.build().get(0);
+        if (build == null || build.id() <= 0)
+            throw new IllegalStateException("TeamCity did not identify the baseline RunAll build");
+
+        return Optional.of(build.id());
+    }
+
+    public MasterSuiteStats baseSuiteStats(String token, String targetBranch, long finishedBy) {
+        return suiteStats(token, analysis.runAllBuildType(), targetBranch, finishedBy);
+    }
+
+    private MasterSuiteStats suiteStats(String token, String buildTypeId, String branch, long finishedBy) {
+        Optional<Long> id = baseChainId(token, buildTypeId, branch, finishedBy);
+        if (id.isEmpty())
             return new MasterSuiteStats(Map.of(), Map.of(), 0);
 
-        TcModel.Build chain = get("baseline", token,
-            url("app/rest/builds/id:" + chains.build().get(0).id(), query(
-                "fields", "snapshot-dependencies(build(buildTypeId,testOccurrences(count),startDate,finishDate))")),
+        boolean release = !isMaster(branch);
+        String fields = release ? "branchName,status,canceledInfo(text),problemOccurrences(problemOccurrence(type)),"
+            + "testOccurrences(count,failed)" : "testOccurrences(count)";
+        TcModel.Build chain = get("baseline", token, url("app/rest/builds/id:" + id.get(), query(
+            "fields", "snapshot-dependencies(build(buildTypeId," + fields + ","
+                + "startDate,finishDate))")),
             TcModel.Build.class);
 
         if (chain == null || chain.snapshotDependencies() == null || chain.snapshotDependencies().build() == null)
@@ -506,7 +599,7 @@ public class TcClient {
             if (dep.buildTypeId() == null)
                 continue;
             suites.add(dep.buildTypeId());
-            if (dep.testOccurrences() != null)
+            if (dep.testOccurrences() != null && (!release || reliableBaselineCount(dep, branch)))
                 counts.put(dep.buildTypeId(), dep.testOccurrences().count());
             long start = TcDates.epochSeconds(dep.startDate());
             long finish = TcDates.epochSeconds(dep.finishDate());
@@ -515,6 +608,25 @@ public class TcClient {
         }
 
         return new MasterSuiteStats(counts, durations, suites.size());
+    }
+
+    private static boolean onBranch(TcModel.Build build, String branch) {
+        return branch.equals(build.branchName()) || ("refs/heads/" + branch).equals(build.branchName());
+    }
+
+    private static boolean reliableBaselineCount(TcModel.Build dep, String branch) {
+        if (!onBranch(dep, branch))
+            return false;
+        if (dep.canceledInfo() != null)
+            return false;
+        if ("SUCCESS".equals(dep.status()))
+            return true;
+
+        // A test failure can still report a full suite. Timeouts and process crashes can cut the count short.
+        return "FAILURE".equals(dep.status()) && dep.testOccurrences().failed() != null
+            && dep.testOccurrences().failed() > 0 && (dep.problemOccurrences() == null
+                || dep.problemOccurrences().problemOccurrence() == null || dep.problemOccurrences().problemOccurrence().stream()
+                    .allMatch(p -> "TC_FAILED_TESTS".equals(p.type())));
     }
 
     /**
@@ -544,13 +656,24 @@ public class TcClient {
      * is the same build in several chains when TeamCity reused it.
      */
     public List<TcModel.Build> chainSuiteRuns(String token, long chainId) {
+        return chainSuiteRuns(token, chainId, null);
+    }
+
+    /** The release verdict uses only completed dependencies that actually ran on that release branch. */
+    public List<TcModel.Build> chainSuiteRuns(String token, long chainId, String branch) {
+        String extra = branch == null ? "" : "branchName,canceledInfo(text),";
         TcModel.Build chain = get("baseline", token, url("app/rest/builds/id:" + chainId, query(
-            "fields", "snapshot-dependencies(build(id,buildTypeId,state,status,finishDate,buildType(name),"
+            "fields", "snapshot-dependencies(build(id,buildTypeId,state,status,finishDate,buildType(name)," + extra
                 + "testOccurrences(count,failed),problemOccurrences(problemOccurrence(type))))")),
             TcModel.Build.class);
 
-        return chain == null || chain.snapshotDependencies() == null || chain.snapshotDependencies().build() == null
-            ? List.of() : chain.snapshotDependencies().build();
+        if (chain == null || chain.snapshotDependencies() == null || chain.snapshotDependencies().build() == null)
+            return List.of();
+        List<TcModel.Build> runs = chain.snapshotDependencies().build();
+        if (branch == null)
+            return runs;
+        return runs.stream().filter(b -> onBranch(b, branch) && "finished".equals(b.state()) && b.canceledInfo() == null)
+            .toList();
     }
 
     /**
@@ -577,15 +700,23 @@ public class TcClient {
      * run on JDK 21, and a test broken only on JDK 21 is no evidence about a JDK 17 run.
      */
     public List<TcModel.TestOccurrence> getBaseBranchHistory(String token, long testId, String buildTypeId) {
+        return getBaseBranchHistory(token, testId, buildTypeId, "master");
+    }
+
+    public List<TcModel.TestOccurrence> getBaseBranchHistory(String token, long testId, String buildTypeId,
+        String targetBranch) {
+        boolean release = !isMaster(targetBranch);
+        String runState = release ? "state,canceledInfo(text)," : "";
         TcModel.TestOccurrences occ = occurrencesWithConditions("history", token,
-            "test:(id:" + testId + "),branch:(default:true),buildType:(id:" + buildTypeId + "),count:"
+            "test:(id:" + testId + ")," + baseBranchLocator(targetBranch) + ",buildType:(id:" + buildTypeId + "),count:"
                 + analysis.historyDepth(),
-            "testOccurrence(status,build(id," + CONDITIONS_SLOT + "))");
+            "testOccurrence(status,build(id," + runState + CONDITIONS_SLOT + "))");
 
         if (occ == null || occ.testOccurrence() == null)
             return List.of();
 
         return occ.testOccurrence().stream()
+            .filter(o -> !release || o.build() != null && o.build().completeForBaseline())
             .sorted(Comparator.comparingLong((TcModel.TestOccurrence o) -> o.build() == null ? 0 : o.build().id())
                 .reversed())
             .toList();
@@ -597,15 +728,23 @@ public class TcClient {
      */
     public List<TcModel.TestOccurrence> getBaseBranchHistory(String token, long testId, String buildTypeId,
         long finishedBy) {
+        return getBaseBranchHistory(token, testId, buildTypeId, "master", finishedBy);
+    }
+
+    public List<TcModel.TestOccurrence> getBaseBranchHistory(String token, long testId, String buildTypeId,
+        String targetBranch, long finishedBy) {
+        boolean release = !isMaster(targetBranch);
+        String runState = release ? "state,canceledInfo(text)," : "";
         TcModel.TestOccurrences occ = occurrencesWithConditions("history", token,
-            "test:(id:" + testId + "),branch:(default:true),buildType:(id:" + buildTypeId + "),count:"
+            "test:(id:" + testId + ")," + baseBranchLocator(targetBranch) + ",buildType:(id:" + buildTypeId + "),count:"
                 + analysis.historyDepth(),
-            "testOccurrence(status,build(id,finishDate," + CONDITIONS_SLOT + "))");
+            "testOccurrence(status,build(id,finishDate," + runState + CONDITIONS_SLOT + "))");
 
         if (occ == null || occ.testOccurrence() == null)
             return List.of();
 
         return occ.testOccurrence().stream()
+            .filter(o -> !release || o.build() != null && o.build().completeForBaseline())
             .filter(o -> o.build() != null && finishedBy(o.build().finishDate(), finishedBy))
             .sorted(Comparator.comparingLong((TcModel.TestOccurrence o) -> o.build().id()).reversed())
             .toList();
@@ -1272,8 +1411,14 @@ public class TcClient {
 
     /** The default branch's newest-started finished suite run, including standalone and failed-to-start runs. */
     public Optional<TcModel.Build> latestMasterSuiteRun(String token, String buildTypeId) {
+        return latestBaseSuiteRun(token, buildTypeId, "master", 0);
+    }
+
+    public Optional<TcModel.Build> latestBaseSuiteRun(String token, String buildTypeId, String targetBranch,
+        long finishedBy) {
         TcModel.BuildList list = get("suiteRun", token, url("app/rest/builds", query(
-            "locator", "buildType:(id:" + buildTypeId + "),branch:(default:true),state:finished,"
+            "locator", "buildType:(id:" + buildTypeId + ")," + baseBranchLocator(targetBranch) + ",state:finished,"
+                + finishedByLocator(finishedBy)
                 + "canceled:false,failedToStart:any,count:1",
             "fields", "build(id,status,finishDate,problemOccurrences(problemOccurrence(type)))")), TcModel.BuildList.class);
 

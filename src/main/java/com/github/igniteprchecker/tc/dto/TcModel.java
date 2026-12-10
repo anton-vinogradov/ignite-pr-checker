@@ -226,7 +226,19 @@ public final class TcModel {
     public record BuildRef(long id, String branchName, String state, String status,
         String buildTypeId, BuildType buildType, Revisions revisions, Properties resultingProperties,
         @JsonInclude(JsonInclude.Include.NON_NULL) String finishDate,
-        @JsonProperty("snapshot-dependencies") @JsonInclude(JsonInclude.Include.NON_NULL) RootedBuilds snapshotDependencies) {
+        @JsonProperty("snapshot-dependencies") @JsonInclude(JsonInclude.Include.NON_NULL) RootedBuilds snapshotDependencies,
+        @JsonInclude(JsonInclude.Include.NON_NULL) CanceledInfo canceledInfo) {
+        public BuildRef(long id, String branchName, String state, String status, String buildTypeId,
+            BuildType buildType, Revisions revisions, Properties resultingProperties, String finishDate,
+            RootedBuilds snapshotDependencies) {
+            this(id, branchName, state, status, buildTypeId, buildType, revisions, resultingProperties, finishDate,
+                snapshotDependencies, null);
+        }
+
+        public boolean completeForBaseline() {
+            return "finished".equals(state) && canceledInfo == null;
+        }
+
         public BuildRef(long id, String branchName, String state, String status, String buildTypeId,
             BuildType buildType, Revisions revisions, Properties resultingProperties, String finishDate) {
             this(id, branchName, state, status, buildTypeId, buildType, revisions, resultingProperties, finishDate, null);

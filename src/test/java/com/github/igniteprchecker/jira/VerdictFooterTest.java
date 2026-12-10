@@ -38,7 +38,7 @@ class VerdictFooterTest {
 
         assertEndsWithTheLink(PR, result(List.of(blocker)));
         assertThat(visas.composeMarkdown(PR, result(List.of(blocker))))
-            .contains("</sub>\n\n<sub>RunAll [9001](https://ci2.example/build/9001)</sub>\n\n<details>");
+            .contains("</sub>\n\n<sub>RunAll [9001](https://ci2.example/build/9001) · Compared with master</sub>\n\n<details>");
     }
 
     @Test

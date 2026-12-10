@@ -274,6 +274,21 @@ class RunsAtMergeTest {
         assertThat(merged.runsDue()).isEmpty();
     }
 
+    @Test
+    void aVerdictFirstSeenAfterMergeRechecksTheBaselineEvenWithoutNewPrRuns(@TempDir Path dir) {
+        MergedVerdicts merged = kept(dir, "20261020T104500+0000", "20261020T104400+0000", new TestVerdict(TEST,
+            "GridCommandHandlerTest.testCacheIdle", CU5, CHAIN_CU5, "Control Utility 5", null, false, false,
+            "also failed on the target after merge", "F", 0));
+        when(tc.prBranchRuns(TOK, PR, TEST, CU5)).thenReturn(List.of(occurrence(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT)));
+        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(runAll(), chainCu5()));
+        now = at("20261020T110000+0000") * 1000;
+
+        assertThat(merged.verdict(PR)).isEmpty();
+        runsAtMerge(merged).sweep();
+
+        assertThat(merged.verdict(PR).orElseThrow().blockers()).extracting(TestVerdict::testId).containsExactly(TEST);
+    }
+
     /**
      * Control Utility 5 timed out in the RunAll. A full run of it queued after the merge passed: it does not heal the
      * suite in the merged PR's verdict. The verdict is computed once more for a re-run of Cache 1 that was going at
@@ -498,8 +513,8 @@ class RunsAtMergeTest {
             List.of(), List.of(), List.of(), List.of(), 148, 1, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(),
             List.of(), 0, RUN_ALL_COMMIT, mergedAt);
         ObjectNode file = (ObjectNode)mapper.valueToTree(new MergedVerdicts.Merged(pr, "IGNITE-1 x", mergedAt, "f00dcafe", HEAD,
-            mergedAt * 1000, TestVerdict.RULES - 1, verdict, null));
-        file.remove("runsAtMergeDue");
+            mergedAt * 1000, TestVerdict.RULES - 1, verdict, null, false));
+        file.remove(List.of("runsAtMergeDue", "needsRecalculation"));
         ((ObjectNode)file.get("verdict")).remove(List.of("otherCodeRuns", "runsAtMerge"));
         Files.createDirectories(dir);
         mapper.writeValue(dir.resolve(pr + ".json").toFile(), file);

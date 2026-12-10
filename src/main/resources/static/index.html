@@ -122,6 +122,8 @@
         .pr-by.me { color: var(--accent); }
         .pr-num { font-family: ui-monospace, monospace; color: var(--accent); font-size: 0.85rem; }
         .pr-key { font-family: ui-monospace, monospace; color: var(--muted); font-size: 0.85rem; }
+        .pr-target { color: var(--muted); font-size: 0.85em; overflow-wrap: anywhere; }
+        .pr-line .pr-target { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
         .pr-ttl { display: block; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .pr-badge { display: inline-block; min-width: 1.3em; text-align: center; font-size: 0.7rem; font-weight: 600; border-radius: 8px; padding: 0 0.35em; }
         .pr-badge.bad { background: var(--bad); color: var(--on-bad); }
@@ -735,9 +737,9 @@
                         <ul id="brokenSuites" class="tests"></ul>
                     </div>
                     <div id="shrunkCard" class="card watch hidden">
-                        <h2>Fewer tests than master <span id="shrunkCount"></span> <button class="help meaning-help" type="button" title="These suites ran at least 10% fewer tests than on master. Tests that never ran can't fail." aria-label="What this means">?</button> <span class="sect-act hidden" id="shrunkActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="shrunkActsNote" class="act-note hidden"></span></h2>
+                        <h2><span id="shrunkHead">Fewer tests than master</span> <span id="shrunkCount"></span> <button class="help meaning-help" type="button" title="These suites ran at least 10% fewer tests than on the comparison branch. Tests that never ran can't fail." aria-label="What this means">?</button> <span class="sect-act hidden" id="shrunkActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="shrunkActsNote" class="act-note hidden"></span></h2>
                         <p class="muted">Tests that did not run cannot fail. Nothing to do if this PR removes tests on purpose. If
-                            not, compare the test list with master and re-run.</p>
+                            not, compare the test lists and re-run.</p>
                         <ul id="shrunkSuites" class="tests"></ul>
                     </div>
                     <div id="blockersCard" class="card blockers hidden">
@@ -782,7 +784,7 @@
                     </div>
                     <div id="unstableCard" class="card hidden">
                         <details>
-                            <summary>Crashed near the end of the run <span id="unstableCount"></span> — results stand <button class="help meaning-help" type="button" title="Suites that crashed after running over 90% of master's tests, with no failure blamed on the PR: their results stand" aria-label="What this means">?</button></summary>
+                            <summary>Crashed near the end of the run <span id="unstableCount"></span> — results stand <button class="help meaning-help" type="button" title="These suites crashed after running over 90% of the tests counted on the comparison branch; their test results stand." aria-label="What this means">?</button></summary>
                             <p class="muted">None of their failures is blamed on this PR (see Not blamed on this PR), so the results of the
                                 tests they ran stand. Nothing to do.</p>
                             <ul id="unstableSuites" class="tests"></ul>
@@ -790,7 +792,7 @@
                     </div>
                     <div id="filteredCard" class="card">
                         <details>
-                            <summary>Not blamed on this PR <span id="filteredCount"></span> <button class="help meaning-help" type="button" title="These tests failed, but they fail on master too, are flaky, or passed in a later run." aria-label="What this means">?</button></summary>
+                            <summary>Not blamed on this PR <span id="filteredCount"></span> <button class="help meaning-help" type="button" title="These tests also failed on the comparison branch, are flaky, or passed in a later run." aria-label="What this means">?</button></summary>
                             <p class="muted filtered-line">Nothing to do for this PR. Re-run only to double-check the flaky ones.
                                 <span class="sect-act hidden" id="filteredActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="filteredActsNote" class="act-note hidden"></span></p>
                             <ul id="filtered" class="tests"></ul>

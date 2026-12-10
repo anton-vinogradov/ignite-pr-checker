@@ -15,6 +15,7 @@ public final class AppWriting {
     /** A GitHub whose app account writes; a comment it posts has no id until a test gives one. */
     public static GithubClient github() {
         GithubClient github = mock(GithubClient.class);
+        when(github.prTarget(anyInt())).thenReturn(new GithubClient.PrTarget("master", null));
         when(github.writes()).thenReturn(true);
         when(github.canWrite()).thenReturn(true);
         when(github.appEdit(anyInt(), any(), anyLong(), anyString())).thenReturn(true);

@@ -6,6 +6,7 @@ import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrSummary;
 import com.github.igniteprchecker.jira.StandingVisas;
+import com.github.igniteprchecker.tc.TcClient;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
@@ -76,26 +77,38 @@ public class PrsController {
 
     private PrSummary listed(PrSummary p, boolean signedIn) {
         String triggeredBy = signedIn ? analyzer.triggeredBy(p.number()) : null;
-        Caveats.Glance g = analyzer.glance(p.number());
+        Caveats.Glance g = onTarget(p, analyzer.glance(p.number()));
         if (!signedIn && g == null)
-            g = publishedGlance(published, "ignite", p.number());
+            g = onTarget(p, publishedGlance(published, "ignite", p.number()));
 
         return badge(p, triggeredBy, g, visas.runStep(p.number()).orElse(null));
+    }
+
+    private static Caveats.Glance onTarget(PrSummary pr, Caveats.Glance g) {
+        if (g == null || pr.targetBranch() == null)
+            return null;
+        if (pr.targetBranch().equals(g.targetBranch()))
+            return g;
+
+        // Historical reports without a target were always computed against master.
+        return TcClient.isMaster(pr.targetBranch()) && (g.targetBranch() == null || TcClient.isMaster(g.targetBranch()))
+            ? g : null;
     }
 
     /** The public report can outlive the analysis cache. Compare its tested revision with the listed head, too. */
     static Caveats.Glance publishedGlance(PublicVerdicts published, String project, int pr) {
         return published.find(project, pr, null, null).map(r -> new Caveats.Glance(r.blockers().size(),
-            r.watch().size(), !r.incomplete() && r.standing() == Caveats.Standing.CLEAN, r.revision())).orElse(null);
+            r.watch().size(), !r.incomplete() && r.standing() == Caveats.Standing.CLEAN, r.revision(), r.targetBranch())).orElse(null);
     }
 
     static PrSummary badge(PrSummary p, String triggeredBy, Caveats.Glance g, PrSummary.RunStep run) {
         if (g == null)
-            return new PrSummary(p.number(), p.title(), p.url(), triggeredBy, null, null, p.headSha(), null, run);
+            return new PrSummary(p.number(), p.title(), p.url(), triggeredBy, null, null, p.headSha(), null, run,
+                p.targetBranch());
 
         Caveats.Standing s = g.against(p.headSha());
 
         return new PrSummary(p.number(), p.title(), p.url(), triggeredBy, g.blockers(), s == Caveats.Standing.CLEAN,
-            p.headSha(), s.name(), run);
+            p.headSha(), s.name(), run, p.targetBranch());
     }
 }

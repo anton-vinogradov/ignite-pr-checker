@@ -143,7 +143,7 @@ public class RunsAtMerge {
         boolean waiting = clock.getAsLong() < mergedAt * 1000 + WAIT_MS;
         if (waiting && ended.size() < unread.size())
             return;
-        if (ended.isEmpty() && !mayHaveReadARunAfterTheMerge(atMerge, builds, afterMerge)) {
+        if (ended.isEmpty() && !kept.get().needsRecalculation() && !mayHaveReadARunAfterTheMerge(atMerge, builds, afterMerge)) {
             merged.settled(pr);
 
             return;
@@ -151,7 +151,9 @@ public class RunsAtMerge {
 
         long chain = ended.stream().filter(b -> runAll.equals(b.buildTypeId())).mapToLong(TcModel.Build::id).max()
             .orElse(atMerge.buildId());
-        AnalysisResult verdict = analyzer.verdictAtMerge(token, pr, chain, mergedAt, afterMerge, builds, named(ended));
+        AnalysisResult verdict = atMerge.targetBranch() == null
+            ? analyzer.verdictAtMerge(token, pr, chain, mergedAt, afterMerge, builds, named(ended))
+            : analyzer.verdictAtMerge(token, pr, chain, mergedAt, afterMerge, builds, named(ended), atMerge.targetBranch());
         if (verdict.incompleteSince() == 0)
             merged.completed(pr, verdict);
         else if (clock.getAsLong() >= mergedAt * 1000 + MergedVerdicts.LOOK_BACK_MS)

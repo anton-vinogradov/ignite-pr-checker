@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.github.igniteprchecker.Jackson2Defaults;
+import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
 import com.github.igniteprchecker.analysis.PendingCommits;
 import com.github.igniteprchecker.analysis.RunDeltaStore;
@@ -71,8 +72,10 @@ class TeamCityRefusalTest {
         tc = new TcClient(new TeamcityProperties("http://" + server.getAddress().getHostString() + ":"
             + server.getAddress().getPort() + "/"), cfg, new Metrics(Jackson2Defaults.mapper()));
 
+        PrHeads heads = mock(PrHeads.class);
+        when(heads.targetForRun(anyInt())).thenReturn(new GithubClient.PrTarget("master", null));
         mvc = MockMvcBuilders.standaloneSetup(
-                new TriggerController(tc, mock(RerunTracker.class), mock(PrHeads.class),
+                new TriggerController(tc, mock(RerunTracker.class), heads,
                     mock(SuiteBaseline.class), cfg),
                 new AnalyzeController(analyzer, mock(RunDeltaStore.class), mock(PendingCommits.class),
                     mock(PrHeads.class)))
@@ -207,6 +210,8 @@ class TeamCityRefusalTest {
     /** Two running builds on the PR branch when asked for them; a queued build for a trigger. */
     private static String okBody(HttpExchange ex) {
         String query = ex.getRequestURI().getQuery();
+        if (query != null && query.contains("branch:(default:true)") && query.contains("state:finished"))
+            return "{\"count\":1,\"build\":[{\"id\":1234}]}";
         if (ex.getRequestURI().getPath().startsWith("/app/rest/users/current"))
             return "{\"username\":\"someone\"}";
         if ("GET".equals(ex.getRequestMethod()) && query != null && query.contains("state:running"))

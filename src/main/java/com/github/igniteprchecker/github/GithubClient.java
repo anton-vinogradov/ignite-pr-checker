@@ -439,6 +439,15 @@ public class GithubClient implements SnapshotCache {
         return pullState(props.repo(), prNumber);
     }
 
+    /** The target and tested head from one fresh GitHub response, including PRs outside the open list. */
+    public PrTarget prTarget(int prNumber) {
+        return pullState(prNumber).map(p -> new PrTarget(p.targetBranch(), p.head()))
+            .orElse(new PrTarget(null, null));
+    }
+
+    public record PrTarget(String branch, String headSha) {
+    }
+
     /** The same for a PR of {@code repo}, such as the Python thin client's. */
     public java.util.Optional<PullState> pullState(String repo, int prNumber) {
         try {
@@ -453,7 +462,8 @@ public class GithubClient implements SnapshotCache {
 
             return java.util.Optional.of(new PullState((String)pr.get("title"), open,
                 Boolean.TRUE.equals(pr.get("merged")), open ? 0 : epochSeconds(closedAt),
-                head instanceof java.util.Map<?, ?> h ? (String)h.get("sha") : null));
+                head instanceof java.util.Map<?, ?> h ? (String)h.get("sha") : null,
+                pr.get("base") instanceof java.util.Map<?, ?> b ? (String)b.get("ref") : null));
         }
         catch (org.springframework.web.client.HttpClientErrorException.NotFound e) {
             return java.util.Optional.empty();
@@ -475,7 +485,12 @@ public class GithubClient implements SnapshotCache {
      * was merged, or closed without a merge, in epoch seconds; 0 while it is open or when GitHub does not say.
      * {@code head}: the sha of its head commit; null when GitHub names none.
      */
-    public record PullState(String title, boolean open, boolean merged, long closedAt, String head) {
+    public record PullState(String title, boolean open, boolean merged, long closedAt, String head,
+        String targetBranch) {
+        public PullState(String title, boolean open, boolean merged, long closedAt, String head) {
+            this(title, open, merged, closedAt, head, null);
+        }
+
         public PullState(String title, boolean open, boolean merged) {
             this(title, open, merged, 0, null);
         }
@@ -518,7 +533,8 @@ public class GithubClient implements SnapshotCache {
 
         return new PrOutcome(mergedAt != null, "closed".equals(pr.get("state")),
             mergedAt == null ? 0 : java.time.Instant.parse(mergedAt.toString()).getEpochSecond(),
-            (String)pr.get("merge_commit_sha"), (String)head.get("sha"), (String)pr.get("title"));
+            (String)pr.get("merge_commit_sha"), (String)head.get("sha"), (String)pr.get("title"),
+            pr.get("base") instanceof java.util.Map<?, ?> base ? (String)base.get("ref") : null);
     }
 
     /**
@@ -526,7 +542,11 @@ public class GithubClient implements SnapshotCache {
      * {@code mergedAt} is epoch seconds, 0 when not merged.
      */
     public record PrOutcome(boolean merged, boolean closed, long mergedAt, String mergeCommitSha, String headSha,
-        String title) {
+        String title, String targetBranch) {
+        public PrOutcome(boolean merged, boolean closed, long mergedAt, String mergeCommitSha, String headSha,
+            String title) {
+            this(merged, closed, mergedAt, mergeCommitSha, headSha, title, null);
+        }
     }
 
     /** See {@link #reportsConflicts(String, int)}: a PR of the configured repo. */
@@ -999,7 +1019,7 @@ public class GithubClient implements SnapshotCache {
           commented: search(query: $commented, type: ISSUE, first: 100) { ...prs }
         }
         fragment prs on SearchResultItemConnection {
-          nodes { ... on PullRequest { number title url headRefOid updatedAt } }
+          nodes { ... on PullRequest { number title url headRefOid baseRefName updatedAt } }
         }""";
 
     /** GitHub's answer to {@link #PRS_OF}: each search by its name; null when GitHub left it out, as on an error. */
@@ -1022,7 +1042,7 @@ public class GithubClient implements SnapshotCache {
             return byNumber.values().stream()
                 .sorted(java.util.Comparator.comparing(Pr::updatedAt,
                     java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())))
-                .map(pr -> new PrSummary(pr.number(), pr.title(), pr.url(), null, null, null, pr.headRefOid(), null))
+                .map(pr -> new PrSummary(pr.number(), pr.title(), pr.url(), null, null, null, pr.headRefOid(), null, null, pr.baseRefName()))
                 .toList();
         }
 
@@ -1031,7 +1051,7 @@ public class GithubClient implements SnapshotCache {
         }
 
         @JsonIgnoreProperties(ignoreUnknown = true)
-        private record Pr(Integer number, String title, String url, String headRefOid, String updatedAt) {
+        private record Pr(Integer number, String title, String url, String headRefOid, String baseRefName, String updatedAt) {
         }
     }
 
@@ -1349,8 +1369,7 @@ public class GithubClient implements SnapshotCache {
             // triggeredBy is filled in per-request by PrsController (it's TeamCity data, and per-user); the
             // shared GitHub list leaves it null.
             List<PrSummary> result = prs == null ? List.of()
-                : Arrays.stream(prs).map(p -> new PrSummary(p.number(), p.title(), p.htmlUrl(), null, null, null,
-                    p.head() == null ? null : p.head().sha(), null)).toList();
+                : Arrays.stream(prs).map(GhPr::summary).toList();
 
             // Never overwrite a good list with an empty one (e.g. a transient/parsed-away response).
             if (!result.isEmpty()) {
@@ -1386,8 +1405,7 @@ public class GithubClient implements SnapshotCache {
             if (prs == null)
                 return kept != null ? kept.prs() : List.of();
 
-            List<PrSummary> listed = Arrays.stream(prs).map(p -> new PrSummary(p.number(), p.title(), p.htmlUrl(), null,
-                null, null, p.head() == null ? null : p.head().sha(), null)).toList();
+            List<PrSummary> listed = Arrays.stream(prs).map(GhPr::summary).toList();
             otherLists.put(repo, new Listed(listed, now));
 
             return listed;
@@ -1406,13 +1424,26 @@ public class GithubClient implements SnapshotCache {
      * the PR is not on it or the list is older. Never calls GitHub.
      */
     public String listedHead(int prNumber, long sinceEpochSec) {
+        return listedPr(prNumber, sinceEpochSec).map(PrSummary::headSha).orElse(null);
+    }
+
+    /** The target from the same fresh list as {@link #listedHead}; never calls GitHub. */
+    public String listedTarget(int prNumber, long sinceEpochSec) {
+        return listedPr(prNumber, sinceEpochSec).map(PrSummary::targetBranch).orElse(null);
+    }
+
+    /** The target from the open-PR list while that list is still within its own TTL. For background warming only. */
+    public String targetForWarm(int prNumber) {
+        return listedTarget(prNumber, (System.currentTimeMillis() - ttlMs + 999) / 1000);
+    }
+
+    private java.util.Optional<PrSummary> listedPr(int prNumber, long sinceEpochSec) {
         long listedAt = cacheTs;
         List<PrSummary> listed = cache;
         if (listed == null || listedAt < sinceEpochSec * 1000L)
-            return null;
+            return java.util.Optional.empty();
 
-        return listed.stream().filter(p -> p.number() == prNumber).map(PrSummary::headSha).filter(Objects::nonNull)
-            .findFirst().orElse(null);
+        return listed.stream().filter(p -> p.number() == prNumber).findFirst();
     }
 
     /**
@@ -1843,11 +1874,15 @@ public class GithubClient implements SnapshotCache {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    private record GhPr(int number, String title, @JsonProperty("html_url") String htmlUrl, GhRef head) {
+    private record GhPr(int number, String title, @JsonProperty("html_url") String htmlUrl, GhRef head, GhRef base) {
+        PrSummary summary() {
+            return new PrSummary(number, title, htmlUrl, null, null, null, head == null ? null : head.sha(), null,
+                null, base == null ? null : base.ref());
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    private record GhRef(String sha) {
+    private record GhRef(String sha, String ref) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

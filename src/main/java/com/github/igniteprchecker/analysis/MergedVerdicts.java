@@ -38,7 +38,7 @@ import tools.jackson.databind.ObjectMapper;
  * through. Once kept, a PR's verdict is served instead of being recomputed.
  *
  * <p>A PR is looked at when it leaves the open-PR list while the analysis cache holds a verdict for it: one GitHub
- * call says whether it was merged. Only a verdict computed before the merge, or within the hour after it, is kept.
+ * call says whether it was merged. Only a verdict computed before the merge or explicitly restricted to pre-merge evidence is kept.
  * A PR closed without a merge is left alone, and one still open past the list is asked again some hours later.
  * Without a usable directory the verdicts are kept in memory only.
  *
@@ -52,11 +52,8 @@ public class MergedVerdicts {
     /** The most PRs one sweep asks GitHub about. */
     private static final int ASKS_PER_SWEEP = 20;
 
-    /**
-     * How long after a merge a verdict may have been computed to be kept as the one at the merge. A verdict of a PR
-     * merged long before, computed when someone opened it, already holds its own failures as master's.
-     */
-    private static final long KEPT_AFTER_MERGE_MS = 3_600_000L;
+    /** A recent observation can supply the build to reanalyse with a cutoff at the merge. */
+    private static final long RECOVERY_WINDOW_MS = 3_600_000L;
 
     /** How long a PR found open, though not in the list, is left before it is asked about again. */
     private static final long RECHECK_OPEN_MS = 6 * 3_600_000L;
@@ -162,12 +159,13 @@ public class MergedVerdicts {
 
     /** The verdict a merged PR had at its merge, if it was kept. */
     public Optional<AnalysisResult> verdict(int pr) {
-        return merged(pr).map(Merged::verdict);
+        return merged(pr).filter(m -> !m.needsRecalculation()).map(Merged::verdict);
     }
 
     /** A merged PR as it stood at its merge, if its verdict was kept: its title, when it was merged and its head. */
     public Optional<GithubClient.PullState> atMerge(int pr) {
-        return merged(pr).map(m -> new GithubClient.PullState(m.title(), false, true, m.mergedAt(), m.head()));
+        return merged(pr).map(m -> new GithubClient.PullState(m.title(), false, true, m.mergedAt(), m.head(),
+            m.verdict().targetBranch()));
     }
 
     /** The merged PRs whose kept verdict is due for a look at the runs queued before the merge that it did not read. */
@@ -187,7 +185,7 @@ public class MergedVerdicts {
     public void completed(int pr, AnalysisResult verdict) {
         merged(pr).ifPresent(m -> {
             write(new Merged(m.pr(), m.title(), m.mergedAt(), m.mergeCommit(), m.head(), m.keptAt(), TestVerdict.RULES,
-                verdict, false));
+                verdict, false, false));
             log.info("PR {}: completed its verdict at the merge with {} run(s) queued before it ({} blocker(s), "
                 + "{} to watch, {} filtered)", pr, verdict.runsAtMerge().size(), verdict.blockers().size(),
                 verdict.watch().size(), verdict.filtered().size());
@@ -198,7 +196,7 @@ public class MergedVerdicts {
     /** No run queued before the merge adds to the PR's kept verdict: it stays as it is, for good. */
     public void settled(int pr) {
         merged(pr).ifPresent(m -> write(new Merged(m.pr(), m.title(), m.mergedAt(), m.mergeCommit(), m.head(),
-            m.keptAt(), m.rules(), m.verdict(), false)));
+            m.keptAt(), m.rules(), m.verdict(), false, m.needsRecalculation())));
         runsDue.remove(pr);
     }
 
@@ -259,10 +257,14 @@ public class MergedVerdicts {
                 break;
             }
 
-            if (outcome.merged() && r.computedAt() <= outcome.mergedAt() * 1000 + KEPT_AFTER_MERGE_MS)
-                keep(r, outcome);
+            if (outcome.merged() && outcome.mergedAt() > 0
+                && (outcome.targetBranch() == null || outcome.targetBranch().equals(Caveats.comparisonBranch(r)))
+                && (r.computedAt() <= outcome.mergedAt() * 1000 + RECOVERY_WINDOW_MS || r.mergedAt() == outcome.mergedAt())) {
+                boolean observedAfterMerge = r.computedAt() > outcome.mergedAt() * 1000 && r.mergedAt() != outcome.mergedAt();
+                keep(r, outcome, observedAfterMerge);
+            }
             else
-                notBefore.put(pr, outcome.closed() ? Long.MAX_VALUE : now + RECHECK_OPEN_MS);
+                notBefore.put(pr, outcome.closed() && !outcome.merged() ? Long.MAX_VALUE : now + RECHECK_OPEN_MS);
         }
     }
 
@@ -278,9 +280,9 @@ public class MergedVerdicts {
         return latest.values().stream().sorted(Comparator.comparingInt(AnalysisResult::prNumber)).toList();
     }
 
-    private void keep(AnalysisResult r, GithubClient.PrOutcome outcome) {
+    private void keep(AnalysisResult r, GithubClient.PrOutcome outcome, boolean needsRecalculation) {
         write(new Merged(r.prNumber(), outcome.title(), outcome.mergedAt(), outcome.mergeCommitSha(),
-            outcome.headSha(), System.currentTimeMillis(), TestVerdict.RULES, mergedAt(r, outcome.mergedAt()), true));
+            outcome.headSha(), System.currentTimeMillis(), TestVerdict.RULES, mergedAt(r, outcome.mergedAt()), true, needsRecalculation));
         kept.add(r.prNumber());
         runsDue.add(r.prNumber());
 
@@ -312,7 +314,8 @@ public class MergedVerdicts {
             r.filtered(), r.brokenSuites(), r.shrunkSuites(), r.suitesRan(), r.suitesReused(), r.interrupted(),
             r.canceledSuites(), r.live(), r.liveBuildId(), r.queuedAt(), r.startedAt(), r.finishedAt(),
             r.branchWatermarkAt(), r.unstableSuites(), r.cancelledSuites(), r.unverified(), r.incompleteSince(),
-            r.revision(), mergedAt, r.otherCodeRuns(), r.runsAtMerge());
+            r.revision(), mergedAt, r.otherCodeRuns(), r.runsAtMerge(), r.targetBranch(), r.missingBaselineSuites(),
+            r.sameOnTarget());
     }
 
     /**
@@ -322,6 +325,6 @@ public class MergedVerdicts {
      * the files of releases before that look.
      */
     record Merged(int pr, String title, long mergedAt, String mergeCommit, String head, long keptAt, int rules,
-        AnalysisResult verdict, Boolean runsAtMergeDue) {
+        AnalysisResult verdict, Boolean runsAtMergeDue, boolean needsRecalculation) {
     }
 }

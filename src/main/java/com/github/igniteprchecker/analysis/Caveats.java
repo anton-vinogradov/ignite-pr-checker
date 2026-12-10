@@ -65,8 +65,10 @@ public final class Caveats {
         }
         if (g.shrunk() > 0) {
             out.add(suites(g.shrunk()) + " ran fewer tests than the same " + (g.shrunk() == 1 ? "suite" : "suites")
-                + " on master");
+                + " on " + comparisonBranch(r));
         }
+        if (!r.missingBaselineSuites().isEmpty())
+            out.add("No comparable run on " + comparisonBranch(r) + " for " + named(r.missingBaselineSuites()));
         if (g.unchecked() > 0) {
             out.add(g.unchecked() + " failed test" + (g.unchecked() == 1 ? "" : "s")
                 + " could not be checked (TeamCity errors)");
@@ -125,7 +127,9 @@ public final class Caveats {
         if (g.broken() > 0)
             out.add(g.broken() + " suite(s) have no reliable result (" + UNNAMED_CAUSES + ")");
         if (g.shrunk() > 0)
-            out.add(g.shrunk() + " suite(s) ran far fewer tests than the same suites on master");
+            out.add(g.shrunk() + " suite(s) ran far fewer tests than the same suites on " + comparisonBranch(r));
+        if (!r.missingBaselineSuites().isEmpty())
+            out.add("No comparable run on " + comparisonBranch(r));
         if (g.unchecked() > 0)
             out.add(g.unchecked() + " failed test(s) could not be checked (TeamCity errors)");
         if (g.live())
@@ -194,6 +198,11 @@ public final class Caveats {
         return "new commits pushed since this run — it tested older code";
     }
 
+    /** Results saved before the target was recorded were compared with the default branch. */
+    public static String comparisonBranch(AnalysisResult r) {
+        return r.targetBranch() == null ? "master" : r.targetBranch();
+    }
+
     /** Whether the run covers enough for an empty blocker list to mean something. */
     public static boolean proven(AnalysisResult r) {
         return of(r, null).isEmpty();
@@ -202,10 +211,10 @@ public final class Caveats {
     /** The run's only gaps are broken suites with the same problem kind last read on master. */
     public static boolean onlyMasterFailures(AnalysisResult r, MasterSuites masters) {
         Gaps gaps = Gaps.of(r);
-        return masters != null && r.blockers().isEmpty() && r.watch().isEmpty() && gaps.broken() > 0
+        return r.missingBaselineSuites().isEmpty() && r.blockers().isEmpty() && r.watch().isEmpty() && gaps.broken() > 0
             && gaps.upstream().isEmpty() && gaps.neverRan() == 0 && gaps.shrunk() == 0 && gaps.unchecked() == 0
             && !gaps.live() && r.otherCodeRuns().isEmpty()
-            && gaps.causes().stream().allMatch(g -> g.suites().stream().allMatch(s -> masters.brokenLikeMaster(g, s)));
+            && gaps.causes().stream().allMatch(g -> g.suites().stream().allMatch(s -> MasterSuites.brokenLikeTarget(r, masters, g, s)));
     }
 
     /**
@@ -263,9 +272,13 @@ public final class Caveats {
      * What the PR list keeps of a verdict: enough to badge it. {@code covered} is whether the run covers enough for
      * an empty blocker list to mean something, {@code revision} the code it ran, null when unknown.
      */
-    public record Glance(int blockers, int watch, boolean covered, String revision) {
+    public record Glance(int blockers, int watch, boolean covered, String revision, String targetBranch) {
+        public Glance(int blockers, int watch, boolean covered, String revision) {
+            this(blockers, watch, covered, revision, "master");
+        }
+
         public static Glance of(AnalysisResult r) {
-            return new Glance(r.blockers().size(), r.watch().size(), proven(r), r.revision());
+            return new Glance(r.blockers().size(), r.watch().size(), proven(r), r.revision(), r.targetBranch());
         }
 
         /**

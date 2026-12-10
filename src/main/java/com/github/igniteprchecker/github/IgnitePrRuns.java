@@ -49,8 +49,9 @@ public class IgnitePrRuns {
         return proxy != null && proxy.enabled();
     }
 
-    public Prepared prepareRunAll(int pr) {
-        return prepare(pr, runAll == null ? List.of() : List.of(runAll));
+    /** The head and target were read together before the target's baseline was checked. */
+    public Prepared prepareRunAll(int pr, GithubClient.PrTarget target) {
+        return enabled() ? pinned(pr, List.of(runAll), target.headSha()) : new Prepared(pr, Map.of());
     }
 
     /** Reads the fresh head once and prepares every suite on that commit; failures leave existing runs alone. */

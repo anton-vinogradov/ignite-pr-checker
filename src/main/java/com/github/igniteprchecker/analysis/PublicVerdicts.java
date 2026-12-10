@@ -79,11 +79,12 @@ public class PublicVerdicts implements SnapshotCache {
         keep(new Report(project, r.prNumber(), build, revision(sha), r.computedAt(), r.finishedAt(),
             Caveats.standing(r, null), r.suitesRan(), r.suitesReused(), !r.otherCodeRuns().isEmpty(), r.interrupted(),
             same, r.incompleteSince() > 0, tests(r.blockers()), tests(r.watch()), tests(r.unverified()),
-            r.brokenSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, cause(s))).toList(),
+            r.brokenSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, cause(s, r))).toList(),
             r.shrunkSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null,
-                "ran " + s.tests() + " of master's " + s.baseline() + " tests")).toList(),
+                "ran " + s.tests() + " of " + Caveats.comparisonBranch(r) + "'s " + s.baseline() + " tests")).toList(),
             r.cancelledSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, null)).toList(),
-            r.filtered().stream().map(t -> test(t, filterReason(t))).toList(), TC));
+            r.filtered().stream().map(t -> test(t, filterReason(t))).toList(), TC,
+            "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites()));
     }
 
     private synchronized void keep(Report report) {
@@ -92,7 +93,8 @@ public class PublicVerdicts implements SnapshotCache {
 
         Report previous = reports.get(report.buildId());
         if (previous != null && (previous.computedAt() > report.computedAt()
-            || !previous.incomplete() && report.incomplete()
+            || java.util.Objects.equals(previous.targetBranch(), report.targetBranch())
+                && !previous.incomplete() && report.incomplete()
             || !previous.matches(report.project(), report.pr(), null)
             || previous.revision() != null && !previous.revision().equalsIgnoreCase(report.revision())))
             return;
@@ -164,7 +166,7 @@ public class PublicVerdicts implements SnapshotCache {
     }
 
     // TeamCity messages can contain checkout commands, paths and credentials. Only publish known categories.
-    private static String cause(BrokenSuite s) {
+    private static String cause(BrokenSuite s, AnalysisResult r) {
         if (s.compileError())
             return "compilation error";
         if (s.artifactsUnavailable())
@@ -179,7 +181,7 @@ public class PublicVerdicts implements SnapshotCache {
                     return p;
             }
         }
-        return BrokenSuite.ran(s.tests(), s.baseline());
+        return s.forTarget(BrokenSuite.ran(s.tests(), s.baseline()), Caveats.comparisonBranch(r));
     }
 
     @Override public String fileName() {
@@ -207,7 +209,12 @@ public class PublicVerdicts implements SnapshotCache {
     public record Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
         Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
         boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch, List<Item> unverified,
-        List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered, String tcBase) {
+        List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered, String tcBase,
+        String targetBranch, List<String> missingBaselineSuites) {
+        public Report {
+            missingBaselineSuites = missingBaselineSuites == null ? List.of() : List.copyOf(missingBaselineSuites);
+        }
+
         private boolean matches(String project, int pr, String sha) {
             return this.pr == pr && this.project.equals(project) && (sha == null || sha.equalsIgnoreCase(revision));
         }
