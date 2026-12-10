@@ -125,7 +125,7 @@ class ClientProjectsFlowTest {
 
             assertThat(f.queued).isEmpty();
             assertThat(f.posted).singleElement().satisfies(p -> assertThat(p.body())
-                .contains("queues the Extensions build chain under your ci2 account")
+                .contains("queue the Extensions build chain under your ci2 account", "repo=extensions&pr=69&section=github")
                 .doesNotContain("thin client suite"));
         }
     }
