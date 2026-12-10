@@ -325,7 +325,7 @@ public class PrCommands implements SnapshotCache {
         }
         if (!standing.commandsOn(actor.get().username())) {
             lacking(pr, c, actor.get().username(), cmd, "commands", lead(cmd) + ": **PR commands** are off for you."
-                + " Switch them on in ⚙ at " + publicUrl + ", under **GitHub account**.");
+                + " Switch them on in " + githubSettings(pr) + ".");
 
             return;
         }
@@ -953,8 +953,7 @@ public class PrCommands implements SnapshotCache {
         String stranger = "@" + c.user().login().toLowerCase(Locale.ROOT);
         switch (why) {
             case UNPROVEN -> lacking(pr, c, stranger, cmd, "proof", lead(cmd) + ": the checker keeps this GitHub login"
-                + " from an earlier version, with no proof that the account is yours. Log in at " + publicUrl + ", "
-                + linkSteps());
+                + " from an earlier version, with no proof that the account is yours. " + linkSteps(pr));
             case TOKEN_UNREADABLE -> lacking(pr, c, stranger, cmd, "tc-unreadable", lead(cmd) + ": the checker can no"
                 + " longer read the TeamCity token it stores for you. Log in at " + publicUrl + " again, and it keeps"
                 + " the new one.");
@@ -966,22 +965,38 @@ public class PrCommands implements SnapshotCache {
                 + " logged in, or log in there again: the checker takes the TeamCity token of that login, and your"
                 + " commands work again.");
             default -> lacking(pr, c, stranger, cmd, UNLINKED, lead(cmd) + ": this GitHub account is not linked to a"
-                + " ci2 account in [Ignite PR Checker](" + publicUrl + "). Log in there with a [TeamCity access token]("
-                + tcBaseUrl + "/profile.html?item=accessTokens), " + linkSteps()
-                + (pr.ignite() && cmd.name().equals("/rerun-failed")
-                    ? " Then post `/rerun-failed` again to retry the failed suites under your ci2 account."
-                    : " After that, `/run-all` here queues " + (pr.ignite() ? "RunAll" : "the " + client(pr.repo()).label()
-                        + (client(pr.repo()).composite() ? " build chain" : " thin client suite"))
-                        + " under your ci2 account."));
+                + " ci2 account. " + linkSteps(pr) + " " + retryAfterLink(pr, cmd));
         }
     }
 
-    /** What links the commenter's GitHub account in ⚙: Link GitHub, or a GitHub token for commits where it is not. */
-    private String linkSteps() {
+    private String linkSteps(PrRef pr) {
+        String signIn = " After signing in with your [TeamCity access token](" + tcBaseUrl
+            + "/profile.html?item=accessTokens), ";
         return github.linksAccounts()
-            ? "open ⚙ and press **Link GitHub** under **GitHub account**: that also switches on **PR commands**."
-            : "open ⚙ and switch on **Add my PR's tests that no suite runs** with a GitHub token of this account, which"
-                + " links it. Then switch on **PR commands**.";
+            ? "Open " + githubSettings(pr) + "." + signIn
+                + "click **Link GitHub** and confirm your GitHub account. This enables **PR commands**."
+            : "Open [commit settings](" + settingsUrl(pr, "commits") + ")." + signIn
+                + "switch on **Add my PR's tests that no suite runs** with a GitHub token for this account."
+                + " Then enable **PR commands** in " + githubSettings(pr) + ".";
+    }
+
+    private String githubSettings(PrRef pr) {
+        return "[GitHub account settings](" + settingsUrl(pr, "github") + ")";
+    }
+
+    private String settingsUrl(PrRef pr, String section) {
+        return publicUrl + "/settings?repo=" + (pr.ignite() ? "ignite" : client(pr.repo()).key())
+            + "&pr=" + pr.number() + "&section=" + section;
+    }
+
+    private String retryAfterLink(PrRef pr, Cmd cmd) {
+        if (cmd.name().equals("/top") || pr.ignite() && cmd.name().equals("/rerun-failed"))
+            return "Post your original command in a new comment.";
+
+        String command = cmd.name().equals("/run-all") ? "your original command" : "`/run-all`";
+        String run = pr.ignite() ? "RunAll" : "the " + client(pr.repo()).label()
+            + (client(pr.repo()).composite() ? " build chain" : " thin client suite");
+        return "Post " + command + " in a new comment to queue " + run + " under your ci2 account.";
     }
 
     /** Reacts to a comment from the checker's account; one GitHub does not take now goes later. */

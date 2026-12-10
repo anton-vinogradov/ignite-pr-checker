@@ -99,8 +99,10 @@ class MissingAccessTest {
 
         verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
         assertThat(reply()).isEqualTo("@Vladsz83 nothing was queued: the checker keeps this GitHub login from an"
-            + " earlier version, with no proof that the account is yours. Log in at https://checker.example, open ⚙ and"
-            + " press **Link GitHub** under **GitHub account**: that also switches on **PR commands**.")
+            + " earlier version, with no proof that the account is yours. Open [GitHub account settings]"
+            + "(https://checker.example/settings?repo=ignite&pr=13800&section=github). After signing in with your"
+            + " [TeamCity access token](https://ci2.example/profile.html?item=accessTokens), click **Link GitHub**"
+            + " and confirm your GitHub account. This enables **PR commands**.")
             .doesNotContain("typist");
     }
 

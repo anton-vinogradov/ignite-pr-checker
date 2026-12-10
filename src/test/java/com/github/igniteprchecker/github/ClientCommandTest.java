@@ -278,12 +278,23 @@ class ClientCommandTest {
 
     @Test
     void aStrangerIsToldWhatARunAllQueuesHere() {
-        clientComment(1L, "/run-all", "Someone");
+        when(github.linksAccounts()).thenReturn(true);
+        clientComment(1L, "/run-all top force", "Someone");
 
         verify(github).appReact(CLIENT_REPO, PR, "@someone", 1L, "confused");
-        verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("@someone"), endsWith("After that, `/run-all` here"
-            + " queues the Python thin client suite under your ci2 account."));
+        ArgumentCaptor<String> reply = ArgumentCaptor.forClass(String.class);
+        verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("@someone"), reply.capture());
+        assertThat(reply.getValue()).contains("/settings?repo=python&pr=69&section=github)")
+            .endsWith("Post your original command in a new comment to queue the Python thin client suite under your ci2 account.");
         verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
+    }
+
+    @Test
+    void aStrangerRequestingFailedSuitesInAClientPrIsDirectedToRunAll() {
+        clientComment(1L, "/rerun-failed", "Someone");
+
+        verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("@someone"), endsWith("Post `/run-all` in a new"
+            + " comment to queue the Python thin client suite under your ci2 account."));
     }
 
     /**
@@ -367,9 +378,9 @@ class ClientCommandTest {
         igniteComment(1L, "/run-all", "Someone");
         clientComment(2L, "/run-all", "Someone");
 
-        verify(github).appComment(eq(PR), eq("@someone"), endsWith("`/run-all` here queues RunAll under your ci2"
+        verify(github).appComment(eq(PR), eq("@someone"), endsWith("queue RunAll under your ci2"
             + " account."));
-        verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("@someone"), endsWith("`/run-all` here queues the Python"
+        verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("@someone"), endsWith("queue the Python"
             + " thin client suite under your ci2 account."));
     }
 
@@ -429,7 +440,7 @@ class ClientCommandTest {
         restarted.loadFrom(file);
         restarted.poll();
 
-        verify(github, times(2)).appComment(eq(CLIENT_REPO), eq(PR), eq("@someone"), endsWith("queues the Python thin"
+        verify(github, times(2)).appComment(eq(CLIENT_REPO), eq(PR), eq("@someone"), endsWith("queue the Python thin"
             + " client suite under your ci2 account."));
         verify(github, never()).appComment(anyInt(), any(), anyString());
     }
