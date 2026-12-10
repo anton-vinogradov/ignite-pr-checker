@@ -1,7 +1,9 @@
 package com.github.igniteprchecker.web;
 
 import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.IgnitePrRuns;
+import com.github.igniteprchecker.github.RunAllBaseline;
 import com.github.igniteprchecker.tc.QueuedBelowTopException;
 import com.github.igniteprchecker.tc.RerunTracker;
 import com.github.igniteprchecker.tc.TcClient;
@@ -66,7 +68,14 @@ public class TriggerController {
         if (!force && heads.conflicts(pr))
             return ResponseEntity.status(409).body(Map.of("error", CONFLICTS, "conflicts", true));
 
-        IgnitePrRuns.Prepared prepared = ignite.prepareRunAll(pr);
+        GithubClient.PrTarget target;
+        try {
+            target = RunAllBaseline.require(tc, token, () -> heads.targetForRun(pr), null);
+        }
+        catch (RunAllBaseline e) {
+            return ResponseEntity.status(e.httpStatus()).body(e.response());
+        }
+        IgnitePrRuns.Prepared prepared = ignite.prepareRunAll(pr, target);
         int replaced = replace
             ? tc.cancelOwnBuilds(token, pr, username, b -> runAllBuildType.equals(b.buildTypeId()))
             : 0;

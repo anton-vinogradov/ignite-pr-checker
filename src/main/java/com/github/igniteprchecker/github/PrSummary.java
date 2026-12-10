@@ -10,10 +10,16 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * or broken run, with tests to watch, or of older code isn't badged as clean. {@code headSha} is the PR's head
  * commit as GitHub listed it, null when unknown; {@code standing} names how the verdict stands
  * ({@code Caveats.Standing}), null if not analysed. {@code run} is the step the PR's run under way is at, null when
- * none is, or for a list that does not tell it.
+ * none is, or for a list that does not tell it. {@code targetBranch} is the GitHub base ref, null when unknown.
  */
 public record PrSummary(int number, String title, String url, String triggeredBy, Integer blockers, Boolean proven,
-    String headSha, String standing, @JsonInclude(JsonInclude.Include.NON_NULL) RunStep run) {
+    String headSha, String standing, @JsonInclude(JsonInclude.Include.NON_NULL) RunStep run,
+    @JsonInclude(JsonInclude.Include.NON_NULL) String targetBranch) {
+    public PrSummary(int number, String title, String url, String triggeredBy, Integer blockers, Boolean proven,
+        String headSha, String standing, RunStep run) {
+        this(number, title, url, triggeredBy, blockers, proven, headSha, standing, run, null);
+    }
+
     /** A PR with no word of a run under way. */
     public PrSummary(int number, String title, String url, String triggeredBy, Integer blockers, Boolean proven,
         String headSha, String standing) {

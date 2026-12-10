@@ -13,6 +13,9 @@ import com.github.igniteprchecker.analysis.Caveats.Glance;
 import com.github.igniteprchecker.analysis.Caveats.Standing;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.tc.TcClient;
+import com.github.igniteprchecker.github.GithubClient;
+import java.util.concurrent.ExecutorService;
+import static org.mockito.ArgumentMatchers.anyLong;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executors;
@@ -73,6 +76,40 @@ class ListStandingTest {
         assertThat(analyzer.analyze(TOK, PR).orElseThrow().revision()).isEqualTo(HEAD);
         assertThat(analyzer.glance(PR)).isEqualTo(new Glance(0, 0, true, HEAD));
         verify(tc, never()).buildRevision(TOK, CHAIN);
+    }
+
+    @Test
+    void retargetingTheSameBuildAndHeadRecomputesItsVerdictForActionsAndViews() {
+        String release = "ignite-2.19";
+        TcClient tc = mock(TcClient.class);
+        GithubClient github = mock(GithubClient.class);
+        ChainCollector chains = mock(ChainCollector.class);
+        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
+        ChainCollector.Chain master = new ChainCollector.Chain(CHAIN, "pull/" + PR + "/head", List.of(), List.of(),
+            List.of(), 1, 0, false, 0, false, 0, 0, 0, 1_791_000_000L, List.of(), List.of(), HEAD);
+        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(master);
+        when(chains.collectForTarget(eq(TOK), eq(PR), eq(CHAIN), any(), any(), eq(release), eq(0L)))
+            .thenReturn(new ChainCollector.Chain(CHAIN, master.branchName(), List.of(), List.of(), List.of(),
+                1, 0, false, 0, false, 0, 0, 0, master.finishedAt(), List.of(), List.of(), HEAD, List.of(),
+                List.of("Basic 1")));
+        when(github.listedTarget(eq(PR), anyLong())).thenReturn("master");
+        AnalysisProperties cfg = new AnalysisProperties(null, "RunAll", null, null, null, null, null);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, chains, cfg, pool, pool, pool, pool,
+                new AnalysisCache(cfg, Jackson2Defaults.mapper()), new RunDeltaStore(Jackson2Defaults.mapper()),
+                MergedVerdicts.none(), github);
+            assertThat(analyzer.analyze(TOK, PR).orElseThrow().targetBranch()).isEqualTo("master");
+            when(github.listedTarget(eq(PR), anyLong())).thenReturn(release);
+            var forAction = analyzer.analyzeForAction(TOK, PR).orElseThrow();
+            assertThat(forAction.targetBranch()).isEqualTo(release);
+            assertThat(forAction.missingBaselineSuites()).containsExactly("Basic 1");
+            assertThat(Caveats.standing(forAction, null)).isEqualTo(Standing.UNPROVEN);
+            assertThat(analyzer.analyze(TOK, PR).orElseThrow()).isEqualTo(forAction);
+        }
+        finally {
+            pool.shutdownNow();
+        }
     }
 
     /** A chain kept from before its revision was asked for with it costs one call for the revision. */

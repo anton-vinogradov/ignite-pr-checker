@@ -67,6 +67,20 @@ class PrListBadgeTest {
     }
 
     @Test
+    void retargetingTheSameCommitDropsTheMasterBadgeFromAReleasePr() {
+        when(published.supports("ignite")).thenReturn(true);
+        when(github.openPrs()).thenReturn(List.of(new PrSummary(13930, "Release", "url", null, null, null,
+            HEAD, null, null, "ignite-2.19")));
+        when(analyzer.glance(13930)).thenReturn(new Glance(0, 0, true, HEAD, "master"));
+
+        assertThat(prs.prs(new MockHttpServletRequest())).singleElement().satisfies(pr -> {
+            assertThat(pr.targetBranch()).isEqualTo("ignite-2.19");
+            assertThat(pr.standing()).isNull();
+            assertThat(pr.proven()).isNull();
+        });
+    }
+
+    @Test
     void onlyACleanVerdictOfTheHeadIsTicked() {
         when(published.supports("ignite")).thenReturn(true);
         when(github.openPrs()).thenReturn(List.of(pr(13583, HEAD), pr(13636, HEAD), pr(13593, HEAD), pr(13461, HEAD),
@@ -144,6 +158,6 @@ class PrListBadgeTest {
 
     private static PrSummary pr(int number, String head) {
         return new PrSummary(number, "IGNITE-1 x", "https://github.com/apache/ignite/pull/" + number, null, null, null,
-            head, null);
+            head, null, null, "master");
     }
 }

@@ -35,6 +35,10 @@ public class RunDeltaStore implements SnapshotCache {
 
     /** Record a computed result: a new build id shifts the previous run down, a recompute updates in place. */
     public void onResult(int pr, long buildId, List<TestVerdict> blockers, int brokenSuites) {
+        onResult(pr, buildId, blockers, brokenSuites, "master");
+    }
+
+    public void onResult(int pr, long buildId, List<TestVerdict> blockers, int brokenSuites, String targetBranch) {
         Map<String, Ref> snapshot = new LinkedHashMap<>();
         for (TestVerdict b : blockers)
             snapshot.put(b.testId() + "@" + b.suite(), new Ref(b.name(), b.suite(), b.suiteName()));
@@ -43,6 +47,12 @@ public class RunDeltaStore implements SnapshotCache {
         Point point = new Point(buildId, System.currentTimeMillis(), blockers.size(), brokenSuites);
         Entry e = byPr.computeIfAbsent(pr, k -> new Entry());
         synchronized (e) {
+            if (!targetBranch.equals(e.targetBranch)) {
+                e.latest = null;
+                e.prev = null;
+                e.history.clear();
+                e.targetBranch = targetBranch;
+            }
             if (e.latest == null || e.latest.buildId() == buildId) {
                 e.latest = snap;
             }
@@ -121,7 +131,7 @@ public class RunDeltaStore implements SnapshotCache {
         List<Persisted> snap = new ArrayList<>();
         byPr.forEach((pr, e) -> {
             synchronized (e) {
-                snap.add(new Persisted(pr, e.latest, e.prev, List.copyOf(e.history), TestVerdict.RULES));
+                snap.add(new Persisted(pr, e.latest, e.prev, List.copyOf(e.history), TestVerdict.RULES, e.targetBranch));
             }
         });
         Snapshots.writeAtomic(mapper, file, snap);
@@ -141,6 +151,7 @@ public class RunDeltaStore implements SnapshotCache {
                 continue;
 
             Entry e = new Entry();
+            e.targetBranch = p.targetBranch() == null ? "master" : p.targetBranch();
             e.latest = p.latest();
             e.prev = p.prev();
             if (p.history() != null)
@@ -150,6 +161,7 @@ public class RunDeltaStore implements SnapshotCache {
     }
 
     private static final class Entry {
+        String targetBranch = "master";
         volatile Snap latest;
         volatile Snap prev;
         final List<Point> history = new ArrayList<>();
@@ -165,7 +177,7 @@ public class RunDeltaStore implements SnapshotCache {
     record Ref(String name, String suite, String suiteName) {
     }
 
-    private record Persisted(int pr, Snap latest, Snap prev, List<Point> history, Integer rules) {
+    private record Persisted(int pr, Snap latest, Snap prev, List<Point> history, Integer rules, String targetBranch) {
     }
 
     /** One trend point: a distinct RunAll build and what its analysis found. */

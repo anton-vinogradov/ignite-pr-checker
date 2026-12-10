@@ -3,6 +3,7 @@ package com.github.igniteprchecker.analysis.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Result of analysing a PR's RunAll chain: the real blockers vs. the failures filtered out as
@@ -87,9 +88,14 @@ public record AnalysisResult(
      * On a merged PR's verdict, the runs queued before the merge that the verdict kept at the merge did not read, and
      * whose results it now holds: it is computed once more when they end. Empty on any other verdict.
      */
-    List<RunRef> runsAtMerge
+    List<RunRef> runsAtMerge,
+    String targetBranch,
+    List<String> missingBaselineSuites,
+    Set<String> sameOnTarget
 ) {
     public AnalysisResult {
+        sameOnTarget = sameOnTarget == null ? Set.of() : Set.copyOf(sameOnTarget);
+        missingBaselineSuites = missingBaselineSuites == null ? List.of() : List.copyOf(missingBaselineSuites);
         unstableSuites = unstableSuites == null ? List.of() : unstableSuites;
         cancelledSuites = cancelledSuites == null ? List.of() : cancelledSuites;
         unverified = unverified == null ? List.of() : unverified;
@@ -101,6 +107,25 @@ public record AnalysisResult(
     @JsonProperty("brokenGroups")
     public List<BrokenGroup> brokenGroups() {
         return BrokenGroup.of(this);
+    }
+
+    public AnalysisResult(int prNumber, long buildId, String branchName, long computedAt, List<TestVerdict> blockers,
+        List<TestVerdict> watch, List<TestVerdict> filtered, List<BrokenSuite> brokenSuites,
+        List<ShrunkSuite> shrunkSuites, int suitesRan, int suitesReused, boolean interrupted, int canceledSuites,
+        boolean live, long liveBuildId, long queuedAt, long startedAt, long finishedAt, long branchWatermarkAt,
+        List<BrokenSuite> unstableSuites, List<CancelledSuite> cancelledSuites, List<TestVerdict> unverified,
+        long incompleteSince, String revision, long mergedAt, List<RunRef> otherCodeRuns, List<RunRef> runsAtMerge) {
+        this(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites, shrunkSuites,
+            suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt,
+            branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision, mergedAt,
+            otherCodeRuns, runsAtMerge, "master", List.of(), Set.of());
+    }
+
+    public AnalysisResult withTargetBranch(String branch, List<String> missingSuites, Set<String> matchingSuites) {
+        return new AnalysisResult(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites,
+            shrunkSuites, suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt,
+            finishedAt, branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision,
+            mergedAt, otherCodeRuns, runsAtMerge, branch, missingSuites, matchingSuites);
     }
 
     /** A result read from runs of the chain's own code, in the shape callers used before other code was told apart. */

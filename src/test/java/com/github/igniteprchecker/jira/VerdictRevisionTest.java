@@ -104,9 +104,9 @@ class VerdictRevisionTest {
         standing.sweep();
 
         verify(github).appComment(eq(PR), eq(AUTHOR), contains(" · [ec2c458](https://github.com/apache/ignite/"
-            + "pull/13335/commits/" + TESTED + ")</sub>"));
+            + "pull/13335/commits/" + TESTED + ") · Compared with master</sub>"));
         verify(jira).addCommentWithId(eq("jira-pat"), eq(ISSUE), contains(" · [ec2c458|https://github.com/apache/"
-            + "ignite/pull/13335/commits/" + TESTED + "] · [glossary|"));
+            + "ignite/pull/13335/commits/" + TESTED + "] · Compared with master · [glossary|"));
     }
 
     @Test

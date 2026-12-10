@@ -23,11 +23,14 @@ public class MasterSuiteController {
     /** One metadata read, in TeamCity's newest-started order; no history is represented by build ID zero. */
     @GetMapping("/api/master-suite")
     public MasterSuite masterSuite(@RequestParam String suite,
+        @RequestParam(defaultValue = "master") String targetBranch,
+        @RequestParam(defaultValue = "0") long finishedBy,
         @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String token) {
         if (!suite.matches("[A-Za-z0-9_-]+"))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid suite ID");
 
-        return tc.latestMasterSuiteRun(token, suite).map(MasterSuiteController::of)
+        return (TcClient.isMaster(targetBranch) && finishedBy == 0 ? tc.latestMasterSuiteRun(token, suite)
+            : tc.latestBaseSuiteRun(token, suite, targetBranch, finishedBy)).map(MasterSuiteController::of)
             .orElseGet(() -> new MasterSuite(0, 0, null, List.of()));
     }
 

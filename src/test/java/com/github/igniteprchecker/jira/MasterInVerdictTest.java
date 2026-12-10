@@ -56,6 +56,15 @@ class MasterInVerdictTest {
     }
 
     @Test
+    void releaseVerdictUsesOnlyTheFailuresConfirmedOnThatRelease() {
+        AnalysisResult r = verdict(List.of(), List.of(PHP, CACHE))
+            .withTargetBranch("ignite-2.19", List.of(), java.util.Set.of(PHP.suite()));
+        assertThat(visas.composeMarkdown(PR, r, null, SHA))
+            .contains("same as on ignite-2.19", "Compared with ignite-2.19", "ran 33 of 67 tests on ignite-2.19")
+            .doesNotContain("on master", "master's 67", "fine on master");
+    }
+
+    @Test
     void suitesBrokenAsOnMasterLeaveNothingToDo() {
         AnalysisResult r = verdict(List.of(), List.of(NODE, DUCKTESTS, PHP));
 
@@ -70,7 +79,7 @@ class MasterInVerdictTest {
             **Next:** nothing to do for this PR.
 
             <sub>RunAll [9505015](https://ci2.example/build/9505015) · \
-            [1f16ac0](https://github.com/apache/ignite/pull/13860/commits/%s)</sub>"""
+            [1f16ac0](https://github.com/apache/ignite/pull/13860/commits/%s) · Compared with master</sub>"""
             .formatted(SHA) + VisaService.HELP);
         assertThat(visas.compose(PR, r, null, SHA))
             .startsWith("(?) *No blockers found* — [Ignite PR Checker|https://checker.example/ignite?pr=13860] verdict "

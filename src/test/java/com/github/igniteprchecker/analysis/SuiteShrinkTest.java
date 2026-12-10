@@ -57,6 +57,23 @@ class SuiteShrinkTest {
             "a suite level with master (595 vs 594) is not a drop");
     }
 
+    @Test
+    void aReleaseSuiteUsesItsOwnBaselineAndNamesTheSuiteWithNoComparableRun() {
+        TcClient tc = mock(TcClient.class);
+        SuiteBaseline baseline = mock(SuiteBaseline.class);
+        when(baseline.counts(TOK)).thenReturn(Map.of("Known", 120, "Missing", 180));
+        when(tc.baseSuiteStats(TOK, "ignite-2.19", 0))
+            .thenReturn(new TcClient.MasterSuiteStats(Map.of("Known", 20), Map.of(), 2));
+        when(tc.getBuildWithDeps(TOK, 999L)).thenReturn(chain(
+            dep(1, "Known", "Known suite", "SUCCESS", 20),
+            dep(2, "Missing", "New suite", "SUCCESS", 50)));
+
+        ChainCollector.Chain result = new ChainCollector(tc, baseline).collectForTarget(TOK, 42, 999L,
+            Executors.newSingleThreadExecutor(), id -> true, "ignite-2.19", 0);
+        assertTrue(result.shrunkSuites().isEmpty());
+        assertEquals(List.of("New suite"), result.missingBaselineSuites());
+    }
+
     /**
      * The real shape of ci2 build 9253651 (Cache (Failover) 5 on PR 13434): a hung suite that
      * TeamCity killed on the execution timeout after 33 of master's 67 tests. TeamCity's own status

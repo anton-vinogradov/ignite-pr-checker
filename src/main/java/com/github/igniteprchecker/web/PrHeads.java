@@ -87,6 +87,12 @@ public class PrHeads {
         return spare() && github.reportsConflicts(pr);
     }
 
+    public GithubClient.PrTarget targetForRun(int pr) {
+        if (!spare())
+            throw new IllegalStateException("GitHub quota is reserved for PR commands");
+        return github.prTarget(pr);
+    }
+
     /** Whether the token has calls to spare for the page: GitHub said nothing else since its hour began. */
     public boolean spare() {
         GithubClient.Quota q = github.appQuota();

@@ -93,8 +93,10 @@ class OwnRunsTest {
 
     private void configureProxy(boolean enabled) {
         ignite = new IgnitePrRuns(github, tc, new GitProxyProperties(enabled), cfg);
+        PrHeads heads = new PrHeads(github);
+        when(github.prTarget(13575)).thenReturn(new GithubClient.PrTarget("master", HEAD));
         mvc = MockMvcBuilders.standaloneSetup(new TriggerController(tc,
-                mock(RerunTracker.class), mock(PrHeads.class), mock(SuiteBaseline.class), cfg,
+                mock(RerunTracker.class), heads, mock(SuiteBaseline.class), cfg,
                 ignite))
             .setControllerAdvice(new ApiExceptionHandler(tc, mock(Warmer.class)))
             .build();
@@ -240,7 +242,12 @@ class OwnRunsTest {
             assertThat(pin.get("vcsBranchName").asString()).isEqualTo("refs/pull/13575/head");
             assertThat(pin.get("vcs-root-instance").get("vcs-root-id").asString()).isEqualTo("GitHubApacheIgnite");
         }
-        verify(github).prHeadSha(13575);
+        if (action.equals("trigger")) {
+            verify(github).prTarget(13575);
+            verify(github, never()).prHeadSha(anyInt());
+        }
+        else
+            verify(github).prHeadSha(13575);
     }
 
     /** A GitHub head read failure preserves the runs that each action would otherwise replace. */
@@ -248,10 +255,11 @@ class OwnRunsTest {
     @ValueSource(strings = {"trigger", "rerun-suite", "rerun-suites"})
     void headReadFailureCancelsAndQueuesNothing(String action) throws Exception {
         proxied();
+        when(github.prTarget(13575)).thenThrow(new ResourceAccessException("GitHub unavailable"));
         when(github.prHeadSha(13575)).thenThrow(new ResourceAccessException("GitHub unavailable"));
 
         as("alice", post("/api/" + action).param("replace", "true").param("suite", "Cache")
-            .param("suites", "Cache,Query")).andExpect(status().isBadGateway());
+            .param("suites", "Cache,Query")).andExpect(status().is(action.equals("trigger") ? 503 : 502));
 
         assertThat(writes).isEmpty();
     }
@@ -316,6 +324,8 @@ class OwnRunsTest {
             code = cancel ? cancelStatus : queueStatus;
             body = cancel ? "{}" : queuedBody;
         }
+        else if (path.equals("/app/rest/builds") && ex.getRequestURI().getQuery().contains("branch:(default:true)"))
+            body = "{\"count\":1,\"build\":[{\"id\":1234}]}";
         else if (path.equals("/app/rest/buildQueue"))
             body = "{\"build\":[" + queued(204, "Cache", "alice", query) + ","
                 + queued(305, "Cache", "bob", query) + "]}";

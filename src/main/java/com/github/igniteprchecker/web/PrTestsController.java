@@ -22,7 +22,9 @@ public class PrTestsController {
     @GetMapping("/pr-tests")
     public PrTests prTests(@RequestParam int pr, @RequestParam long build,
         @RequestParam(defaultValue = "false") boolean running,
+        @RequestParam(defaultValue = "master") String targetBranch,
+        @RequestParam(defaultValue = "0") long finishedBy,
         @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String token) {
-        return runs.of(token, pr, build, running);
+        return runs.of(token, pr, build, running, targetBranch, finishedBy);
     }
 }

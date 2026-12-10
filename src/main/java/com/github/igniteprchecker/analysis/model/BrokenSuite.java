@@ -75,6 +75,13 @@ public record BrokenSuite(String suite, long suiteBuildId, String suiteName, Lis
         return tests > 0 && baseline > tests ? "ran " + tests + " of master's " + baseline + " tests" : null;
     }
 
+    /** Only the checker's own test-count message has an inferred comparison branch. */
+    public String forTarget(String message, String target) {
+        if (message == null || !message.equals(ran(tests, baseline)) || target == null || "master".equals(target))
+            return message;
+        return "ran " + tests + " of " + baseline + " tests on " + target;
+    }
+
     /** Whether it says it failed only because a run it needed failed, which run not known. */
     public boolean failedDependency() {
         return problems != null && problems.contains("failed dependency");

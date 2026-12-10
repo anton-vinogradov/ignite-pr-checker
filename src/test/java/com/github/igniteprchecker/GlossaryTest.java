@@ -336,7 +336,8 @@ class GlossaryTest {
 
     /** Each phrase is in the source, so the glossary quotes what the checker really writes, and in the glossary. */
     private static void quoted(Path source, String... phrases) throws IOException {
-        String code = read(source);
+        // The glossary uses a PR targeting master for the analyzer's branch-dependent examples.
+        String code = read(source).replace("\" + base + \"", "master");
         String glossary = glossary(TOUR);
         for (String phrase : phrases) {
             assertThat(code).as(source.getFileName() + " writes it").contains(phrase);

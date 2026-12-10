@@ -120,6 +120,9 @@ public class MasterSuites implements SnapshotCache {
     private synchronized void recordPrs() {
         long now = System.currentTimeMillis();
         for (AnalysisResult r : cache.freshResults()) {
+            if (r.targetBranch() != null && !TcClient.isMaster(r.targetBranch()))
+                continue;
+
             long failedAt = FlakyStats.failedAt(r, now);
             if (now - failedAt > FlakyStats.RETAIN)
                 continue;
@@ -223,6 +226,22 @@ public class MasterSuites implements SnapshotCache {
     /** A suite broken its own way, rather than kept from running, with the same problem kind last read on master. */
     public boolean brokenLikeMaster(BrokenGroup group, BrokenSuite suite) {
         return group.kind() == BrokenGroup.Kind.PROBLEM && onMaster(suite.suite(), suite.problemTypes()) == OnMaster.SAME;
+    }
+
+    /** Compare a broken PR suite with the same suite from the target branch's completed RunAll. */
+    static boolean sameFailure(BrokenSuite suite, TcModel.Build run) {
+        if (run == null || run.canceledInfo() != null || suite.problemTypes().isEmpty())
+            return false;
+        ProblemKind kind = suite.problemTypes().stream().map(ProblemKind::of).min(ProblemKind::compareTo).orElseThrow();
+        Character actual = kindOf(run, suite.baseline());
+        return kind != ProblemKind.OTHER && actual != null && actual == kind.letter();
+    }
+
+    public static boolean brokenLikeTarget(AnalysisResult result, MasterSuites masters, BrokenGroup group,
+        BrokenSuite suite) {
+        if ("master".equals(Caveats.comparisonBranch(result)))
+            return masters != null && masters.brokenLikeMaster(group, suite);
+        return group.kind() == BrokenGroup.Kind.PROBLEM && result.sameOnTarget().contains(suite.suite());
     }
 
     /** See {@link #onMaster}. */

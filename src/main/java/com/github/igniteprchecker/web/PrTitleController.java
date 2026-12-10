@@ -7,7 +7,6 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
@@ -81,6 +80,8 @@ public class PrTitleController {
     static Map<String, Object> answer(GithubClient.PullState pull) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("title", pull.title());
+        if (pull.targetBranch() != null)
+            out.put("targetBranch", pull.targetBranch());
         if (!pull.open() && pull.closedAt() > 0) {
             out.put("state", pull.merged() ? "merged" : "closed");
             out.put("closedAt", pull.closedAt());
@@ -96,7 +97,7 @@ public class PrTitleController {
      * renamed title, for an open PR, else as the page gets it.
      */
     Optional<String> titleNow(int pr) {
-        Optional<String> listed = listed(pr);
+        Optional<String> listed = listed(pr).map(PrSummary::title);
 
         return listed.isPresent() ? listed : knownTitle(pr);
     }
@@ -124,9 +125,11 @@ public class PrTitleController {
 
     /** The PR, or a null one when GitHub has no such PR; null when GitHub could not be asked. */
     private Known lookUp(int pr, long now) {
-        Optional<String> listed = listed(pr);
-        if (listed.isPresent())
-            return new Known(new GithubClient.PullState(listed.get(), true, false), now);
+        Optional<PrSummary> listed = listed(pr);
+        if (listed.isPresent()) {
+            PrSummary p = listed.get();
+            return new Known(new GithubClient.PullState(p.title(), true, false, 0, p.headSha(), p.targetBranch()), now);
+        }
 
         Optional<GithubClient.PullState> atMerge = merged.atMerge(pr).filter(p -> p.title() != null);
         if (atMerge.isPresent())
@@ -146,8 +149,8 @@ public class PrTitleController {
     }
 
     /** The title of the PR in the open list; empty when the list does not hold it. */
-    private Optional<String> listed(int pr) {
-        return github.openPrs().stream().filter(p -> p.number() == pr).map(PrSummary::title).filter(Objects::nonNull)
+    private Optional<PrSummary> listed(int pr) {
+        return github.openPrs().stream().filter(p -> p.number() == pr && p.title() != null)
             .findFirst();
     }
 

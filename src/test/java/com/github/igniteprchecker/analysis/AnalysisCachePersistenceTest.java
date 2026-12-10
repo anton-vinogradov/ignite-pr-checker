@@ -70,6 +70,23 @@ class AnalysisCachePersistenceTest {
         assertThat(reloaded.historyOf(7L, "SuiteY")).as("another suite's history of the same test").isEmpty();
     }
 
+    @Test
+    void releaseAndMasterKeepSeparateHistoryForTheSameTestAcrossRestarts(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("analysis.json");
+        AnalysisCache first = new AnalysisCache(props(), mapper);
+        RunHistory green = new RunHistory("P", "a", List.of(JDK17), List.of());
+
+        first.history(7, "Suite", () -> MASTER_JDK21_BREAK);
+        first.history(7, "Suite", "ignite-2.19", () -> green);
+        first.saveTo(file);
+
+        AnalysisCache reloaded = new AnalysisCache(props(), mapper);
+        reloaded.loadFrom(file);
+        assertThat(reloaded.baseHistoryOf(7, "Suite", "ignite-2.19")).contains(green);
+        assertThat(reloaded.baseHistoryOf(7, "Suite", "refs/heads/master")).contains(MASTER_JDK21_BREAK);
+        assertThat(reloaded.baseHistoryOf(7, "Suite", "ignite-2.18")).isEmpty();
+    }
+
     /** A crash note, the suites that never ran and the tests left unchecked come back as they were saved. */
     @Test
     void theSuitesAndTestsAResultKeepsApartSurviveARestart(@TempDir Path dir) throws Exception {

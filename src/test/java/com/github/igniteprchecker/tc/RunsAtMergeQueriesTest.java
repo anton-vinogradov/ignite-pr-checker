@@ -2,6 +2,7 @@ package com.github.igniteprchecker.tc;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.tuple;
 
 import com.github.igniteprchecker.Jackson2Defaults;
@@ -15,6 +16,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -56,6 +58,7 @@ class RunsAtMergeQueriesTest {
         server.createContext("/app/rest/testOccurrences", ex -> {
             boolean otherPrs = param(ex.getRequestURI().getRawQuery(), "locator").contains("branch:(default:false)");
             asked.put(otherPrs ? "other PRs" : "history", param(ex.getRequestURI().getRawQuery(), "fields"));
+            asked.put("branch locator", param(ex.getRequestURI().getRawQuery(), "locator"));
             answer(ex, otherPrs ? """
                 {"testOccurrence":[
                  {"status":"FAILURE","build":{"id":9427200,"state":"finished","status":"FAILURE",
@@ -66,9 +69,10 @@ class RunsAtMergeQueriesTest {
                   "branchName":"pull/13640/head"}}]}
                 """ : """
                 {"testOccurrence":[
-                 {"status":"FAILURE","build":{"id":9427100,"finishDate":"20261020T120000+0000"}},
-                 {"status":"SUCCESS","build":{"id":9420000,"finishDate":"20261019T230000+0000"}},
-                 {"status":"SUCCESS","build":{"id":9410000}}]}
+                 {"status":"FAILURE","build":{"id":9427100,"state":"finished","finishDate":"20261020T120000+0000"}},
+                 {"status":"SUCCESS","build":{"id":9420000,"state":"finished","finishDate":"20261019T230000+0000"}},
+                 {"status":"SUCCESS","build":{"id":9410000,"state":"running"}},
+                 {"status":"FAILURE","build":{"id":9409999,"state":"finished","canceledInfo":{"text":"Stopped"}}}]}
                 """);
         });
         server.start();
@@ -102,6 +106,32 @@ class RunsAtMergeQueriesTest {
 
         assertThat(asked.get("history")).contains("build(id,finishDate,");
         assertThat(runs).extracting(o -> o.build().id()).containsExactly(9420000L);
+    }
+
+    @Test
+    void aReleaseVerdictAtMergeUsesOnlyTheReleaseRunsFinishedByThen() {
+        var runs = client().getBaseBranchHistory("tok", 1001L, "Suite", "ignite-2.19", MERGED_AT);
+
+        assertThat(asked.get("branch locator")).contains("branch:(name:ignite-2.19)").doesNotContain("default:true");
+        assertThat(runs).extracting(o -> o.build().id()).containsExactly(9420000L);
+    }
+
+    @Test
+    void runningOrCancelledReleaseSuitesDoNotProvideTestHistory() {
+        var runs = client().getBaseBranchHistory("tok", 1001L, "Suite", "ignite-2.19");
+
+        assertThat(asked.get("history")).contains("state,canceledInfo(text)");
+        assertThat(runs).extracting(o -> o.build().id()).containsExactly(9427100L, 9420000L);
+    }
+
+    @Test
+    void aTargetBranchIsOneLiteralValueEvenWhenItsNameContainsLocatorPunctuation() {
+        String branch = "release/2.19,(name)";
+        String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(branch.getBytes(UTF_8));
+
+        assertThat(TcClient.baseBranchLocator(branch)).isEqualTo("branch:(name:($base64:" + encoded + "))");
+        assertThat(TcClient.baseBranchLocator("refs/heads/master")).isEqualTo("branch:(default:true)");
+        assertThatIllegalArgumentException().isThrownBy(() -> TcClient.baseBranchLocator(null));
     }
 
     /**

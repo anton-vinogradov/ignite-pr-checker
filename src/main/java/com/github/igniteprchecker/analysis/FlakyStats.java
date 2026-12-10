@@ -104,6 +104,9 @@ public class FlakyStats implements SnapshotCache {
     @Scheduled(fixedDelay = 180_000, initialDelay = 20_000)
     void harvest() {
         for (AnalysisResult r : cache.freshResults()) {
+            if (r.targetBranch() != null && !TcClient.isMaster(r.targetBranch()))
+                continue;
+
             for (TestVerdict f : r.filtered()) {
                 cache.masterHistoryOf(f.testId(), f.suite())
                     .filter(h -> h.all().fails() > 0) // fails on master (not merely a branch re-run pass)

@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -68,7 +69,7 @@ class MergedVerdictsTest {
             .containsExactly("pre-existing: fails 15/98 on master on JDK 17");
         assertThat(restarted.atMerge(PR)).as("the page's head names the ticket from it, and when and at which commit "
             + "the PR was merged").contains(new GithubClient.PullState("IGNITE-28890 Fix it", false, true, MERGED_AT,
-                "5be1c0d"));
+                "5be1c0d", "master"));
     }
 
     @Test
@@ -103,6 +104,21 @@ class MergedVerdictsTest {
         assertThat(merged.verdict(PR)).isEmpty();
         assertThat(dir.resolve(PR + ".json")).doesNotExist();
         verify(github, times(1)).prOutcome(PR);
+    }
+
+    @Test
+    void aPostMergeObservationCannotFreezeThePrOwnFailureAsReleaseHistory(@TempDir Path dir) {
+        cache.putResult(9391879L, verdict(9391879L, MERGED_AT * 1000 + 1_000)
+            .withTargetBranch("ignite-2.19", List.of(), Set.of()));
+        openAre(13600);
+        when(github.prOutcome(PR)).thenReturn(new GithubClient.PrOutcome(true, true, MERGED_AT, "aaa", "bbb",
+            "release fix", "ignite-2.19"));
+        MergedVerdicts merged = merged(dir);
+        merged.sweep();
+        assertThat(merged.verdict(PR)).isEmpty();
+        assertThat(merged.runsDue(PR)).isTrue();
+        merged.settled(PR);
+        assertThat(merged(dir).verdict(PR)).as("an unverified snapshot stays private even after retries expire").isEmpty();
     }
 
     @Test

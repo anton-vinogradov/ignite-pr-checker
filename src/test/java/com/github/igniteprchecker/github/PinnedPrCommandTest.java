@@ -9,6 +9,8 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.when;
 
 import com.github.igniteprchecker.Jackson2Defaults;
@@ -75,11 +77,28 @@ class PinnedPrCommandTest {
         when(github.recentIssueComments(anyString())).thenReturn(List.of(new GithubClient.IssueComment(1L,
             "/run-all", "https://github.com/apache/ignite/pull/" + PR + "#issuecomment-1", Instant.now().toString(),
             GhUsers.of("Author"))));
-        when(github.prHeadSha(PR)).thenReturn(HEAD);
+        when(github.prTarget(PR)).thenReturn(new GithubClient.PrTarget("master", HEAD));
         TcModel.Build build = new TcModel.Build(9400000L, null, "queued", "pull/13800/head", "RunAll", null, null,
             null, null, null, null, null, null, null, null, null, null, null);
         when(tc.queuePinned(eq("tc"), any(), eq(false), anyString())).thenReturn(build);
         when(tc.triggerRunAll("tc", PR, false)).thenReturn(build);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void releaseWithoutBaselineLeavesTheCurrentRunAndStyleUntouched(boolean proxy) {
+        commands = commands(proxy);
+        when(github.prTarget(PR)).thenReturn(new GithubClient.PrTarget("ignite-2.19", HEAD));
+        when(tc.pendingBaseline("tc", "ignite-2.19")).thenReturn(Optional.of(
+            new TcClient.PendingBaseline(true, "https://ci2.example/viewLog.html?buildId=123")));
+
+        commands.poll();
+
+        verify(github).appComment(eq(PR), eq("author"), contains("https://ci2.example/viewLog.html?buildId=123"));
+        verify(style, never()).fixForCommand(anyInt(), any(), anyString());
+        verify(tc, never()).cancelOwnRunAllChains(anyString(), anyInt(), anyString());
+        verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
+        verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
     }
 
     /** A style fix may push a commit: read and pin the resulting head before replacing the previous chain. */
@@ -90,19 +109,40 @@ class PinnedPrCommandTest {
         commands.poll();
 
         InOrder order = inOrder(style, github, tc);
+        order.verify(github).prTarget(PR);
         order.verify(style).fixForCommand(eq(PR), any(), eq("Author"));
-        order.verify(github).prHeadSha(PR);
+        order.verify(github).prTarget(PR);
+        verify(tc, times(1)).pendingBaseline("tc", "master");
         order.verify(tc).cancelOwnRunAllChains("tc", PR, "author");
         order.verify(tc).queuePinned("tc", new PinnedRun("RunAll", "pull/13800/head",
             List.of(PinnedRun.Pin.forRoot("GitHubApacheIgnite", "refs/pull/13800/head", HEAD)), Map.of()), false,
             "Triggered by Ignite PR Checker");
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void retargetDuringTheStyleFixCannotUseTheOriginalBaseline(boolean proxy) {
+        commands = commands(proxy);
+        when(github.prTarget(PR)).thenReturn(new GithubClient.PrTarget("master", HEAD),
+            new GithubClient.PrTarget("ignite-2.19", HEAD));
+        when(tc.pendingBaseline("tc", "ignite-2.19")).thenReturn(Optional.of(
+            new TcClient.PendingBaseline(false, "https://ci2.example/buildConfiguration/RunAll?branch=ignite-2.19")));
+
+        commands.poll();
+
+        verify(style).fixForCommand(eq(PR), any(), eq("Author"));
+        verify(github).appComment(eq(PR), eq("author"), contains("ignite-2.19"));
+        verify(tc, never()).cancelOwnRunAllChains(anyString(), anyInt(), anyString());
+        verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
+        verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
+    }
+
     /** If reading the fixed head fails, the command leaves the previous chain and its reruns running. */
     @Test
     void failedHeadReadDoesNotReplaceThePreviousRun() {
         commands = commands(true);
-        when(github.prHeadSha(PR)).thenThrow(new IllegalStateException("head unavailable"));
+        when(github.prTarget(PR)).thenReturn(new GithubClient.PrTarget("master", HEAD))
+            .thenThrow(new IllegalStateException("head unavailable"));
 
         commands.poll();
 
@@ -111,14 +151,14 @@ class PinnedPrCommandTest {
         verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
     }
 
-    /** A disabled proxy keeps the established replacement, style-fix and branch-based RunAll order. */
+    /** The branch-based RunAll waits for the style fix and target check before it replaces a run. */
     @Test
-    void disabledProxyPreservesTheCommandOrder() {
+    void disabledProxyAlsoWaitsForTheStyleFixBeforeReplacement() {
         commands.poll();
 
         InOrder order = inOrder(style, tc);
-        order.verify(tc).cancelOwnRunAllChains("tc", PR, "author");
         order.verify(style).fixForCommand(eq(PR), any(), eq("Author"));
+        order.verify(tc).cancelOwnRunAllChains("tc", PR, "author");
         order.verify(tc).triggerRunAll("tc", PR, false);
         verify(github, never()).prHeadSha(anyInt());
     }

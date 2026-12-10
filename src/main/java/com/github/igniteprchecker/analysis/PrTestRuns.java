@@ -74,7 +74,7 @@ public class PrTestRuns {
 
     private final Executor lookups;
 
-    private final TtlCache<Integer, List<GithubClient.PrFile>> files;
+    private final TtlCache<FileKey, List<GithubClient.PrFile>> files;
 
     private final TtlCache<Integer, String> heads;
 
@@ -117,13 +117,17 @@ public class PrTestRuns {
      * {@code running}: an answer about it is not the one about the chain once it finished.
      */
     public PrTests of(String token, int pr, long buildId, boolean running) {
+        return of(token, pr, buildId, running, "master", 0);
+    }
+
+    public PrTests of(String token, int pr, long buildId, boolean running, String targetBranch, long finishedBy) {
         TtlCache<Asked, Ran> kept = running ? runningAnswers : answers;
-        Asked asked = new Asked(pr, buildId);
+        Asked asked = new Asked(pr, buildId, targetBranch, finishedBy);
         Optional<Ran> known = kept.peek(asked);
         List<ClassFile> classes;
         try {
             classes = known.isPresent() ? known.get().classes()
-                : files.get(pr, () -> github.prTestFiles(pr)).stream().map(ClassFile::of).toList();
+                : files.get(new FileKey(pr, targetBranch), () -> github.prTestFiles(pr)).stream().map(ClassFile::of).toList();
         }
         catch (RuntimeException e) {
             return new PrTests(buildId, List.of(), "GitHub could not list the PR's files", null, false);
@@ -133,7 +137,7 @@ public class PrTestRuns {
 
         CompletableFuture<Head> checked = CompletableFuture.supplyAsync(() -> headOf(pr), lookups);
         Ran ran = known.orElseGet(() -> {
-            Ran now = lookUp(token, buildId, classes, running);
+            Ran now = lookUp(token, buildId, classes, running, targetBranch, finishedBy);
             if (now.keep())
                 kept.put(asked, now);
 
@@ -151,8 +155,12 @@ public class PrTestRuns {
      * finds none, says nothing yet, or the PR adds and changes no test class.
      */
     public Optional<AbandonedTestsCheck.Outcome> notInAnySuite(int pr) {
+        return notInAnySuite(pr, "master");
+    }
+
+    public Optional<AbandonedTestsCheck.Outcome> notInAnySuite(int pr, String targetBranch) {
         try {
-            if (files.get(pr, () -> github.prTestFiles(pr)).isEmpty())
+            if (files.get(new FileKey(pr, targetBranch), () -> github.prTestFiles(pr)).isEmpty())
                 return Optional.empty();
 
             String head = head(pr);
@@ -182,7 +190,7 @@ public class PrTestRuns {
         suites.evictExpired();
     }
 
-    private Ran lookUp(String token, long buildId, List<ClassFile> classes, boolean running) {
+    private Ran lookUp(String token, long buildId, List<ClassFile> classes, boolean running, String targetBranch, long finishedBy) {
         List<String> names = classes.stream().map(ClassFile::simple).filter(n -> CLASS_NAME.matcher(n).matches())
             .distinct().toList();
         Optional<List<TcModel.TestOccurrence>> runs;
@@ -209,7 +217,7 @@ public class PrTestRuns {
         if (runs.get().size() >= TcClient.CLASS_RUNS_MAX)
             notes.add("only the first " + TcClient.CLASS_RUNS_MAX + " runs were read");
 
-        withMasterRuns(token, byClass).ifPresent(notes::add);
+        withMasterRuns(token, byClass, targetBranch, finishedBy).ifPresent(notes::add);
 
         return new Ran(classes, byClass, notes.isEmpty() ? null : String.join("; ", notes), true);
     }
@@ -308,7 +316,7 @@ public class PrTestRuns {
      * and TeamCity is asked the rest side by side. Returns the note on the failures left without a lookup, if any:
      * it counts every failure of the changed classes, as the card lists them.
      */
-    private Optional<String> withMasterRuns(String token, Map<ClassFile, List<PrTests.Run>> byClass) {
+    private Optional<String> withMasterRuns(String token, Map<ClassFile, List<PrTests.Run>> byClass, String targetBranch, long finishedBy) {
         List<PrTests.Run> failed = byClass.entrySet().stream()
             .filter(e -> !e.getKey().added())
             .flatMap(e -> e.getValue().stream())
@@ -318,24 +326,30 @@ public class PrTestRuns {
 
         Map<PrTests.Run, CompletableFuture<PrTests.Run>> looking = new LinkedHashMap<>();
         for (PrTests.Run r : judged.subList(0, Math.min(MASTER_LOOKUPS, judged.size()))) {
-            Optional<RunHistory> known = cache.masterHistoryOf(r.testId(), r.suite());
+            Optional<RunHistory> known = finishedBy > 0 ? Optional.empty()
+                : cache.baseHistoryOf(r.testId(), r.suite(), targetBranch);
             looking.put(r, known.isPresent()
                 ? CompletableFuture.completedFuture(withMasterRuns(r, known.get().all().runs()))
-                : CompletableFuture.supplyAsync(() -> withMasterRuns(r, masterRuns(token, r)), lookups));
+                : CompletableFuture.supplyAsync(() -> withMasterRuns(r, masterRuns(token, r, targetBranch, finishedBy)), lookups));
         }
 
         byClass.replaceAll((c, runs) -> runs.stream()
             .map(r -> looking.containsKey(r) ? looking.get(r).join() : r).toList());
 
-        return judged.size() > MASTER_LOOKUPS ? Optional.of("the checker looked up master history for only "
+        return judged.size() > MASTER_LOOKUPS ? Optional.of("the checker looked up " + targetBranch + " history for only "
             + MASTER_LOOKUPS + " of " + failed.size() + " failed tests of changed classes") : Optional.empty();
     }
 
     /** How many master runs of the test are on record, null when TeamCity can't say. */
-    private Integer masterRuns(String token, PrTests.Run r) {
+    private Integer masterRuns(String token, PrTests.Run r, String targetBranch, long finishedBy) {
         try {
-            return cache.history(r.testId(), r.suite(),
-                () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, r.testId(), r.suite()))).all().runs();
+            if (finishedBy > 0)
+                return tc.getBaseBranchHistory(token, r.testId(), r.suite(), targetBranch, finishedBy).size();
+            if (TcClient.isMaster(targetBranch))
+                return cache.history(r.testId(), r.suite(),
+                    () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, r.testId(), r.suite()))).all().runs();
+            return cache.history(r.testId(), r.suite(), targetBranch,
+                () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, r.testId(), r.suite(), targetBranch))).all().runs();
         }
         catch (RuntimeException e) {
             return null;
@@ -358,7 +372,10 @@ public class PrTestRuns {
     }
 
     /** One PR's question about one of its chains. */
-    private record Asked(int pr, long buildId) {
+    private record FileKey(int pr, String targetBranch) {
+    }
+
+    private record Asked(int pr, long buildId, String targetBranch, long finishedBy) {
     }
 
     /**

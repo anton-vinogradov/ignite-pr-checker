@@ -129,12 +129,23 @@ public class ChainCollector {
      * was queued on its branch after the merge. The chain itself is always read.
      */
     public Chain collectForBuild(String token, int prNumber, long buildId, ExecutorService pool, LongPredicate counted) {
+        return collectForBuild(token, prNumber, buildId, pool, counted, baseline.counts(token), false);
+    }
+
+    Chain collectForTarget(String token, int prNumber, long buildId, ExecutorService pool, LongPredicate counted,
+        String targetBranch, long finishedBy) {
+        TcClient.MasterSuiteStats stats = tc.baseSuiteStats(token, targetBranch, finishedBy);
+
+        return collectForBuild(token, prNumber, buildId, pool, counted, stats.counts(), true);
+    }
+
+    private Chain collectForBuild(String token, int prNumber, long buildId, ExecutorService pool, LongPredicate counted,
+        Map<String, Integer> masterCounts, boolean release) {
         TcModel.Build build = chainWithDeps(token, buildId);
 
         // The subject itself may still be running (a PR's first chain, hours before it ends): its
         // finished suites are real results, so they are analysed exactly as a finished chain's are.
         boolean subjectRunning = !"finished".equalsIgnoreCase(build.state());
-        Map<String, Integer> masterCounts = baseline.counts(token);
         List<Callable<SuiteResult>> tasks = depBuilds(build).stream()
             .filter(dep -> "FAILURE".equals(dep.status()))
             .<Callable<SuiteResult>>map(dep -> () -> suiteResultOf(token, dep, masterCounts))
@@ -245,7 +256,16 @@ public class ChainCollector {
             shrunkSuites(depBuilds(build), masterCounts, brokenRuns),
             ran, reused, interrupted, cancelled.size(), live, liveBuildId,
             TcDates.epochSeconds(build.queuedDate()), TcDates.epochSeconds(build.startDate()),
-            TcDates.epochSeconds(build.finishDate()), unstable, cancelled, revisionOf(build), newerRuns);
+            TcDates.epochSeconds(build.finishDate()), unstable, cancelled, revisionOf(build), newerRuns,
+            release ? missingBaseline(depBuilds(build), masterCounts) : List.of());
+    }
+
+    private static List<String> missingBaseline(List<TcModel.Build> suites, Map<String, Integer> counts) {
+        if (counts.isEmpty())
+            return List.of("RunAll");
+        return suites.stream().filter(s -> s.testOccurrences() != null && !counts.containsKey(s.buildTypeId()))
+            .map(s -> s.buildType() != null && s.buildType().name() != null ? s.buildType().name() : s.buildTypeId())
+            .filter(java.util.Objects::nonNull).distinct().sorted().toList();
     }
 
     /** A suite run and the commit it tested. */
@@ -672,9 +692,21 @@ public class ChainCollector {
         List<ShrunkSuite> shrunkSuites,
         int suitesRan, int suitesReused, boolean interrupted, int canceledSuites, boolean live, long liveBuildId,
         long queuedAt, long startedAt, long finishedAt, List<BrokenSuite> unstableSuites,
-        List<CancelledSuite> cancelledSuites, String revision, List<RunRef> newerRuns) {
+        List<CancelledSuite> cancelledSuites, String revision, List<RunRef> newerRuns,
+        List<String> missingBaselineSuites) {
         public Chain {
             newerRuns = newerRuns == null ? List.of() : newerRuns;
+            missingBaselineSuites = List.copyOf(missingBaselineSuites);
+        }
+
+        public Chain(long buildId, String branchName, List<FailedTest> failedTests, List<BrokenSuite> brokenSuites,
+            List<ShrunkSuite> shrunkSuites, int suitesRan, int suitesReused, boolean interrupted, int canceledSuites,
+            boolean live, long liveBuildId, long queuedAt, long startedAt, long finishedAt,
+            List<BrokenSuite> unstableSuites, List<CancelledSuite> cancelledSuites, String revision,
+            List<RunRef> newerRuns) {
+            this(buildId, branchName, failedTests, brokenSuites, shrunkSuites, suitesRan, suitesReused, interrupted,
+                canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt, unstableSuites, cancelledSuites,
+                revision, newerRuns, List.of());
         }
 
         /** A chain that read no newer run, in the shape callers used before such runs were told. */

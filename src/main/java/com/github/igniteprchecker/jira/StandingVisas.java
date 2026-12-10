@@ -3641,9 +3641,12 @@ public class StandingVisas implements SnapshotCache {
         java.util.function.Function<List<TestVerdict>, String> tests = list -> list.stream()
             .map(v -> v.suite() + ":" + v.name()).sorted().collect(java.util.stream.Collectors.joining(","));
 
-        return String.join("|", tests.apply(r.blockers()), tests.apply(r.watch()), tests.apply(r.unverified()),
+        String key = String.join("|", tests.apply(r.blockers()), tests.apply(r.watch()), tests.apply(r.unverified()),
             r.brokenSuites().stream().map(BrokenSuite::suite).sorted().collect(java.util.stream.Collectors.joining(",")),
             String.join(";", Caveats.keyOf(r)));
+        // Existing master comments and visas already store this key without a branch.
+        String branch = Caveats.comparisonBranch(r);
+        return TcClient.isMaster(branch) ? key : key + "\ntarget=" + branch;
     }
 
     /**

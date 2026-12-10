@@ -251,7 +251,7 @@ async function showPublicPage(guest, request) {
     const paint = () => {
         if (request !== publicRequest || output.classList.contains('hidden')) return;
         const title = pr ? '<h1><a href="' + esc(prUrlOf(pr, repo)) + '">PR #' + esc(pr) + '</a> '
-            + esc(info?.title) + '</h1>' : '';
+            + targetLabel(info?.targetBranch, repo) + esc(info?.title) + '</h1>' : '';
         // A late PR list can change the heading, but the reader may already have opened a group in this report.
         const states = [...output.querySelectorAll('details')].map(d => d.open);
         output.innerHTML = title + publicVerdictHtml(response, info, query, repo, pr);
@@ -301,7 +301,9 @@ function publicVerdictHtml(response, info, query, repo, pr) {
     const suite = repo ? clientSuiteFor(repo) : 'RunAll';
     const build = publicBuildLink(v.tcBase, v.buildId, suite + ' #' + v.buildId);
     const commit = v.revision ? 'SHA <code>' + esc(v.revision) + '</code>' : T('Commit unknown');
-    let html = '<p>' + build + ' · ' + commit + '</p>';
+    // Saved Ignite reports from before release-branch support always compared with master.
+    const compared = v.targetBranch || 'master';
+    let html = '<p>' + build + ' · ' + commit + comparisonLabel(compared, repo) + '</p>';
     const timing = [];
     if (v.finishedAt) timing.push(T('Run finished {0}', fmtDay(v.finishedAt * 1000)));
     if (v.computedAt) timing.push(T('Verdict saved {0}', fmtDay(v.computedAt)));
@@ -314,24 +316,32 @@ function publicVerdictHtml(response, info, query, repo, pr) {
     if (v.interrupted) html += '<p class="notice">' + T('The run was interrupted. Only partial results are available.') + '</p>';
     if (v.incomplete === true)
         html += '<p class="notice">' + T('TeamCity returned only part of the data. This verdict is preliminary.') + '</p>';
-    const confirmed = known && !outdated && !info.run && v.incomplete !== true;
+    const retargeted = !repo && info?.targetBranch && info.targetBranch !== compared;
+    if (retargeted)
+        html += '<p class="notice">' + esc(T('The PR now targets {0}. This verdict compares with {1}.',
+            info.targetBranch, compared)) + '</p>';
+    const unbased = v.missingBaselineSuites || [];
+    if (unbased.length)
+        html += '<p class="notice">' + esc(T('No comparable suite runs on {0}: {1}.', v.targetBranch, unbased.join(', '))) + '</p>';
+    const confirmed = known && !outdated && (repo || info.targetBranch === compared)
+        && !unbased.length && !info.run && v.incomplete !== true;
     const master = repo === null && confirmed && v.onlyMasterFailures === true;
     html += publicHeading(v, confirmed, master);
     html += '<p>' + T('Suites run: {0} · Reused: {1}', esc(v.suitesRan), esc(v.suitesReused)) + '</p>';
-    const broken = master ? T('Suites with the same problem on master') : T('Broken suites');
+    const broken = master ? matchingSuiteHeading(v.targetBranch) : T('Broken suites');
     for (const [key, label] of [['blockers', T('Blockers')], ['brokenSuites', broken],
         ['watch', T('Tests to watch')], ['unverified', T('Unverified failures')],
-        ['shrunkSuites', T('Fewer tests than master')], ['cancelledSuites', T('Cancelled suites')]]) {
+        ['shrunkSuites', shrunkHeading(v.targetBranch)], ['cancelledSuites', T('Cancelled suites')]]) {
         const rows = v[key];
         if (rows?.length) html += publicGroup(label, rows.length, publicSuites(rows, v.tcBase), true);
     }
-    if (v.filtered?.length) html += publicFiltered(v.filtered, v.tcBase);
+    if (v.filtered?.length) html += publicFiltered(v.filtered, v.tcBase, v.targetBranch);
     return html;
 }
 
 function publicHeading(v, confirmed, master) {
     if (master)
-        return '<h2 class="rev-ok">' + T('No blockers found') + '</h2>' + masterFailureDetails(v.brokenSuites.length);
+        return '<h2 class="rev-ok">' + T('No blockers found') + '</h2>' + masterFailureDetails(v.brokenSuites.length, v.targetBranch);
     if (v.standing === 'CLEAN')
         return confirmed ? '<h2 class="rev-ok">' + T('✓ No blockers') + '</h2>'
             : '<h2 class="rev-stale">' + T('No blockers found in this run') + '</h2>';
@@ -350,11 +360,11 @@ function publicGroup(label, count, content, open = false) {
         + content + '</details>';
 }
 
-function publicFiltered(rows, base) {
+function publicFiltered(rows, base, target) {
     const reasons = new Map([
-        ['MASTER_FLAKY', T('Flaky on master')],
-        ['MASTER_FAILING', T('Failed consistently on master')],
-        ['MASTER_FAILURE', T('Also failed on master')],
+        ['MASTER_FLAKY', target ? T('Flaky on {0}', target) : T('Flaky on master')],
+        ['MASTER_FAILING', target ? T('Failed consistently on {0}', target) : T('Failed consistently on master')],
+        ['MASTER_FAILURE', target ? T('Also failed on {0}', target) : T('Also failed on master')],
         ['BRANCH_FLAKY', T('Flaky on this PR branch')],
         ['OTHER_PRS', T('Also failed in other PRs')],
         ['PASSED_LATER', T('Passed on a later run')]
@@ -365,8 +375,9 @@ function publicFiltered(rows, base) {
         html = '<p class="muted">' + T('This report has no saved reasons for these failures.') + '</p>'
             + publicSuites(rows, base, true);
     } else {
-        html = '<p class="muted">' + T('These reasons reflect the history available at the time of analysis. '
-            + 'Some failures may have been fixed on master since then.') + '</p>';
+        html = '<p class="muted">' + esc(target ? T('These reasons use the history of {0} at the time of analysis.', target)
+            : T('These reasons reflect the history available at the time of analysis. '
+                + 'Some failures may have been fixed on master since then.')) + '</p>';
         for (const [label, tests] of groups)
             html += publicGroup(label || T('Reason unavailable'), tests.length, publicSuites(tests, base, true));
     }
@@ -414,10 +425,29 @@ let shownPrState = ''; // the Merged or Closed tag setPrTitle last drew beside t
 // An IGNITE ticket key in a PR title, in any case: the rule the server finds the ticket of a visa by.
 const ISSUE_KEY = /\bIGNITE-\d{4,}\b/i;
 
+function targetLabel(branch, repo) {
+    if (repo || !branch) return '';
+    const label = esc(T('Target branch: {0}', branch));
+    return `<span class="pr-target" title="${label}"><span class="sr-only">${esc(T('Target branch:'))} </span><span aria-hidden="true">→ </span>${esc(branch)}</span> `;
+}
+
+function comparisonLabel(branch, repo) {
+    return !repo && branch ? ' · ' + esc(T('Compared with {0}', branch)) : '';
+}
+
+function matchingSuiteHeading(branch) {
+    return branch ? T('Suites with the same problem on {0}', branch) : T('Suites with the same problem on master');
+}
+
+function shrunkHeading(branch) {
+    return branch ? T('Fewer tests than {0}', branch) : T('Fewer tests than master');
+}
+
 // `title` is null while the page does not know it: then the PR's ticket is not known either (lastIssueKey null), which
 // is not the same as a title that names none (''). `closing` is what /api/pr-title says of a merged or closed PR.
-function setPrTitle(number, title, url, closing = null) {
-    shownTitle = [number, title, url, closing];
+function setPrTitle(number, title, url, closing = null, targetBranch = null) {
+    const previousTarget = shownTitle?.[4];
+    shownTitle = [number, title, url, closing, targetBranch];
     shownPrState = prStateTag(closing);
     lastIssueKey = title == null ? null : ((title.match(ISSUE_KEY) || [''])[0]).toUpperCase();
     const href = url || prUrlOf(number, selectedRepo);
@@ -429,7 +459,9 @@ function setPrTitle(number, title, url, closing = null) {
     $('prTitle').innerHTML = (selectedRepo ? `<span class="tag">${esc(compositeProject()
         ? T(clientLanguage()) : T('{0} client', clientLanguage()))}</span> ` : '')
         + `<a href="${esc(href)}" target="_self" rel="noopener" title="${T`Open PR #${esc(number)} on GitHub`}">#${esc(number)}</a>`
-        + (shownPrState ? ' ' + shownPrState : '') + (linked ? ' ' + linked : '');
+        + targetLabel(targetBranch, selectedRepo) + (shownPrState ? ' ' + shownPrState : '') + (linked ? ' ' + linked : '');
+    if (previousTarget !== targetBranch && lastResult && isOpen(lastResult.prNumber, lastResult.repo))
+        renderVerdictHead(lastResult);
 }
 
 // "Merged" beside the number of a merged PR, and "Closed" beside that of a PR closed without a merge. /api/pr-title
@@ -629,6 +661,9 @@ function paintPrTabs() {
 function renderPrList() {
     const prs = (tabPrs[prTab] || []).filter(p => !myRunsOnly || myRun(p));
     allPrs = prs;
+    const current = prs.find(p => p.number === selectedPr);
+    if (!selectedRepo && current?.targetBranch && shownTitle?.[0] === selectedPr && shownTitle[4] !== current.targetBranch)
+        setPrTitle(selectedPr, current.title, current.url, null, current.targetBranch);
     for (const p of prs) delete p.shown; // a row drawn anew shows the badge the server gave
     // The links are drawn anew, so the one the keyboard was on takes the focus back.
     const focused = $('prList').contains(document.activeElement) ? +document.activeElement.dataset.num : null;
@@ -758,7 +793,7 @@ function prLine(p, repo) {
     // A "?" says the PR is not proven clean, which a run under way says already: the step stands in its place.
     const drawn = blockerBadge(p.blockers, p.proven, p.standing);
     const badge = p.run && drawn.includes('pr-badge unproven') ? '' : drawn;
-    return `<span class="pr-num">#${esc(p.number)}</span>${key ? ` <span class="pr-key">${key[1]}</span>` : ''}${badge}${runShort(p)}${runStarter(p, repo)}`;
+    return `<span class="pr-num">#${esc(p.number)}</span>${targetLabel(p.targetBranch, repo)}${key ? ` <span class="pr-key">${key[1]}</span>` : ''}${badge}${runShort(p)}${runStarter(p, repo)}`;
 }
 
 // A row of the list: its first line, and the title without the key under it. The link's title and data-title keep the
@@ -866,7 +901,8 @@ function openPr(number, push, repo = repoFromUrl()) {
     paintRunRow();
     $('results').classList.toggle('client', !!selectedRepo);
     const li = findLi(number);
-    setPrTitle(number, li ? li.dataset.title : null, li ? li.dataset.url : null);
+    setPrTitle(number, li ? li.dataset.title : null, li ? li.dataset.url : null, null,
+        allPrs.find(p => p.number === number)?.targetBranch);
     if (!li) loadPrTitle(number);
     $('actions').classList.remove('hidden');
     sayStatus('');
@@ -903,9 +939,9 @@ async function loadPrTitle(number) {
     try {
         const r = await api(prApi('pr-title', number, repo));
         if (!r.ok) return;
-        const { title, state, closedAt, head } = await r.json();
+        const { title, state, closedAt, head, targetBranch } = await r.json();
         if (!isOpen(number, repo) || typeof title !== 'string') return;
-        setPrTitle(number, title, null, state ? { state, closedAt, head } : null);
+        setPrTitle(number, title, null, state ? { state, closedAt, head } : null, targetBranch);
         loadVisaLine(number);
     } catch (e) { /* the head keeps the number alone, and the visa's group stays hidden */ }
 }
@@ -1502,7 +1538,8 @@ function verdictStep(name, res) {
     const n = res.blockers.length, standing = standingOf(res);
     if (n) return { state: 'bad', name, detail: T`${n} blocker${n === 1 ? '' : 's'}` };
     if (standing === 'CLEAN') return { state: 'ok', name, detail: T('no blockers') };
-    if (masterOnlyVerdict(res)) return { state: 'done', name, detail: T('same problem on master') };
+    if (masterOnlyVerdict(res)) return { state: 'done', name, detail: res.targetBranch
+        ? T('same problem on {0}', res.targetBranch) : T('same problem on master') };
     return { state: 'warn', name, detail: standing === 'WATCH' ? T('started failing') : T('not proven clean') };
 }
 
@@ -1918,10 +1955,14 @@ function brokenRow(s, rerun = true, above = []) {
     // "tests disappeared" and hides the timeout that emptied the suite. When the count was all
     // TeamCity reported, the server makes it the suite's one problem, and it is not said twice.
     const ran = s.tests && s.baseline && s.tests < s.baseline ? `ran ${s.tests} of master's ${s.baseline} tests` : '';
-    const short = ran && !(s.problems || []).includes(ran) ? ' — ' + T`ran ${s.tests} of master's ${s.baseline} tests` : '';
+    const target = lastResult?.targetBranch;
+    const count = target && target !== 'master' ? T('ran {0} tests ({1} on {2})', s.tests, s.baseline, target)
+        : T`ran ${s.tests} of master's ${s.baseline} tests`;
+    const problems = (s.problems || []).map(p => ran && p === ran ? count : tr(p));
+    const short = ran && !(s.problems || []).includes(ran) ? ' — ' + count : '';
     return `<li><div class="suite-head"><span class="suite-name">${head}${suiteAiBtn(s, 'broken')}`
         + `<span class="suite-live" data-btid="${esc(s.suite || '')}"></span></span>${btns}</div>`
-        + `<div class="reason">${esc((s.problems || []).map(tr).join(' · '))}${esc(short)}</div>`
+        + `<div class="reason">${esc(problems.join(' · '))}${esc(short)}</div>`
         + (brokenMaster?.suites.has(s.suite) ? `<div class="reason" id="master-suite-${esc(s.suite)}">${masterSuiteHtml(s)}</div>` : '')
         + '</li>';
 }
@@ -1936,26 +1977,37 @@ function sameMasterProblems(s, master) {
 }
 
 function masterSuiteHtml(s) {
-    if (!brokenMaster.results.has(s.suite)) return T('Master: checking…');
+    const target = brokenMaster.result.targetBranch;
+    if (!brokenMaster.results.has(s.suite)) return esc(target ? T('{0}: checking…', target) : T('Master: checking…'));
     const master = brokenMaster.results.get(s.suite);
-    if (!master) return T('Master: could not be checked');
-    if (!master.buildId) return T('Master: no completed run found');
+    if (!master) return esc(target ? T('{0}: could not be checked', target) : T('Master: could not be checked'));
+    if (!master.buildId) return esc(target ? T('{0}: no completed run found', target) : T('Master: no completed run found'));
     const same = sameMasterProblems(s, master);
-    const label = same ? T('Master: same reported problems') : master.status === 'SUCCESS'
+    const label = target ? (same ? T('{0}: same reported problems', target) : master.status === 'SUCCESS'
+        ? T('{0}: passed', target) : master.status === 'FAILURE' ? T('{0}: failed', target) : T('{0}: result unknown', target))
+        : same ? T('Master: same reported problems') : master.status === 'SUCCESS'
         ? T('Master: passed') : master.status === 'FAILURE' ? T('Master: failed') : T('Master: result unknown');
     const title = same
         ? T('TeamCity reports the same problem types. This does not prove the cause is the same or verify the PR’s tests.')
-        : T('The latest completed run of this suite on master.');
+        : target ? T('The comparison run of this suite on {0}.', target) : T('The latest completed run of this suite on master.');
     const when = master.finishedAt ? ' · ' + esc(fmtDay(master.finishedAt * 1000)) : '';
     const url = tcBase ? `${tcBase}buildConfiguration/${encodeURIComponent(s.suite)}/${master.buildId}` : '';
     return `<span${same ? ' class="master-problem"' : ''} title="${esc(title)}">${esc(label)}</span>${when}`
-        + (url ? `<a class="ext" href="${esc(url)}" title="${esc(T('Open this master run in TeamCity'))}">TC</a>` : '');
+        + (url ? `<a class="ext" href="${esc(url)}" title="${esc(target ? T('Open this run in TeamCity') : T('Open this master run in TeamCity'))}">TC</a>` : '');
 }
 
 function masterGroupText(g) {
     const suites = g.suites || [];
     const same = suites.filter(s => sameMasterProblems(s, brokenMaster.results.get(s.suite))).length;
-    return same ? T('Same reported problems on master: {0} of {1} suites.', same, suites.length) : '';
+    if (!same) return '';
+    const target = brokenMaster.result.targetBranch;
+    return target ? T('Same reported problems on {0}: {1} of {2} suites.', target, same, suites.length)
+        : T('Same reported problems on master: {0} of {1} suites.', same, suites.length);
+}
+
+function comparisonQuery(res) {
+    return (res.targetBranch ? '&targetBranch=' + encodeURIComponent(res.targetBranch) : '')
+        + (res.mergedAt ? '&finishedBy=' + encodeURIComponent(res.mergedAt) : '');
 }
 
 async function loadBrokenMaster(view, groups) {
@@ -1964,7 +2016,7 @@ async function loadBrokenMaster(view, groups) {
         if (brokenMaster !== view || !isOpen(view.result.prNumber, view.result.repo)) return;
         let master = null;
         try {
-            const r = await api('/api/master-suite?suite=' + encodeURIComponent(s.suite));
+            const r = await api('/api/master-suite?suite=' + encodeURIComponent(s.suite) + comparisonQuery(view.result));
             if (r.status === 401) { if (brokenMaster === view) await loggedOut(r); return; }
             if (r.ok) master = await r.json();
         } catch (e) { /* the row names the unavailable comparison */ }
@@ -2027,15 +2079,19 @@ function brokenGroupHtml(g, i, kept, sectionRerun) {
     const why = g.kind === 'ARTIFACTS'
         ? `<div class="reason">${T('ci2 could not hand these suites the artifacts of a run they need, though that run passed: a re-run usually gets them.')}</div>`
         : '';
-    return `<li class="broken-group"><div class="suite-head"><span class="suite-name">${esc(tr(g.title))}</span>${btns}</div>${why}`
+    const title = g.title === 'ran fewer tests than on master' && lastResult?.targetBranch && lastResult.targetBranch !== 'master'
+        ? T('Fewer tests than {0}', lastResult.targetBranch) : tr(g.title);
+    return `<li class="broken-group"><div class="suite-head"><span class="suite-name">${esc(title)}</span>${btns}</div>${why}`
         + `<div class="reason master-problem" id="master-group-${i}">${esc(masterGroupText(g))}</div>`
         + fold(T`${suites.length} suites`, `<ul class="tests">${suites.map(s => brokenRow(s, rerun(s), above)).join('')}</ul>`) + '</li>';
 }
 
 // What the Broken suites card asks for. A suite that failed to compile (compileError from the server) has no Rerun.
-function brokenAdvice(groups) {
+function brokenAdvice(groups, target) {
     const compile = groups.some(g => [g.root, ...(g.suites || [])].some(s => s && s.compileError));
-    return (rerunOfGroups(groups).length ? T('The verdict above can\'t see their tests. Check master before rerunning.')
+    return (rerunOfGroups(groups).length ? (target
+        ? T('The verdict above can\'t see their tests. Check {0} before rerunning.', target)
+        : T('The verdict above can\'t see their tests. Check master before rerunning.'))
         : T('The verdict above can\'t see their tests.'))
         + (compile ? ' ' + T('A suite that failed to compile has no “Rerun”: it needs a code fix.') : '');
 }
@@ -2092,7 +2148,9 @@ function renderShrunk(el, suites) {
         const btns = suiteRowActs(s.suite, above);
         return `<li><div class="suite-head"><span class="suite-name">${head}${suiteAiBtn(s, 'shrunk')}`
             + `<span class="suite-live" data-btid="${esc(s.suite)}"></span></span>${btns}</div>`
-            + `<div class="reason">${T`ran <b>${s.tests}</b> of master's <b>${s.baseline}</b> tests (<b>−${s.dropPct}%</b>)`}</div></li>`;
+            + '<div class="reason">' + (lastResult?.targetBranch
+                ? T('ran <b>{0}</b> tests vs. <b>{1}</b> on {2} (<b>−{3}%</b>)', esc(s.tests), esc(s.baseline), esc(lastResult.targetBranch), esc(s.dropPct))
+                : T`ran <b>${s.tests}</b> of master's <b>${s.baseline}</b> tests (<b>−${s.dropPct}%</b>)`) + '</div></li>';
     }).join('');
     for (const b of el.querySelectorAll('.suite-rerun'))
         b.onclick = () => rerunSuite(b.dataset.suite, b.dataset.top === 'true', b);
@@ -2105,12 +2163,13 @@ function renderShrunk(el, suites) {
 function suiteAiBtn(s, kind) {
     const title = kind === 'broken'
         ? T('Copies a prompt for an AI coding assistant to find why this suite has no reliable result.')
+        : lastResult?.targetBranch ? T('Copies a prompt to investigate why this suite ran fewer tests than on {0}.', lastResult.targetBranch)
         : T('Copies a prompt for an AI coding assistant to find why this suite ran fewer tests than on master.');
     return ` <button class="why ai-suite" data-kind="${kind}" data-suite="${esc(s.suite || '')}"`
         + ` data-suitename="${esc(s.suiteName || s.suite || '')}" data-buildid="${s.suiteBuildId || 0}"`
         + ` data-problems="${esc((s.problems || []).join(' · '))}" data-tests="${s.tests || 0}"`
         + ` data-baseline="${s.baseline || 0}" data-drop="${s.dropPct || 0}"`
-        + ` title="${title}">${T(AI_PROMPT)}</button>`;
+        + ` title="${esc(title)}">${T(AI_PROMPT)}</button>`;
 }
 
 function wireSuiteAi(el) {
@@ -2127,6 +2186,7 @@ async function aiSuitePrompt(btn) {
     const cfgUrl = tcBase && suite ? `${tcBase}buildConfiguration/${encodeURIComponent(suite)}` : '';
     const broken = btn.dataset.kind === 'broken';
     const { tests, baseline } = btn.dataset;
+    const target = lastResult?.targetBranch || 'master';
     // When TeamCity's count of the shortfall was all it reported, the server put the count in its own words.
     const countOnly = btn.dataset.problems === `ran ${tests} of master's ${baseline} tests`;
     const platform = platformOf(suite, '');
@@ -2139,36 +2199,36 @@ async function aiSuitePrompt(btn) {
     const prompt = aiPromptText({
         title: broken
             ? `Find out why a TeamCity suite of Apache Ignite (${LANGUAGE[platform]} tests) produced no reliable result, and fix it.`
-            : `Find out why an Apache Ignite test suite (${LANGUAGE[platform]} tests) ran fewer tests than it does on master.`,
+            : `Find out why an Apache Ignite test suite (${LANGUAGE[platform]} tests) ran fewer tests than it does on ${target}.`,
         pr: selectedPr,
         tested,
         lines: broken ? [
             `- Suite: ${name} (TeamCity id ${suite})${runUrl ? ' — this run (needs a ci2 login): ' + runUrl : ''}`,
             countOnly
-                ? `- What TeamCity reported: only that it ran ${tests} tests where master runs ${baseline}`
+                ? `- What TeamCity reported: only that it ran ${tests} tests where ${target} runs ${baseline}`
                 : `- What TeamCity reported: ${btn.dataset.problems || 'no reliable run'}`,
             +tests && +baseline && !countOnly
-                ? `- It ran ${tests} tests where master runs ${baseline} — it died partway through, so the missing tests are a symptom, not the problem`
+                ? `- It ran ${tests} tests where ${target} runs ${baseline} — it died partway through, so the missing tests are a symptom, not the problem`
                 : null,
             seen.length
                 ? `- Tests of this suite the checker saw failing (${seen.length}): ${seen.slice(0, 8).join(', ')}${seen.length > 8 ? ', …' : ''}`
                 : '- No failing test was reported for it — the suite died before or around test execution.',
-            cfgUrl ? `- The same suite on other branches, master included (needs a ci2 login): ${cfgUrl}` : null,
+            cfgUrl ? `- The same suite on other branches, ${target} included (needs a ci2 login): ${cfgUrl}` : null,
         ] : [
             `- Suite: ${name} (TeamCity id ${suite})${runUrl ? ' — this run (needs a ci2 login): ' + runUrl : ''}`,
-            `- Tests: ran ${btn.dataset.tests} of master's ${btn.dataset.baseline} tests (−${btn.dataset.drop}%)`,
-            cfgUrl ? `- The same suite on other branches, master included (needs a ci2 login): ${cfgUrl}` : null,
+            `- Tests: ran ${btn.dataset.tests} of ${target}'s ${btn.dataset.baseline} tests (−${btn.dataset.drop}%)`,
+            cfgUrl ? `- The same suite on other branches, ${target} included (needs a ci2 login): ${cfgUrl}` : null,
         ],
         task: broken ? [
             '1. Start from what TeamCity reported above. The run\'s Build Log needs a ci2 login: if you cannot open it, ask for its last 200 lines. Decide what ended the run — compilation error, hang hitting the execution timeout, out of memory, process crash, or a failed dependency it only inherited.',
             '2. For a hang or timeout: find the last test that started in the log — that test, or whatever it waits on, is where the change bites. For an out-of-memory error or a crash: look for the thread dump or the crash report in the log.',
-            '3. Check the same suite on master (link above). If master is healthy, this PR is the suspect; if master is broken too, say so — it is not this PR to fix.',
+            `3. Check the same suite on ${target} (link above). If ${target} is healthy, this PR is the suspect; if ${target} is broken too, say so — it is not this PR to fix.`,
             '4. ' + fetchStep(selectedPr, tested),
             '5. ' + (platform === 'java'
                 ? 'Reproduce locally on JDK 17 (the suspect test, or the suite class if the failure is at startup), fix the production code where possible, and re-run to verify the suite gets to a clean finish.'
                 : reproduceStep(platform, '') + ' Fix the production code where possible, and re-run to verify the suite gets to a clean finish.'),
         ] : [
-            '1. Compare the test lists of this run and of a recent master run of the same configuration (links above; they need a ci2 login, so if you cannot open them, ask for both lists) and name the classes/methods missing here.',
+            `1. Compare the test lists of this run and of a recent ${target} run of the same configuration (links above; they need a ci2 login, so if you cannot open them, ask for both lists) and name the classes/methods missing here.`,
             '2. Work through the usual causes: ' + SHRINK_CAUSES[platform],
             '3. ' + fetchStep(selectedPr, tested) + ' Confirm the cause in the code.',
             '4. Decide whether this PR drops those tests on purpose. If it does, state it plainly. If it does not, restore the coverage and re-run the suite.',
@@ -2216,7 +2276,8 @@ function deltaText(d) {
 
 // Is the verdict on screen the one `res` was asked for? A PR opened or a run finished while the answer was on its way.
 function stillShown(res) {
-    return lastResult && resKey(lastResult) === resKey(res) && lastResult.buildId === res.buildId;
+    return lastResult && resKey(lastResult) === resKey(res) && lastResult.buildId === res.buildId
+        && lastResult.targetBranch === res.targetBranch;
 }
 
 function clearDelta() {
@@ -2250,7 +2311,7 @@ let causesPromise = { key: '', promise: null };
 
 // What the groups were made for: the build, and its blockers — a re-run changes them on the same build.
 function causesKey(res) {
-    return res.buildId + '|' + res.blockers.map(t => t.testId + '@' + (t.suite || '') + '@' + (t.occurrenceId || ''))
+    return res.buildId + '|' + (res.targetBranch || '') + '|' + res.blockers.map(t => t.testId + '@' + (t.suite || '') + '@' + (t.occurrenceId || ''))
         .sort().join(',');
 }
 
@@ -2427,6 +2488,7 @@ function runWhen(res) {
     const old = Date.now() - at > OLD_RUN_DAYS * 86400000;
     const tip = [runCost(res), when(new Date(at).toLocaleString(LANG === 'ru' ? 'ru-RU' : undefined)),
         !old ? '' : res.repo ? T('Over a week old: Ignite master and this PR have likely changed. A new run tells more.')
+            : res.targetBranch ? T('Over a week old. A new RunAll can compare the current PR with {0}.', res.targetBranch)
             : T('Over a week old: master and this PR have likely changed. A new RunAll tells more.')]
         .filter(Boolean).join(' · ');
     return ` · <span class="hint${old ? ' old-run' : ''}" title="${esc(tip)}">${when(`${fmtDay(at)} (${ago(at)})`)}</span>`;
@@ -2459,11 +2521,12 @@ function renderFreshness(res) {
             ? `<a class="live-tag" href="${tcBase}build/${res.liveBuildId}" target="_self" rel="noopener" title="${T('Includes results from a RunAll that is still running — click to open that run in TeamCity')}">${T('● includes an unfinished run')}</a>`
             : `<span class="live-tag" title="${T('Includes results from a RunAll that is still running — failures from the suites that did finish are folded in')}">${T('● includes an unfinished run')}</span>`)
         : '';
-    const computed = T('When the checker last computed this verdict from the run and master\'s history.')
+    const computed = (res.targetBranch ? T('When the checker compared this run with {0}.', esc(res.targetBranch))
+        : T('When the checker last computed this verdict from the run and master\'s history.'))
         + (res.mergedAt ? '' : ' ' + T('↻ computes it again.'));
     $('freshText').innerHTML = buildLabel + runWhen(res) + ` · <span class="hint" title="${computed}">`
         + T`updated ${esc(ago(res.computedAt))}` + '</span>';
-    $('freshMore').innerHTML = suitesRanLabel(res) + liveTag;
+    $('freshMore').innerHTML = comparisonLabel(res.targetBranch, res.repo) + suitesRanLabel(res) + liveTag;
     $('refreshBtn').classList.toggle('hidden', !!res.mergedAt);
 }
 
@@ -2537,7 +2600,7 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     const kept = prev ? openState() : null;
     lastResult = res;
     // The PR's tests take the server seconds, and drawing the verdict takes the page milliseconds: they go first.
-    const asksTests = !prev || prev.buildId !== res.buildId || prev.live !== res.live || force;
+    const asksTests = !prev || prev.buildId !== res.buildId || prev.live !== res.live || prev.targetBranch !== res.targetBranch || force;
     if (asksTests && res.repo) noPrTests(res);
     else if (asksTests) loadPrTests(res);
     noRunNote = '';
@@ -2579,11 +2642,12 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     $('brokenCard').classList.toggle('hidden', groups.length === 0);
     $('brokenCount').textContent = broken.length ? `(${broken.length})` : '';
     renderBrokenGroups($('brokenSuites'), groups, res.buildId);
-    $('brokenAdvice').textContent = brokenAdvice(groups);
+    $('brokenAdvice').textContent = brokenAdvice(groups, res.targetBranch);
     loadBrokenMaster(brokenMaster, groups);
     const shrunk = res.shrunkSuites || [];
     $('shrunkCard').classList.toggle('hidden', shrunk.length === 0);
     $('shrunkCount').textContent = shrunk.length ? `(${shrunk.length})` : '';
+    $('shrunkHead').textContent = shrunkHeading(res.targetBranch);
     renderShrunk($('shrunkSuites'), shrunk);
     const unstable = res.unstableSuites || [];
     paintLateCards();
@@ -2652,6 +2716,8 @@ function caveatsOf(res, standing) {
     const ahead = aheadOf(res);
     const code = mixedRuns(res).length ? [T('it is a mixed run (see the note at the top)')]
         : ahead > 0 ? [T('it tested older code (see the note at the top)')] : [];
+    const changed = changedTarget(res);
+    if (changed) code.push(T('The PR now targets {0}. This verdict compares with {1}.', changed, res.targetBranch || 'master'));
     return (res.caveats || []).map(tr).concat(code)
         .concat(standing === 'UNKNOWN_CODE' ? [T('could not check whether the PR changed since this run')] : []);
 }
@@ -2664,6 +2730,7 @@ function mixedRuns(res) {
 
 // A verdict that asks for no action needs confirmation that its run tested the PR's head.
 function standingOf(res) {
+    if ((changedTarget(res) || res.missingBaselineSuites?.length) && res.standing === 'CLEAN') return 'UNPROVEN';
     if (res.onlyMasterFailures && !res.mergedAt && codeOf(res) === 'checking') return 'CHECKING';
     if (res.standing !== 'CLEAN') return res.standing;
     return { current: 'CLEAN', old: 'OLD_CODE', unknown: 'UNKNOWN_CODE' }[codeOf(res)] || 'CHECKING';
@@ -2675,12 +2742,20 @@ function waitingForRunResult(res) {
 
 // The server compared the failures with master. The page confirms this verdict is final and tested the PR's head.
 function masterOnlyVerdict(res) {
-    return res.onlyMasterFailures === true && !res.mergedAt && codeOf(res) === 'current' && verdictFinal(res)
+    return res.onlyMasterFailures === true && !changedTarget(res) && !res.missingBaselineSuites?.length
+        && !res.mergedAt && codeOf(res) === 'current' && verdictFinal(res)
         && !['closed', 'replaced', 'cancelled', 'gone'].includes(phaseNow.reason);
 }
 
-function masterFailureDetails(n) {
-    const cause = n === 1 ? T('1 suite gave no result. Its latest analysed run on master had the same kind of failure.')
+function changedTarget(res) {
+    const current = !res.repo && shownTitle?.[0] === res.prNumber && shownTitle[4];
+    return current && current !== (res.targetBranch || 'master') ? current : null;
+}
+
+function masterFailureDetails(n, target) {
+    const cause = target ? (n === 1 ? T('1 suite gave no result. It failed the same way on {0}.', target)
+        : T('{0} suites gave no result. Each failed the same way on {1}.', n, target))
+        : n === 1 ? T('1 suite gave no result. Its latest analysed run on master had the same kind of failure.')
         : T('{0} suites gave no result. Their latest analysed runs on master had the same kinds of failures.', n);
     return `<p>${esc(cause)}</p><p><strong>${esc(T('Nothing to fix or re-run for this PR.'))}</strong></p>`;
 }
@@ -2696,12 +2771,14 @@ function renderVerdictHead(res) {
     for (const k of ['blockers', 'clean', 'checking', 'watch', 'unproven', 'master-known'])
         $('verdictCard').classList.toggle(k, k === kind);
     $('brokenCard').classList.toggle('blockers', !master);
-    $('brokenHead').textContent = master ? T('Suites with the same problem on master') : T('Broken suites');
+    $('brokenHead').textContent = master ? matchingSuiteHeading(res.targetBranch) : T('Broken suites');
     $('brokenAdvice').classList.toggle('hidden', master);
     if (master) {
         $('verdictText').textContent = T('No blockers found');
-        $('verdictHelp').title = T('Master had the same kinds of failures. This run did not verify the affected suites.');
-        $('verdictLines').innerHTML = masterFailureDetails(res.brokenSuites.length);
+        $('verdictHelp').title = res.targetBranch
+            ? T('The same kinds of failures occurred on {0}. This run did not verify the affected suites.', res.targetBranch)
+            : T('Master had the same kinds of failures. This run did not verify the affected suites.');
+        $('verdictLines').innerHTML = masterFailureDetails(res.brokenSuites.length, res.targetBranch);
         return;
     }
     $('verdictText').textContent = verdictTitle(res, standing);
@@ -2936,16 +3013,16 @@ function chainRunning(res) {
 }
 
 async function loadPrTests(res) {
-    if (!lastPrTests || lastPrTests.pr !== res.prNumber) $('prTestsCard').classList.add('hidden');
+    if (!lastPrTests || lastPrTests.pr !== res.prNumber || lastPrTests.targetBranch !== res.targetBranch) $('prTestsCard').classList.add('hidden');
     else if (lastPrTests.buildId !== res.buildId) showPreviousPrTests();
     holdLateCards(res.prNumber);
     try {
-        const r = await api('/api/pr-tests?pr=' + res.prNumber + '&build=' + res.buildId
+        const r = await api('/api/pr-tests?pr=' + res.prNumber + '&build=' + res.buildId + comparisonQuery(res)
             + (chainRunning(res) ? '&running=true' : ''));
         const body = r.ok ? await r.json().catch(() => null) : null;
         if (!stillShown(res) || lastResult.live !== res.live) return;
         if (body) {
-            lastPrTests = { pr: res.prNumber, buildId: res.buildId, body };
+            lastPrTests = { pr: res.prNumber, buildId: res.buildId, targetBranch: res.targetBranch, body };
             // A quiet look may have brought a new verdict of the same run while the answer was on its way.
             renderPrTests(body, lastResult);
         } else {
@@ -3012,7 +3089,7 @@ function paintLateCards() {
 
 // A new verdict of the run the card shows says anew what it did with the failed tests; nothing is asked again.
 function repaintPrTests(res) {
-    if (lastPrTests && lastPrTests.pr === res.prNumber && lastPrTests.buildId === res.buildId)
+    if (lastPrTests && lastPrTests.pr === res.prNumber && lastPrTests.buildId === res.buildId && lastPrTests.targetBranch === res.targetBranch)
         renderPrTests(lastPrTests.body, res);
 }
 
@@ -3200,7 +3277,8 @@ function prTestRow(r, verdicts, res) {
     const failed = r.status === 'FAILURE';
     return `<li class="test-row"><span class="tname">${name}</span><span class="tacts">`
         + `<span class="tag-doubt">${esc(PR_TEST_STATUS[r.status] ? T(PR_TEST_STATUS[r.status]) : String(r.status).toLowerCase())}</span>${time}`
-        + (failed && r.masterRuns === 0 ? `<span class="tag-doubt">${T('no master history')}</span>` : '')
+        + (failed && r.masterRuns === 0 ? `<span class="tag-doubt">${esc(lastPrTests?.targetBranch
+            ? T('no history on {0}', lastPrTests.targetBranch) : T('no master history'))}</span>` : '')
         + '</span>' + (failed && res ? `<div class="reason">${verdictLine(r, verdicts, res)}</div>` : '') + '</li>';
 }
 
@@ -3470,6 +3548,10 @@ async function doTrigger(act, top, btn, force = false) {
         if (!isOpen(pr, repo)) return;
         const res = await r.json().catch(() => ({}));
         if (!r.ok) {
+            if (!repo && res.baseline) {
+                sayStatus(baselineRefusal(res), { html: true, err: true, aloud: true });
+                return;
+            }
             sayStatus(notDone(T('Not queued'), res.error), { err: true, aloud: true });
             if (res.conflicts) offerForce(pr, atTop);
             if (res.replaced) loadRuns(pr);
@@ -3485,6 +3567,28 @@ async function doTrigger(act, top, btn, force = false) {
         btn.disabled = false;
         refocus();
     }
+}
+
+function baselineRefusal(res) {
+    const branch = res.targetBranch;
+    let message;
+    if (res.baseline === 'missing' && branch)
+        message = T('No completed RunAll for {0}. Run it on this branch in TeamCity, then try again.', branch);
+    else if (res.baseline === 'running' && branch)
+        message = T('Wait for the RunAll on {0} to finish, then try again.', branch);
+    else if (res.baseline === 'teamCityUnavailable' && branch)
+        message = T('Could not check the RunAll history of {0} in TeamCity. Try again later.', branch);
+    else if (res.baseline === 'unknownTarget')
+        message = T('GitHub did not identify a target branch. Check the PR target, then try again.');
+    else if (res.baseline === 'githubUnavailable')
+        message = T('Could not verify the target branch on GitHub. Try again later.');
+    else return esc(notDone(T('Not queued'), res.error));
+    const result = esc(T('Not queued')) + '. ' + esc(message);
+    try {
+        const url = new URL(res.buildUrl);
+        if (!tcBase || !['https:', 'http:'].includes(url.protocol) || url.origin !== new URL(tcBase).origin) return result;
+        return result + ` <a href="${esc(url.href)}">${esc(T('Open in TeamCity'))}</a>`;
+    } catch { return result; }
 }
 
 // Run anyway, next to the answer that the PR has merge conflicts: the same RunAll again, with `force`.
@@ -3639,7 +3743,13 @@ const DOUBTS = {
 // The test's tags; `said` is the doubt the heading over the list already states, left out.
 function doubtTags(t, said) {
     return (t.doubts || []).filter(d => DOUBTS[d] && d !== said)
-        .map(d => `<span class="tag-doubt" title="${esc(T(DOUBTS[d][1]))}">${esc(T(DOUBTS[d][0]))}</span>`).join('');
+        .map(d => {
+            if (d === 'NO_MASTER_HISTORY' && lastResult?.targetBranch) {
+                const branch = lastResult.targetBranch;
+                return `<span class="tag-doubt" title="${esc(T('No runs of this test on {0} with this JDK.', branch))}">${esc(T('no history on {0}', branch))}</span>`;
+            }
+            return `<span class="tag-doubt" title="${esc(T(DOUBTS[d][1]))}">${esc(T(DOUBTS[d][0]))}</span>`;
+        }).join('');
 }
 
 function oneRun(t) {

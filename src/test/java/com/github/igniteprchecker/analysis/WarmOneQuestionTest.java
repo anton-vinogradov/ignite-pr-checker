@@ -13,10 +13,12 @@ import static org.mockito.Mockito.when;
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.tc.TcClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -204,6 +206,56 @@ class WarmOneQuestionTest {
         assertThat(analyzer.warm(TOK, PR)).isTrue();
 
         assertThat(cache.peekResult(NEWER_CHAIN)).isPresent();
+    }
+
+    @Test
+    void aNewReleaseRunRechecksMissingSuiteCoverageEvenWhenNothingChangedOnThePr() {
+        String release = "ignite-2.19";
+        GithubClient github = mock(GithubClient.class);
+        when(github.targetForWarm(PR)).thenReturn(release);
+        BlockerAnalyzer warming = new BlockerAnalyzer(tc, chains, cfg, recompute, recompute, recompute, recompute,
+            cache, new RunDeltaStore(Jackson2Defaults.mapper()), MergedVerdicts.none(), github);
+        AnalysisResult incomplete = analyzer.analyze(TOK, PR).orElseThrow()
+            .withTargetBranch(release, List.of("Cache 1"), Set.of());
+        cache.putResult(CHAIN, incomplete);
+        when(tc.baseRunAllFinishedAfter(TOK, release, incomplete.branchWatermarkAt())).thenReturn(false, true);
+        when(chains.collectForTarget(eq(TOK), eq(PR), eq(CHAIN), any(), any(), eq(release), eq(0L)))
+            .thenReturn(chain(CHAIN, false));
+
+        assertThat(warming.warm(TOK, PR)).as("still waiting for the release RunAll").isFalse();
+        assertThat(warming.warm(TOK, PR)).as("the release RunAll finished").isTrue();
+
+        assertThat(cache.peekResult(CHAIN)).get().satisfies(r -> {
+            assertThat(r.targetBranch()).isEqualTo(release);
+            assertThat(r.missingBaselineSuites()).isEmpty();
+        });
+        verify(github, times(0)).pullState(PR);
+    }
+
+    @Test
+    void thePassiveListCannotRetargetARecentlyVerifiedAction() {
+        String release = "ignite-2.19";
+        GithubClient github = mock(GithubClient.class);
+        when(github.targetForWarm(PR)).thenReturn(release);
+        when(github.pullState(PR)).thenReturn(Optional.of(
+            new GithubClient.PullState("A PR", true, false, 0, "sha", "master")));
+        when(chains.collectForTarget(eq(TOK), eq(PR), eq(CHAIN), any(), any(), eq(release), eq(0L)))
+            .thenReturn(chain(CHAIN, false));
+        BlockerAnalyzer warming = new BlockerAnalyzer(tc, chains, cfg, recompute, recompute, recompute, recompute,
+            cache, new RunDeltaStore(Jackson2Defaults.mapper()), MergedVerdicts.none(), github);
+
+        assertThat(warming.warm(TOK, PR)).isTrue();
+        verify(github, times(0)).pullState(PR);
+        assertThat(warming.analyzeForAction(TOK, PR)).get().extracting(AnalysisResult::targetBranch).isEqualTo("master");
+        assertThat(warming.warm(TOK, PR)).isFalse();
+
+        verify(github).pullState(PR);
+
+        BlockerAnalyzer restarted = new BlockerAnalyzer(tc, chains, cfg, recompute, recompute, recompute, recompute,
+            cache, new RunDeltaStore(Jackson2Defaults.mapper()), MergedVerdicts.none(), github);
+        assertThat(restarted.warm(TOK, PR)).as("the saved verdict still reflects the retarget").isFalse();
+        assertThat(cache.peekResult(CHAIN)).get().extracting(AnalysisResult::targetBranch).isEqualTo("master");
+        verify(github, times(2)).pullState(PR);
     }
 
     private ChainCollector.Chain chain(long id, boolean running) {

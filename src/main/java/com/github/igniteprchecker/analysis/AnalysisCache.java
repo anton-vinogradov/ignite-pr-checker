@@ -1,16 +1,19 @@
 package com.github.igniteprchecker.analysis;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.persist.SnapshotCache;
 import com.github.igniteprchecker.persist.Snapshots;
+import com.github.igniteprchecker.tc.TcClient;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,7 +66,11 @@ public class AnalysisCache implements SnapshotCache {
     }
 
     RunHistory history(long testId, String buildTypeId, Supplier<RunHistory> loader) {
-        return history.get(new HistoryKey(testId, buildTypeId), loader);
+        return history(testId, buildTypeId, "master", loader);
+    }
+
+    RunHistory history(long testId, String buildTypeId, String branch, Supplier<RunHistory> loader) {
+        return history.get(HistoryKey.of(testId, buildTypeId, branch), loader);
     }
 
     /**
@@ -71,7 +78,7 @@ public class AnalysisCache implements SnapshotCache {
      * test fails in. Kept like master history: it is a window of the latest runs as of its fetch.
      */
     RunHistory prBranchHistory(long testId, String buildTypeId, Supplier<RunHistory> loader) {
-        return prBranchHistory.get(new HistoryKey(testId, buildTypeId), loader);
+        return prBranchHistory.get(HistoryKey.of(testId, buildTypeId, "master"), loader);
     }
 
     /**
@@ -134,12 +141,20 @@ public class AnalysisCache implements SnapshotCache {
      * without a TeamCity call).
      */
     public Optional<HistoryStats> historyOf(long testId, String buildTypeId) {
-        return masterHistoryOf(testId, buildTypeId).map(RunHistory::all);
+        return historyOf(testId, buildTypeId, "master");
+    }
+
+    public Optional<HistoryStats> historyOf(long testId, String buildTypeId, String branch) {
+        return baseHistoryOf(testId, buildTypeId, branch).map(RunHistory::all);
     }
 
     /** A test's cached master runs in a suite, if still fresh: their order tells a broken test from a flaky one. */
     Optional<RunHistory> masterHistoryOf(long testId, String buildTypeId) {
-        return history.peek(new HistoryKey(testId, buildTypeId));
+        return baseHistoryOf(testId, buildTypeId, "master");
+    }
+
+    Optional<RunHistory> baseHistoryOf(long testId, String buildTypeId, String branch) {
+        return history.peek(HistoryKey.of(testId, buildTypeId, branch));
     }
 
     /** Sweeps out expired entries so long uptimes don't accumulate dead results/history in memory
@@ -223,7 +238,11 @@ public class AnalysisCache implements SnapshotCache {
      * Master history is per suite: one test id runs in several suites of a chain (the C++ tests run on
      * Windows, Linux and Clang), and each suite has its own failure rate on master.
      */
-    record HistoryKey(long testId, String buildTypeId) {
+    record HistoryKey(long testId, String buildTypeId, @JsonInclude(JsonInclude.Include.NON_NULL) String branch) {
+        static HistoryKey of(long testId, String suite, String branch) {
+            // Snapshots written before release PRs contain only master history and have no branch field.
+            return new HistoryKey(testId, suite, TcClient.isMaster(branch) ? null : Objects.requireNonNull(branch));
+        }
     }
 
     /**

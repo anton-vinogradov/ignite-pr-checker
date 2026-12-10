@@ -3,12 +3,15 @@ package com.github.igniteprchecker.web;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.github.igniteprchecker.Jackson2Defaults;
+import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.analysis.SuiteBaseline;
 import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.config.AnalysisProperties;
@@ -74,8 +77,10 @@ class QueueAtTopTest {
         AnalysisProperties cfg = new AnalysisProperties(null, "RunAll", null, null, null, null, null);
         tc = new TcClient(new TeamcityProperties("http://" + server.getAddress().getHostString() + ":"
             + server.getAddress().getPort() + "/"), cfg, new Metrics(Jackson2Defaults.mapper()));
+        PrHeads heads = mock(PrHeads.class);
+        when(heads.targetForRun(anyInt())).thenReturn(new GithubClient.PrTarget("master", null));
         mvc = MockMvcBuilders.standaloneSetup(new TriggerController(tc,
-                mock(RerunTracker.class), mock(PrHeads.class), mock(SuiteBaseline.class), cfg))
+                mock(RerunTracker.class), heads, mock(SuiteBaseline.class), cfg))
             .setControllerAdvice(new ApiExceptionHandler(tc, mock(Warmer.class)))
             .build();
     }
@@ -177,6 +182,8 @@ class QueueAtTopTest {
                 }
             }
         }
+        else if (path.equals("/app/rest/builds") && ex.getRequestURI().getQuery().contains("branch:(default:true)"))
+            body = "{\"count\":1,\"build\":[{\"id\":1234}]}";
         else if (path.equals("/app/rest/builds") || path.equals("/app/rest/buildQueue"))
             body = "{\"build\":[" + String.join(",", waiting) + "]}";
         else if (path.equals("/app/rest/users/current"))

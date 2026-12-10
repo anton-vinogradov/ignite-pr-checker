@@ -395,7 +395,7 @@ class RerunRulesPageTest {
         String page = Files.readString(PAGE, UTF_8).replaceAll("\\s+", " ");
 
         assertThat(page).contains("Tests that did not run cannot fail. Nothing to do if this PR removes tests on purpose. If not, "
-                + "compare the test list with master and re-run.")
+                + "compare the test lists and re-run.")
             .contains("Not blockers yet: there are too few runs of this code to tell a break from a flake. <span "
                 + "class=\"rerun-advice\">Re-run their suites: if they keep failing, they become blockers; if they pass, they "
                 + "drop out.</span>")
@@ -403,7 +403,7 @@ class RerunRulesPageTest {
                 + "The checker tries again by itself.")
             .contains("None of their failures is blamed on this PR (see Not blamed on this PR), so the results of the tests "
                 + "they ran stand. Nothing to do.")
-            .contains("title=\"These tests failed, but they fail on master too, are flaky, or passed in a later run.\"")
+            .contains("title=\"These tests also failed on the comparison branch, are flaky, or passed in a later run.\"")
             .contains("The checker does not look for blockers in a suite that timed out or crashed: its tests may have "
                 + "failed only because of that.")
             .doesNotContain("Didn't complete a reliable run", "the passes above them", "How the test classes this PR adds or "

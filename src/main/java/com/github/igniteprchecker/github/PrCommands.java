@@ -366,24 +366,20 @@ public class PrCommands implements SnapshotCache {
         int number = pr.number();
         TcModel.Build build = null;
         try {
-            // A new command supersedes only its starter's chains and reruns. With the proxy enabled,
-            // the fresh head must be known before these cancellations, so a failed read leaves the old runs going.
-            boolean pinned = ignite.enabled();
-            int chains = pinned ? 0
-                : standing.asUser(user, () -> tc.cancelOwnRunAllChains(actor.get().tcToken(), number, user));
-            int reruns = pinned ? 0 : standing.cancelWaves(user, actor.get().tcToken(), number);
-
-            // Style first, trigger second: the fix commit must be the revision the chain builds. It is pushed with the
-            // user's own token, the one thing the checker does with it.
-            String styleNote = actor.get().ghToken() != null && standing.styleFixOn(user)
-                ? styleFix.fixForCommand(number, actor.get(), c.user().login())
-                : standing.styleFixOn(user) ? styleFixWaits(user) : null;
-
-            IgnitePrRuns.Prepared prepared = ignite.prepareRunAll(number);
-            if (pinned) {
-                chains = standing.asUser(user, () -> tc.cancelOwnRunAllChains(actor.get().tcToken(), number, user));
-                reruns = standing.cancelWaves(user, actor.get().tcToken(), number);
+            GithubClient.PrTarget target = checkedTarget(actor.get(), number, null);
+            String styleNote = null;
+            if (standing.styleFixOn(user)) {
+                if (actor.get().ghToken() != null) {
+                    styleNote = styleFix.fixForCommand(number, actor.get(), c.user().login());
+                    target = checkedTarget(actor.get(), number, target.branch());
+                }
+                else
+                    styleNote = styleFixWaits(user);
             }
+
+            IgnitePrRuns.Prepared prepared = ignite.prepareRunAll(number, target);
+            int chains = standing.asUser(user, () -> tc.cancelOwnRunAllChains(actor.get().tcToken(), number, user));
+            int reruns = standing.cancelWaves(user, actor.get().tcToken(), number);
 
             QueuedBelowTopException belowTop = null;
             try {
@@ -415,6 +411,10 @@ public class PrCommands implements SnapshotCache {
             log.info("/run-all by {} ({}): RunAll queued for PR {}{}", c.user().login(), user, pr,
                 belowTop != null ? " (top refused)" : cmd.top() ? " (top)" : "");
         }
+        catch (RunAllBaseline e) {
+            react(pr, user, c.id(), "confused");
+            explain(pr, user, c, e.comment());
+        }
         catch (Throwable e) {
             // Throwable: an Error escaping here once took the whole command poll down with it.
             log.warn("/run-all by {} for PR {} failed{}: {}", c.user().login(), pr,
@@ -428,6 +428,11 @@ public class PrCommands implements SnapshotCache {
                 explain(pr, user, c, "🚀 _Nothing was queued: " + queueFailure(e) + "._");
             }
         }
+    }
+
+    private GithubClient.PrTarget checkedTarget(StandingVisas.GhActor actor, int pr, String checkedBranch) {
+        return standing.asUser(actor.username(), () -> RunAllBaseline.require(tc, actor.tcToken(),
+            () -> github.prTarget(pr), checkedBranch));
     }
 
     /** A suite command never passes through the RunAll replacement or checkstyle paths. */
