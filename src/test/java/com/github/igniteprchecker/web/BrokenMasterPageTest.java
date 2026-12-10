@@ -126,6 +126,21 @@ class BrokenMasterPageTest {
         assertThat(out.get("requests").toString()).isEqualTo("[\"/api/master-suite?suite=Node\",\"/api/master-suite?suite=Duck\"]");
     }
 
+    @Test
+    void suiteAndPrTestDetailsUseTheCutoffOfTheDisplayedRun() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + BROKEN + """
+            broken.targetBranch = 'ignite-2.19';
+            broken.baselineAt = 1700000000;
+            page.route('/api/master-suite', {body:{buildId:0}});
+            await page.load('?pr=13575');
+            report([...page.fetches('/api/master-suite'), ...page.fetches('/api/pr-tests')].map(r => r.url));
+            """);
+
+        assertThat(out.size()).isEqualTo(3);
+        for (JsonNode request : out)
+            assertThat(request.asText()).contains("targetBranch=ignite-2.19&finishedBy=1700000000");
+    }
+
     /** Given a different, missing or unavailable master result, the page never claims a matching failure. */
     @ParameterizedTest
     @CsvSource({

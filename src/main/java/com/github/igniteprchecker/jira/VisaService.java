@@ -705,7 +705,10 @@ public class VisaService {
                 }
             }
 
-            return new Broken(groups.stream().filter(g -> g.upstream() != null).toList(), others, rerun, same, masters, Caveats.comparisonBranch(r));
+            // The live master board can have changed since this RunAll finished.
+            MasterSuites liveMaster = r.baselineAt() > 0 ? null : masters;
+            return new Broken(groups.stream().filter(g -> g.upstream() != null).toList(), others, rerun, same,
+                liveMaster, Caveats.comparisonBranch(r));
         }
 
         MasterSuites.OnMaster onMaster(BrokenSuite s) {

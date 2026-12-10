@@ -5,6 +5,7 @@ let githubRepo = 'apache/ignite';
 let jiraBase = 'https://issues.apache.org/jira'; // from /api/config, as the visa uses it
 let tcBase = ''; // TeamCity base URL (ends with '/'), from /api/config
 let selectedPr = null;
+let linkedRun = null; // the saved run currently shown with the full PR controls
 let lastResult = null; // the currently rendered analysis (drives the root-cause view)
 let myUsername = ''; // logged-in TeamCity username, to flag PRs whose RunAll you triggered ("my run")
 let canAdmin = false; // an operator: may update the service
@@ -25,7 +26,7 @@ function projectPath(repo = selectedRepo) { return '/' + (repo === null ? 'ignit
 function settingsPage() { return location.pathname === '/settings'; }
 function settingsAddress(section) {
     const query = new URLSearchParams({ repo: selectedRepo ?? 'ignite' });
-    const pr = settingsPage() ? prFromUrl() : selectedPr;
+    const pr = settingsPage() ? prFromUrl() : selectedPr || (pinnedVerdict() ? prFromUrl() : null);
     if (pr) query.set('pr', pr);
     if (section) query.set('section', section);
     return '/settings?' + query;
@@ -110,10 +111,17 @@ function sayAloud(text) {
     el.textContent = '';
     requestAnimationFrame(() => { el.textContent = text; });
 }
-function show(view) {
+function show(view, opening = true) {
+    linkedRun = null;
     const guest = view === 'login';
     const snapshot = view === 'snapshot';
+    $('prWorkspace').classList.toggle('hidden', view === 'settings');
+    $('prWorkspace').classList.toggle('guest', guest);
+    $('prPane').classList.toggle('hidden', guest);
+    $('paneResizer').classList.toggle('hidden', guest);
+    $('publicPane').classList.toggle('hidden', !guest);
     $('publicView').classList.toggle('hidden', !guest && !snapshot);
+    clearBaseComparison();
     $('loginView').classList.toggle('hidden', !guest);
     $('analyzeView').classList.toggle('hidden', view !== 'analyze');
     $('settingsPanel').classList.toggle('hidden', view !== 'settings');
@@ -122,7 +130,7 @@ function show(view) {
     $('settingsBtn').classList.toggle('hidden', guest);
     if (guest) paintLoginPr();
     publicRequest++;
-    if (guest || snapshot) showPublicPage(guest, publicRequest);
+    if (guest || snapshot) showPublicPage(guest, publicRequest, opening);
     paintTab();
 }
 
@@ -225,11 +233,11 @@ function publicVerdictPath(repo, pr, query) {
 
 // Both reads are independent. A closed PR can have a verdict, and a slow GitHub list must not hold it up.
 let publicRequest = 0;
-async function showPublicPage(guest, request) {
+async function showPublicPage(guest, request, opening) {
     const repo = repoFromUrl(), pr = prFromUrl(), query = new URLSearchParams(location.search);
     const available = !settingsPage() && projectAvailable(repo);
     const pane = $('publicPane'), nav = $('publicNav'), output = $('publicVerdict');
-    pane.classList.toggle('hidden', !available);
+    pane.classList.toggle('hidden', !available || !guest);
     nav.classList.toggle('hidden', !available);
     output.classList.toggle('hidden', !available || !pr && !pinnedVerdict(query));
     if (!available) return;
@@ -260,10 +268,14 @@ async function showPublicPage(guest, request) {
         output.innerHTML = title + publicVerdictHtml(response, info, query, repo, pr);
         if (states.length) output.querySelectorAll('details').forEach((d, i) => { d.open = states[i]; });
     };
-    publicRead(prApi('prs', null, repo)).then(({ body }) => {
-        if (request !== publicRequest) return;
+    readJson(prApi('prs', null, repo)).then(({ body }) => {
+        if (request !== publicRequest && !(linkedRun && linkedRun.buildId === response?.body?.buildId && isOpen(pr, repo))) return;
         const prs = Array.isArray(body) ? body : [];
-        list.innerHTML = prs.map(p => prRow({ ...p, triggeredBy: null }, repo, current(p.number), p.number === pr))
+        if (!guest && Array.isArray(body)) {
+            tabPrs.all = prs;
+            if (prTab === 'all') renderPrList();
+        }
+        if (guest) list.innerHTML = prs.map(p => prRow({ ...p, triggeredBy: null }, repo, current(p.number), p.number === pr))
             .join('') || '<li class="pr-none muted">'
             + (Array.isArray(body) ? T('No open PRs.') : T('Could not load open PRs. Reload the page to try again.')) + '</li>';
         info = prs.find(p => p.number === pr);
@@ -272,11 +284,52 @@ async function showPublicPage(guest, request) {
     if (output.classList.contains('hidden')) return;
     paint();
     const path = publicVerdictPath(repo, pr, query);
-    response = path ? await publicRead(path) : { status: 404 };
+    response = path ? await readJson(path) : { status: 404 };
+    if (request !== publicRequest) return;
     paint();
+    const saved = response.body;
+    if (!saved || saved.project !== (repo || 'ignite') || saved.pr !== pr) return;
+    if (pinnedVerdict(query)) {
+        if (String(saved.buildId) !== query.get('build') || query.has('sha')
+            && saved.revision?.toLowerCase() !== query.get('sha').toLowerCase()) return;
+        // A newer commit is not evidence that a newer RunAll actually finished.
+        const { body: latest } = await readJson(publicVerdictPath(repo, pr, new URLSearchParams({ pr })));
+        if (request !== publicRequest) return;
+        if (latest?.pr === pr && latest.project === saved.project && Number.isSafeInteger(latest.buildId)
+            && latest.buildId > saved.buildId) {
+            links[0] = '<a class="act" href="' + esc(current(pr)) + '">' + esc(repo
+                ? T('Open latest build #{0}', latest.buildId) : T('Open latest RunAll #{0}', latest.buildId)) + '</a>';
+            nav.innerHTML = links.join('');
+        } else if (opening && !guest && !repo && saved.revision && latest?.buildId === saved.buildId) {
+            const { body: held } = await readJson(linkedRunPath(saved));
+            if (request !== publicRequest) return;
+            if (matchesLinkedRun(held, saved)) {
+                openPr(pr, false, repo, { run: held, saved });
+                return;
+            }
+        }
+    }
+    if (opening && !guest && !repo) offerBaseComparison(pr, saved, saved);
 }
 
-async function publicRead(path) {
+function linkedRunPath(saved) {
+    return '/api/linked-run?' + new URLSearchParams({ pr: saved.pr, build: saved.buildId, sha: saved.revision });
+}
+
+function matchesLinkedRun(run, saved) {
+    return run?.prNumber === saved.pr && run.buildId === saved.buildId && !run.live && run.finishedAt === saved.finishedAt
+        && run.revision?.toLowerCase() === saved.revision.toLowerCase() && run.targetBranch === saved.targetBranch
+        && run.computedAt === saved.computedAt;
+}
+
+function returnToLinkedReport() {
+    stopRunsPoll();
+    selectedPr = lastResult = null;
+    show('snapshot', false);
+    syncPane();
+}
+
+async function readJson(path) {
     try {
         const r = await api(path);
         return { status: r.status, body: r.ok ? await r.json() : null };
@@ -285,7 +338,112 @@ async function publicRead(path) {
     }
 }
 
-function publicVerdictHtml(response, info, query, repo, pr) {
+// A page opening reads the offer once. Run polling and a comparison never change the saved verdict.
+let baseComparison = null;
+
+function clearBaseComparison() {
+    baseComparison = null;
+    $('prWorkspace').classList.remove('comparing');
+    $('comparisonReport').classList.add('hidden');
+    $('baseComparison').classList.add('hidden');
+}
+
+async function offerBaseComparison(pr, run, saved) {
+    if (!run.finishedAt || !Number.isSafeInteger(run.buildId) || !/^[a-f0-9]{40}$/i.test(run.revision)) return;
+    const c = { pr, build: run.buildId, sha: run.revision, computedAt: run.computedAt,
+        branch: run.targetBranch || 'master', saved };
+    c.params = new URLSearchParams({ project: 'ignite', pr, build: c.build, sha: c.sha });
+    baseComparison = c;
+    const { body: base } = await readJson('/api/verdict/baseline?' + c.params);
+    if (baseComparison !== c || base?.targetBranch !== c.branch || !Number.isSafeInteger(base.newerBuildId)
+        || base.newerBuildId <= 0) return;
+    c.base = base;
+    c.note = T('A newer RunAll (#{0}) finished on {1}.', base.newerBuildId, c.branch) + ' '
+        + (base.originalBuildId ? T('The original verdict used RunAll #{0}.', base.originalBuildId)
+            : T('The original baseline build is unknown.'));
+    showOriginalComparison();
+}
+
+function showOriginalComparison() {
+    const c = baseComparison;
+    if (!c?.base) return;
+    $('prWorkspace').classList.remove('comparing');
+    $('comparisonReport').classList.add('hidden');
+    $('baseComparison').classList.remove('hidden');
+    $('baseComparisonNote').textContent = c.note;
+    $('compareBase').textContent = T('Compare with the new run of {0}', c.branch);
+    $('compareBase').classList.remove('hidden');
+    $('compareBase').disabled = false;
+    $('showOriginal').classList.add('hidden');
+}
+
+function comparisonChanges(original, preview) {
+    const changes = [];
+    for (const [field, label] of [['blockers', T('Blockers')], ['watch', T('Tests to watch')],
+        ['unverified', T('Unverified failures')], ['filtered', T('Not blamed on this PR')],
+        ['brokenSuites', T('Broken suites')], ['shrunkSuites', shrunkHeading(preview.targetBranch)],
+        ['cancelledSuites', T('Cancelled suites')], ['missingBaselineSuites', T('Suites without baseline data')]]) {
+        const before = original[field] || [], after = preview[field] || [];
+        if (before.length !== after.length) changes.push(label + ' ' + before.length + ' → ' + after.length);
+        else {
+            const rows = list => JSON.stringify(list.map(t => typeof t === 'string' ? t
+                : JSON.stringify([t.suiteBuildId, t.suiteName, t.name, t.reason])).sort());
+            if (rows(before) !== rows(after)) changes.push(T('{0}: details changed', label));
+        }
+    }
+    if (changes.length) return changes.join(' · ');
+    const changed = ['standing', 'onlyMasterFailures', 'incomplete'].some(k => original[k] !== preview[k]);
+    return changed ? T('The verdict changed.') : T('The verdict is unchanged.');
+}
+
+async function compareWithBase() {
+    const c = baseComparison;
+    if (!c?.base || $('compareBase').disabled) return;
+    const baseId = c.base.newerBuildId;
+    $('compareBase').disabled = true;
+    $('baseComparisonNote').textContent = T('Comparing with RunAll #{0} of {1}…', baseId, c.branch);
+    try {
+        const original = c.saved || (await readJson('/api/public/verdict?' + c.params)).body;
+        if (baseComparison !== c) return;
+        const matchesRun = r => r?.project === 'ignite' && r.pr === c.pr && r.buildId === c.build
+            && r.revision?.toLowerCase() === c.sha.toLowerCase() && (r.targetBranch || 'master') === c.branch;
+        if (!matchesRun(original) || original.computedAt !== c.computedAt) {
+            $('baseComparisonNote').textContent = T('The original result changed. Reload the page to compare it.');
+            return;
+        }
+        const response = await api('/api/verdict/compare?' + c.params + '&baseBuild=' + baseId
+            + '&sourceAt=' + original.computedAt, { method: 'POST' });
+        if (baseComparison !== c) return;
+        if (response.status === 401) { await loggedOut(response); return; }
+        if (response.status === 409) {
+            $('baseComparisonNote').textContent = T('The checker could not confirm the original results. Reload the page to try again.');
+            return;
+        }
+        if (!response.ok) throw new Error();
+        const preview = await response.json();
+        if (baseComparison !== c) return;
+        if (!matchesRun(preview) || preview.baselineBuildId !== baseId) throw new Error();
+        $('baseComparisonNote').textContent = T('PR #{0} compared with RunAll #{1} of {2}.', c.pr, baseId, c.branch)
+            + ' ' + comparisonChanges(original, preview);
+        $('comparisonReport').innerHTML = publicVerdictHtml({ status: 200, body: preview }, null, c.params, null, c.pr, true);
+        $('comparisonReport').classList.remove('hidden');
+        $('prWorkspace').classList.add('comparing');
+        $('compareBase').classList.add('hidden');
+        $('showOriginal').classList.remove('hidden');
+        $('showOriginal').focus();
+    } catch {
+        if (baseComparison !== c) return;
+        $('baseComparisonNote').textContent = T('Could not compare with RunAll #{0} of {1}. The original verdict is shown.',
+            baseId, c.branch);
+    } finally {
+        if (baseComparison === c) $('compareBase').disabled = false;
+    }
+}
+
+$('compareBase').onclick = compareWithBase;
+$('showOriginal').onclick = () => { showOriginalComparison(); $('compareBase').focus(); };
+
+function publicVerdictHtml(response, info, query, repo, pr, preview = false) {
     if (!response) return '<p class="busy">' + T('Loading the saved verdict…') + '</p>';
     const { status, body: v } = response;
     const pinned = pinnedVerdict(query);
@@ -306,10 +464,10 @@ function publicVerdictHtml(response, info, query, repo, pr) {
     const commit = v.revision ? 'SHA <code>' + esc(v.revision) + '</code>' : T('Commit unknown');
     // Saved Ignite reports from before release-branch support always compared with master.
     const compared = v.targetBranch || 'master';
-    let html = '<p>' + build + ' · ' + commit + comparisonLabel(compared, repo) + '</p>';
+    let html = '<p>' + build + ' · ' + commit + comparisonLabel(compared, repo, v.baselineBuildId, v.tcBase) + '</p>';
     const timing = [];
     if (v.finishedAt) timing.push(T('Run finished {0}', fmtDay(v.finishedAt * 1000)));
-    if (v.computedAt) timing.push(T('Verdict saved {0}', fmtDay(v.computedAt)));
+    if (!preview && v.computedAt) timing.push(T('Verdict saved {0}', fmtDay(v.computedAt)));
     html += '<p class="muted">' + esc(timing.join(' · ')) + '</p>' + running;
     const known = /^[a-f0-9]{40}$/i.test(v.revision) && /^[a-f0-9]{40}$/i.test(info?.headSha);
     const outdated = known && v.revision.toLowerCase() !== info.headSha.toLowerCase();
@@ -434,8 +592,10 @@ function targetLabel(branch, repo) {
     return `<span class="pr-target" title="${label}"><span class="sr-only">${esc(T('Target branch:'))} </span><span aria-hidden="true">→ </span>${esc(branch)}</span> `;
 }
 
-function comparisonLabel(branch, repo) {
-    return !repo && branch ? ' · ' + esc(T('Compared with {0}', branch)) : '';
+function comparisonLabel(branch, repo, buildId, base) {
+    if (repo || !branch) return '';
+    const label = ' · ' + esc(T('Compared with {0}', branch));
+    return buildId ? label + ' (' + publicBuildLink(base, buildId, 'RunAll #' + buildId) + ')' : label;
 }
 
 function matchingSuiteHeading(branch) {
@@ -893,9 +1053,12 @@ function findLi(number) {
 }
 
 // Select a PR within the project's page and keep that project in its address and every request.
-function openPr(number, push, repo = repoFromUrl()) {
+function openPr(number, push, repo = repoFromUrl(), linked = null) {
     closePostDialog();
     if (!projectAvailable(repo)) { showProjectError(repo); return; }
+    if ($('analyzeView').classList.contains('hidden')) show('analyze');
+    clearBaseComparison();
+    linkedRun = linked?.saved || null;
     selectedPr = number;
     selectedRepo = repo;
     resetBaseline();
@@ -936,7 +1099,10 @@ function openPr(number, push, repo = repoFromUrl()) {
     stopRunsPoll();
     if (push) history.pushState(selectedRepo ? { pr: number, repo: selectedRepo } : { pr: number }, '',
         prAddress(number, selectedRepo));
-    analyze(number);
+    if (linked) {
+        renderResult(linked.run);
+        offerBaseComparison(number, linked.run, linked.saved);
+    } else analyze(number, false, true);
     loadRuns(number);
 }
 
@@ -1257,6 +1423,10 @@ async function loadRuns(number) {
         paintTab();
         paintVisaLine();
         schedulePoll();
+        return false;
+    }
+    if (linkedRun && runs.some(b => b.runAll && b.buildId !== linkedRun.buildId)) {
+        returnToLinkedReport();
         return false;
     }
     runsNow = runs;
@@ -1817,11 +1987,12 @@ async function enterApp(username, linked) {
         }
         return;
     }
+    resetPrTabs(linked);
     if (pinnedVerdict()) {
         show('snapshot');
+        syncPane();
         return;
     }
-    resetPrTabs(linked);
     show('analyze');
     $('actions').classList.add('hidden');
     $('runsRow').classList.add('hidden');
@@ -1832,10 +2003,14 @@ async function enterApp(username, linked) {
 }
 
 function goHome(push) {
+    linkedRun = null;
+    if ($('analyzeView').classList.contains('hidden')) show('analyze');
+    clearBaseComparison();
     closePostDialog();
     selectedPr = null;
     resetBaseline();
     selectedRepo = repoFromUrl();
+    if (push) history.pushState({}, '', projectPath());
     $('settingsBtn').href = settingsAddress();
     if (!projectAvailable(selectedRepo)) { showProjectError(selectedRepo); return; }
     lastResult = null;
@@ -1848,7 +2023,6 @@ function goHome(push) {
     phaseNow = null;
     paintTab();
     stopRunsPoll();
-    if (push) history.pushState({}, '', projectPath());
     for (const li of $('prList').children) li.classList.remove('sel');
     $('prTitle').classList.add('muted');
     $('prTitle').textContent = T('Pick a PR on the left, or type its number in the filter.');
@@ -1919,13 +2093,15 @@ let analyzeRetries = 0;
 
 // `quiet` is a background look while the page is being read: no "Analyzing…", nothing hidden,
 // nothing redrawn unless the verdict changed, and a failure waits for the next poll.
-async function analyze(number, quiet) {
+async function analyze(number, quiet, opening = false) {
     if (!number) return;
     const repo = selectedRepo;
+    const pinned = linkedRun;
+    const stillOpen = () => isOpen(number, repo) && linkedRun === pinned;
     const progTimer = quiet ? null : startAnalyzing(number);
     let r;
     try {
-        r = await api(prApi('analyze', number, repo));
+        r = await api(pinned ? linkedRunPath(pinned) : prApi('analyze', number, repo));
     }
     catch (e) {
         r = null; // network error: treat like a restart blip below
@@ -1933,11 +2109,13 @@ async function analyze(number, quiet) {
     finally {
         clearInterval(progTimer);
     }
-    if (!isOpen(number, repo)) return; // a newer selection superseded this one
+    if (!stillOpen()) return;
     if (r && r.status === 401) return loggedOut(r);
+    if (linkedRun && r?.status === 404) { returnToLinkedReport(); return; }
     if (quiet && (!r || !r.ok)) return;
     if (!r || !r.ok) {
         const { error, noRun } = r ? await r.json().catch(() => ({})) : {};
+        if (!stillOpen()) return;
         // A real "this PR has no run" answer comes with our own message; anything else
         // (Spring's bare "Not Found", 502/503, network failure) is almost always a deploy
         // restart — keep calm and retry instead of flashing a scary error.
@@ -1950,7 +2128,7 @@ async function analyze(number, quiet) {
             analyzeRetries++;
             sayStatus(why ? T`Could not analyze this PR: ${tr(why)}. Retrying…`
                 : T('The service may be busy or restarting. Retrying…'), { busy: true });
-            setTimeout(() => { if (isOpen(number, repo)) analyze(number); }, 4000);
+            setTimeout(() => { if (stillOpen()) analyze(number, quiet, opening); }, 4000);
             return;
         }
         sayStatus(why ? T`Could not analyze this PR: ${tr(why)}.`
@@ -1962,8 +2140,10 @@ async function analyze(number, quiet) {
     }
     analyzeRetries = 0;
     const res = await r.json();
-    if (!isOpen(number, repo)) return;
+    if (!stillOpen()) return;
+    if (linkedRun && !matchesLinkedRun(res, linkedRun)) { returnToLinkedReport(); return; }
     clearFailedRefresh();
+    if (opening && !repo && !res.live) offerBaseComparison(number, res);
     verdictDue = false;
     if (quiet && sameVerdict(lastResult, res)) {
         lastResult = res;
@@ -2084,8 +2264,9 @@ function masterGroupText(g) {
 }
 
 function comparisonQuery(res) {
+    const finishedBy = res.baselineAt || res.mergedAt;
     return (res.targetBranch ? '&targetBranch=' + encodeURIComponent(res.targetBranch) : '')
-        + (res.mergedAt ? '&finishedBy=' + encodeURIComponent(res.mergedAt) : '');
+        + (finishedBy ? '&finishedBy=' + encodeURIComponent(finishedBy) : '');
 }
 
 async function loadBrokenMaster(view, groups) {
@@ -2599,13 +2780,12 @@ function renderFreshness(res) {
             ? `<a class="live-tag" href="${tcBase}build/${res.liveBuildId}" target="_self" rel="noopener" title="${T('Includes results from a RunAll that is still running — click to open that run in TeamCity')}">${T('● includes an unfinished run')}</a>`
             : `<span class="live-tag" title="${T('Includes results from a RunAll that is still running — failures from the suites that did finish are folded in')}">${T('● includes an unfinished run')}</span>`)
         : '';
-    const computed = (res.targetBranch ? T('When the checker compared this run with {0}.', esc(res.targetBranch))
-        : T('When the checker last computed this verdict from the run and master\'s history.'))
-        + (res.mergedAt ? '' : ' ' + T('↻ computes it again.'));
+    const computed = res.targetBranch ? T('When the checker compared this run with {0}.', esc(res.targetBranch))
+        : T('When the checker last computed this verdict from the run and master\'s history.');
     $('freshText').innerHTML = buildLabel + runWhen(res) + ` · <span class="hint" title="${computed}">`
         + T`updated ${esc(ago(res.computedAt))}` + '</span>';
-    $('freshMore').innerHTML = comparisonLabel(res.targetBranch, res.repo) + suitesRanLabel(res) + liveTag;
-    $('refreshBtn').classList.toggle('hidden', !!res.mergedAt);
+    $('freshMore').innerHTML = comparisonLabel(res.targetBranch, res.repo, res.baselineBuildId, tcBase) + suitesRanLabel(res) + liveTag;
+    $('refreshBtn').classList.toggle('hidden', !!res.mergedAt || !res.repo && !res.live && !res.incompleteSince);
 }
 
 // The selected project's run, any later run counted in its verdict, and both tested commits.
@@ -2674,6 +2854,8 @@ function lookAgainIfStale(res) {
 // the head-moved note costs a TeamCity and a GitHub call, so it is asked for again only when the
 // build changed, or when `force`d by the reader.
 function renderResult(res, { quiet = false, force = false } = {}) {
+    if (baseComparison && (baseComparison.build !== res.buildId || baseComparison.sha !== res.revision
+        || baseComparison.branch !== (res.targetBranch || 'master'))) clearBaseComparison();
     const prev = lastResult && resKey(lastResult) === resKey(res) ? lastResult : null;
     const kept = prev ? openState() : null;
     lastResult = res;
@@ -3579,10 +3761,12 @@ function clearFailedRefresh() {
 // Force a fresh recompute of the current PR's analysis (bypassing the cache).
 async function refresh() {
     if (!selectedPr) return;
+    if (linkedRun) { await analyze(selectedPr, true); return; }
     const pr = selectedPr;
+    const view = publicRequest;
     const repo = selectedRepo;
     const icon = $('refreshBtn');
-    if (icon) icon.classList.add('spin');
+    if (icon) icon.setAttribute('aria-busy', 'true');
     let r;
     try {
         r = await api(prApi('refresh', pr, repo), { method: 'POST' });
@@ -3591,9 +3775,9 @@ async function refresh() {
         r = null;
     }
     finally {
-        if (icon) icon.classList.remove('spin');
+        if (icon) icon.removeAttribute('aria-busy');
     }
-    if (!isOpen(pr, repo)) return; // a newer selection superseded this one
+    if (view !== publicRequest || !isOpen(pr, repo)) return; // a newer selection superseded this one
     if (r && r.status === 401) return loggedOut(r);
     if (!r || !r.ok) {
         const { error, noRun } = r ? await r.json().catch(() => ({ error: T('refresh failed') })) : {};
@@ -3611,7 +3795,9 @@ async function refresh() {
         return;
     }
     verdictDue = false;
-    renderResult(await r.json(), { force: true });
+    const result = await r.json();
+    if (view !== publicRequest || !isOpen(pr, repo)) return;
+    renderResult(result, { force: true });
     paintTab();
     loadRuns(pr);
 }
@@ -5666,9 +5852,12 @@ $('notifyBtn').onclick = toggleNotify;
 $('refreshBtn').onclick = refresh;
 window.addEventListener('popstate', () => {
     if (settingsPage()) return;
-    if ($('analyzeView').classList.contains('hidden')) {
-        if (!$('publicView').classList.contains('hidden'))
-            show($('loginView').classList.contains('hidden') ? 'snapshot' : 'login');
+    if (!$('loginView').classList.contains('hidden')) { show('login'); return; }
+    if (pinnedVerdict()) {
+        selectedPr = lastResult = null;
+        stopRunsPoll();
+        show('snapshot');
+        syncPane();
         return;
     }
     const pr = prFromUrl();
@@ -5704,7 +5893,7 @@ wireThemeToggle();
 
 // Draggable divider: resize the PR list pane, persist the width, double-click to reset.
 (function () {
-    const split = document.getElementById('analyzeView');
+    const split = document.getElementById('prWorkspace');
     const pane = document.querySelector('.pr-pane');
     const resizer = document.getElementById('paneResizer');
     if (!split || !pane || !resizer) return;
@@ -5746,8 +5935,8 @@ const narrowScreen = matchMedia('(max-width: 768px)');
 let narrowListOpen = false;
 
 function syncPane() {
-    const split = $('analyzeView');
-    const hasPr = !!selectedPr;
+    const split = $('prWorkspace');
+    const hasPr = !!selectedPr || pinnedVerdict() && !!prFromUrl();
     let saved = false;
     try { saved = localStorage.getItem('prPaneCollapsed') === '1'; } catch (e) { /* private mode */ }
     split.classList.toggle('collapsed', hasPr && (narrowScreen.matches ? !narrowListOpen : saved));

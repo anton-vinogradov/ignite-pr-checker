@@ -174,6 +174,105 @@ class PublicVerdictPageTest {
         assertThat(out.get("privateReads").size()).isZero();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void signedInReaderComparesOnlyOnRequestAndCanReturnToTheOriginal(boolean pinned) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
+            saved.targetBranch = 'ignite-2.19';
+            saved.baselineBuildId = 8000;
+            page.route('/api/analyze', { body: saved });
+            page.route('/api/public/verdict?', { body: saved });
+            page.route('/api/verdict/baseline?', { body: { targetBranch: saved.targetBranch,
+                originalBuildId: 8000, newerBuildId: 9999 } });
+            page.route('/api/verdict/compare?', { body: { ...saved, baselineBuildId: 9999, blockers: [] } }, 'POST');
+            await page.load('/ignite?pr=13575' + (%s ? '&build=9001&sha=' + sha : ''));
+            await page.setHidden(true);
+            await page.setHidden(false);
+            await page.tick(120000);
+            const before = page.fetches('/api/verdict/compare').length;
+            const label = page.text('compareBase');
+            await page.el('compareBase').onclick();
+            const comparing = page.el('prWorkspace').classList.contains('comparing');
+            const change = page.text('baseComparisonNote'), preview = page.text('comparisonReport');
+            page.el('showOriginal').onclick();
+            report({ before, label, comparing, change, preview, offerReads: page.fetches('/api/verdict/baseline').length,
+                posts: page.fetches('/api/verdict/compare'), back: !page.el('prWorkspace').classList.contains('comparing') });
+            """.formatted(pinned));
+
+        assertThat(out.get("before").asInt()).isZero();
+        assertThat(out.get("offerReads").asInt()).isOne();
+        assertThat(out.get("label").asText()).contains("ignite-2.19");
+        assertThat(out.get("posts").size()).isOne();
+        assertThat(out.at("/posts/0/method").asText()).isEqualTo("POST");
+        assertThat(out.at("/posts/0/url").asText()).contains("pr=13575&build=9001&sha=" + "a".repeat(40) + "&baseBuild=9999");
+        assertThat(out.get("comparing").asBoolean()).isTrue();
+        assertThat(out.get("change").asText()).contains("Blockers 1 → 0");
+        assertThat(out.get("preview").asText()).contains("RunAll #9001", "RunAll #9999");
+        assertThat(out.get("back").asBoolean()).isTrue();
+    }
+
+    @Test
+    void theCurrentLinkedRunOpensTheNormalPrAndStaysOnItsBuildIfAnotherRunStarts() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
+            saved.targetBranch = 'master';
+            page.route('/api/public/verdict?', { body: saved });
+            page.route('/api/linked-run?', { body: saved });
+            await page.load('/ignite?pr=13575&build=9001&sha=' + sha);
+            const full = !page.el('analyzeView').classList.contains('hidden') && !page.el('results').classList.contains('hidden');
+            page.route('/api/runs', { body: [{runAll: true, buildId: 9123, state:'running'}] });
+            await page.run('loadRuns')(13575);
+            await page.settle();
+            report({full, saved:page.text('publicVerdict'), archived:page.el('analyzeView').classList.contains('hidden'),
+                analyzeReads: page.fetches('/api/analyze').length, offers: page.fetches('/api/verdict/baseline?').length});
+            """);
+        assertThat(out.get("full").asBoolean()).isTrue();
+        assertThat(out.get("archived").asBoolean()).isTrue();
+        assertThat(out.get("saved").asText()).contains("RunAll #9001").doesNotContain("RunAll #9123");
+        assertThat(out.get("analyzeReads").asInt()).isZero();
+        assertThat(out.get("offers").asInt()).isOne();
+    }
+
+    /** While a pinned read is pending, the reader opens the current PR. Its newer build stays on screen. */
+    @Test
+    void aLateReadOfTheLinkedRunCannotReplaceTheLatestRunAfterNavigation() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
+            saved.targetBranch = 'master';
+            page.route('/api/public/verdict?', { body: saved });
+            page.route('/api/linked-run?', { body: saved });
+            await page.load('/ignite?pr=13575&build=9001&sha=' + sha);
+            let finishLinked;
+            page.route('/api/linked-run?', () => new Promise(resolve => { finishLinked = resolve; }));
+            const reading = page.run('analyze')(13575, true);
+            await page.settle();
+            page.route('/api/analyze?', { body: { ...saved, buildId: 9123 } });
+            page.run('openPr')(13575, true);
+            await page.settle();
+            finishLinked({ body: saved });
+            await reading;
+            report({ build: page.run('lastResult').buildId });
+            """);
+
+        assertThat(out.get("build").asLong()).isEqualTo(9123);
+    }
+
+    @Test
+    void aGuestCanFollowAnOldReportToTheLatestBuildWithoutAnAccount() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/public/verdict?', url => ({ body: url.includes('&build=')
+                ? saved : { ...saved, buildId: 9123 } }));
+            await page.load('/ignite?pr=13575&build=9001&sha=' + sha);
+            report({ viewed: page.text('publicVerdict'), nav: page.text('publicNav'),
+                offer: page.fetches('/api/verdict/').length, controlsHidden: page.el('analyzeView').classList.contains('hidden'),
+                settingsHidden: page.el('settingsBtn').classList.contains('hidden') });
+            """);
+
+        assertThat(out.get("viewed").asText()).contains("RunAll #9001").doesNotContain("RunAll #9123");
+        assertThat(out.get("nav").asText()).contains("Open latest RunAll #9123");
+        assertThat(out.get("offer").asInt()).isZero();
+        assertThat(out.get("controlsHidden").asBoolean()).isTrue();
+        assertThat(out.get("settingsHidden").asBoolean()).isTrue();
+    }
+
     @Test
     void signedInReadersCanOpenABuildWithoutAShaEvenWhenGithubIsSlow() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """

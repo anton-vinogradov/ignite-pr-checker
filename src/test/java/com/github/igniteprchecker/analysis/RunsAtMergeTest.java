@@ -115,7 +115,7 @@ class RunsAtMergeTest {
         assertThat(done.mergedAt()).isEqualTo(MERGED_AT);
         assertThat(done.buildId()).isEqualTo(CHAIN);
         assertThat(merged.runsDue()).isEmpty();
-        verify(tc).getBaseBranchHistory(TOK, TEST, CU5, MERGED_AT);
+        verify(tc).getBaseBranchHistory(TOK, TEST, CU5, at(runAll().finishDate()));
         verify(tc, never()).getBaseBranchHistory(TOK, TEST, CU5);
 
         MergedVerdicts restarted = new MergedVerdicts(github, cache, dir, mapper);
@@ -243,7 +243,7 @@ class RunsAtMergeTest {
         assertThat(done.runsAtMerge()).as("computed once more").hasSize(1);
         assertThat(done.blockers()).extracting(TestVerdict::testId).containsExactly(TEST);
         assertThat(done.blockers().get(0).reason()).doesNotContain("other PRs");
-        verify(tc).otherBranchRuns(TOK, TEST, CU5, MERGED_AT);
+        verify(tc).otherBranchRuns(TOK, TEST, CU5, at(runAll().finishDate()));
         verify(tc, never()).otherBranchRuns(TOK, TEST, CU5);
     }
 
@@ -412,7 +412,7 @@ class RunsAtMergeTest {
         when(tc.getFailedTests(TOK, CHAIN_CU5)).thenReturn(List.of(new TcModel.TestOccurrence(
             "build:(id:" + CHAIN_CU5 + "),id:1", "GridCommandHandlerTest.testCacheIdle", "FAILURE",
             new TcModel.TestRef(TEST), null, null)));
-        when(tc.getBaseBranchHistory(TOK, TEST, CU5, MERGED_AT)).thenReturn(passes(50));
+        when(tc.getBaseBranchHistory(TOK, TEST, CU5, at(runAll().finishDate()))).thenReturn(passes(50));
         when(tc.prBranchRuns(TOK, PR, TEST, CU5)).thenReturn(List.of(occurrence(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT),
             occurrence(RERUN, "SUCCESS", HEAD)));
 

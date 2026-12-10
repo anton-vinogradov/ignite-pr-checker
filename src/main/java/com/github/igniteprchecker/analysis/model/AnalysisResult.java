@@ -91,7 +91,10 @@ public record AnalysisResult(
     List<RunRef> runsAtMerge,
     String targetBranch,
     List<String> missingBaselineSuites,
-    Set<String> sameOnTarget
+    Set<String> sameOnTarget,
+    long baselineAt,
+    long baselineBuildId,
+    String prEvidenceHash
 ) {
     public AnalysisResult {
         sameOnTarget = sameOnTarget == null ? Set.of() : Set.copyOf(sameOnTarget);
@@ -118,14 +121,24 @@ public record AnalysisResult(
         this(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites, shrunkSuites,
             suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt,
             branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision, mergedAt,
-            otherCodeRuns, runsAtMerge, "master", List.of(), Set.of());
+            otherCodeRuns, runsAtMerge, "master", List.of(), Set.of(), 0, 0, null);
     }
 
     public AnalysisResult withTargetBranch(String branch, List<String> missingSuites, Set<String> matchingSuites) {
+        return withBaseline(branch, missingSuites, matchingSuites, baselineAt, baselineBuildId);
+    }
+
+    public AnalysisResult withBaseline(String branch, List<String> missingSuites, Set<String> matchingSuites,
+        long cutoff, long baseBuildId) {
+        return withBaseline(branch, missingSuites, matchingSuites, cutoff, baseBuildId, prEvidenceHash);
+    }
+
+    public AnalysisResult withBaseline(String branch, List<String> missingSuites, Set<String> matchingSuites,
+        long cutoff, long baseBuildId, String evidence) {
         return new AnalysisResult(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites,
             shrunkSuites, suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt,
             finishedAt, branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision,
-            mergedAt, otherCodeRuns, runsAtMerge, branch, missingSuites, matchingSuites);
+            mergedAt, otherCodeRuns, runsAtMerge, branch, missingSuites, matchingSuites, cutoff, baseBuildId, evidence);
     }
 
     /** A result read from runs of the chain's own code, in the shape callers used before other code was told apart. */

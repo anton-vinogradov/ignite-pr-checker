@@ -113,10 +113,10 @@ class NavigationTest {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
             page.run('localStorage').setItem('prPaneCollapsed', '1');
             await page.load('/ignite?pr=13575');
-            const collapsed = page.el('analyzeView').classList.contains('collapsed');
+            const collapsed = page.el('prWorkspace').classList.contains('collapsed');
             await page.keydown('/');
             report({ collapsed, focused: page.run('document').activeElement === page.el('prFilter'),
-                stillCollapsed: page.el('analyzeView').classList.contains('collapsed') });
+                stillCollapsed: page.el('prWorkspace').classList.contains('collapsed') });
             """);
 
         assertThat(out.get("collapsed").asBoolean()).isTrue();

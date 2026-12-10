@@ -90,6 +90,10 @@ class ContextStartsTest {
 
     @Test
     void liveBaselineHistoryRequiresATeamCitySession() {
+        assertThat(http.getForEntity("/api/linked-run?pr=13930&build=1&sha=" + "a".repeat(40),
+            String.class).getStatusCode().value()).isEqualTo(401);
+        assertThat(http.getForEntity("/api/verdict/baseline", String.class).getStatusCode().value())
+            .isEqualTo(401);
         assertThat(http.getForEntity("/api/pr-baseline?pr=13930", String.class).getStatusCode().value())
             .isEqualTo(401);
     }
@@ -257,7 +261,7 @@ class ContextStartsTest {
     void viewingSavedReportsDoesNotGrantAccessToPersonalDataOrBuilds() {
         for (String url : List.of("/api/analyze?pr=42", "/api/client/analyze?repo=php&pr=42", "/api/your-prs"))
             assertThat(http.getForEntity(url, String.class).getStatusCode().value()).as(url).isEqualTo(401);
-        for (String url : List.of("/api/refresh", "/api/trigger", "/api/rerun-suites", "/api/client/trigger",
+        for (String url : List.of("/api/refresh", "/api/verdict/compare", "/api/trigger", "/api/rerun-suites", "/api/client/trigger",
             "/api/client/refresh", "/api/auto-visa-all"))
             assertThat(http.postForEntity(url, null, String.class).getStatusCode().value()).as(url).isEqualTo(401);
     }

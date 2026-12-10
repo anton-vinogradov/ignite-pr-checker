@@ -163,11 +163,110 @@ class RunsAtMergeQueriesTest {
             .contains("revisions(revision(version))");
     }
 
+    @Test
+    void anEmptySearchPageCanHideAnArchivedRunAllAndItsFinishedRerun() {
+        TcModel.Build root = Jackson2Defaults.mapper().readValue("""
+            {"id":41,"queuedDate":"20261020T100000+0000"}
+            """, TcModel.Build.class);
+        server.removeContext("/app/rest/builds");
+        server.createContext("/app/rest/builds", ex -> {
+            String locator = param(ex.getRequestURI().getRawQuery(), "locator");
+            boolean start = locator.contains("sinceDate:20261020T095959+0000");
+            boolean end = locator.contains("untilDate:20261020T101240+0000");
+            if (start && end) {
+                answer(ex, """
+                    {"count":0,"nextHref":"the same locator with lookupLimit:10000","build":[]}
+                    """);
+            }
+            else if (start) {
+                answer(ex, """
+                    {"count":1,"build":[{"id":41,"branchName":"pull/42/head","state":"finished","finishDate":"20261020T100500+0000"}]}
+                    """);
+            }
+            else {
+                answer(ex, """
+                    {"count":2,"build":[{"id":42,"branchName":"pull/42/head","state":"finished","finishDate":"20261020T101200+0000"},
+                    {"id":43,"branchName":"pull/42/head","state":"finished","finishDate":"20261020T101500+0000"}]}
+                    """);
+            }
+        });
+        assertThat(client().finishedPrBuildsBy("reader", 42, root, MERGED_AT))
+            .extracting(TcModel.Build::id).containsExactly(42L, 41L);
+    }
+
+    @Test
+    void picksTheLastBaselineToFinishEvenWhenItStartedBeforeAnotherRun() {
+        server.removeContext("/app/rest/builds");
+        server.createContext("/app/rest/builds", ex -> {
+            String locator = param(ex.getRequestURI().getRawQuery(), "locator");
+            if (locator.contains("count:1,") || locator.endsWith(",count:1")) {
+                answer(ex, """
+                    {"count":1,"nextHref":"more","build":[{"id":21,"finishDate":"20261020T100000+0000"}]}
+                    """);
+            }
+            else {
+                asked.put("overlapping chains", locator);
+                answer(ex, """
+                    {"count":3,"build":[{"id":22,"finishDate":"20261020T101300+0000"},
+                    {"id":21,"finishDate":"20261020T100000+0000"},{"id":20,"finishDate":"20261020T101000+0000"}]}
+                    """);
+            }
+        });
+        assertThat(client().baseRunAllId("reader", "ignite-2.19", MERGED_AT)).contains(20L);
+        assertThat(asked.get("overlapping chains")).contains("branch:(name:ignite-2.19)", "state:finished,canceled:false",
+            "finishDate:(date:20261020T095959+0000,condition:after)", "startDate:(date:20261020T101240+0000,condition:before)");
+    }
+
+    @Test
+    void theChosenBuildMustBeAnOrdinaryFinishedRunAllOnTheSameBranch() {
+        server.removeContext("/app/rest/builds");
+        server.createContext("/app/rest/builds", ex -> {
+            String path = ex.getRequestURI().getPath();
+            int id = Integer.parseInt(path.substring(path.lastIndexOf(':') + 1));
+            String branch = id == 2 ? "master" : "ignite-2.19";
+            String type = id == 3 ? "Suite" : "RunAll";
+            answer(ex, """
+                {"id":%d,"state":"finished","branchName":"%s","buildTypeId":"%s",
+                "finishDate":"20261020T100000+0000","personal":%b,"failedToStart":%b}
+                """.formatted(id, branch, type, id == 4, id == 5));
+        });
+        TcClient tc = client();
+        assertThat(tc.finishedBaseRun("reader", "ignite-2.19", 1)).contains(new TcClient.BaseRun(1, MERGED_AT - 759));
+        for (long disallowed : List.of(2L, 3L, 4L, 5L))
+            assertThat(tc.finishedBaseRun("reader", "ignite-2.19", disallowed)).isEmpty();
+    }
+
+    @Test
+    void theHistoricalWindowStartsWithRunsAvailableAtTheCutoff() {
+        server.removeContext("/app/rest/testOccurrences");
+        server.createContext("/app/rest/testOccurrences", ex -> {
+            String locator = param(ex.getRequestURI().getRawQuery(), "locator");
+            if (locator.endsWith(",start:2")) {
+                answer(ex, """
+                    {"testOccurrence":[{"status":"SUCCESS","build":{"id":2,"finishDate":"20261020T100000+0000"}},
+                    {"status":"SUCCESS","build":{"id":1,"finishDate":"20261019T100000+0000"}}]}
+                    """);
+            }
+            else {
+                answer(ex, """
+                    {"testOccurrence":[{"status":"FAILURE","build":{"id":4,"finishDate":"20261021T100000+0000"}},
+                    {"status":"FAILURE","build":{"id":3,"finishDate":"20261020T110000+0000"}}]}
+                    """);
+            }
+        });
+        assertThat(client(2).getBaseBranchHistory("reader", 12L, "Suite", MERGED_AT))
+            .extracting(o -> o.build().id()).containsExactly(2L, 1L);
+    }
+
     private TcClient client() {
+        return client(100);
+    }
+
+    private TcClient client(int depth) {
         String baseUrl = "http://" + server.getAddress().getHostString() + ":" + server.getAddress().getPort() + "/";
 
         return new TcClient(new TeamcityProperties(baseUrl),
-            new AnalysisProperties(null, "RunAll", null, null, null, null, null),
+            new AnalysisProperties(null, "RunAll", depth, null, null, null, null),
             new Metrics(Jackson2Defaults.mapper()));
     }
 

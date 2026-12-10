@@ -81,7 +81,8 @@ lists under it.
 
 ### Broken suite causes
 
-For each suite with its own failure, the card shows its latest completed master run, finish time and **TC** link.
+For each suite with its own failure, the card shows its run on the target branch, finish time and **TC** link.
+For a finished Ignite RunAll, the comparison uses the branch history available when that RunAll ended.
 Suites kept from running by a failed dependency are listed under that failure; the comparison belongs to the failed
 dependency. The comparison is fetched when you open or refresh the verdict. **Same reported problems** means TeamCity reported exactly the same nonempty
 set of problem types. It does not prove a shared cause or give the PR a reliable test result. A passing master run,
@@ -210,15 +211,20 @@ Sign in to view projects with other settings.
 When an instance first adds guest access, the checker skips old analysis results whose source it cannot verify.
 Verdicts appear as the checker analyses PRs in the background or at a signed-in user's request.
 
-On projects with guest access, the **full verdict** link in a GitHub comment opens a read-only report even if
-you are signed in. It identifies the TeamCity build and, when available, the SHA of the PR commit it tested.
-If that result is missing, the page says so even when a newer build has a verdict. Choose **Open current PR**
-to leave that report.
+The **full verdict** link in a GitHub comment selects the TeamCity build that the comment describes.
+The link includes the tested SHA when available. If the saved result is missing, the page says so.
+Choose **Open current PR** to see the latest run. Guests can read either link. Account settings and build controls require signing in.
+
+A finished Ignite RunAll uses the target branch history available when the PR run ended.
+When you open the report after signing in, the checker uses your CI2 token to look for a newer completed RunAll of that branch.
+If it finds one, you can compare the same PR run with that baseline. The button names the target branch.
+The result appears on the page. Return to the original comparison at any time. The GitHub comment keeps its original verdict.
+Older saved reports can lack the original baseline build number. If TeamCity can no longer reproduce the PR results, the checker keeps showing the saved report.
 
 Expand **Not blamed on this PR** to see failures grouped by reason. Each group and suite shows its test count.
 The checker counts each test once per suite, even if it failed repeatedly. Expand a group to see the tests.
 
-The groups reflect the history available at analysis time. A failure may have been fixed on master since then.
+The groups use the branch history for the displayed comparison. A failure may have been fixed on that branch since then.
 Check the master board (`/master.html`) for recent results.
 **Failed consistently on master** means the test failed in the last 10 consecutive runs there
 (or in every run if only 2–9 were available). **Also failed on master** includes tests that failed their
@@ -279,7 +285,7 @@ own tests, and what was not blamed on the PR.
   tag's tooltip says when and at which commit. When the checker keeps the verdict a merged PR had at the merge,
   `Merged` has a **?**: the [glossary](#runs-buttons-and-visas) says when and how the checker keeps it. The line under
   the head names the RunAll build with its TeamCity link, when the run finished and when the verdict was computed. The
-  finish time turns amber when the run is over a week old. The ↻ button computes the verdict again. When TeamCity
+  finish time turns amber when the run is over a week old. While an Ignite run is still in progress or its analysis is incomplete, you can refresh its result. When TeamCity
   reused suites, the line also says `135 suites ran, 12 reused from earlier runs`.
 - **Lines under the head** say when the verdict is for older code or a mixed run.
 - **The status line** in the verdict card, under its heading, says whether to wait. A **preliminary verdict**

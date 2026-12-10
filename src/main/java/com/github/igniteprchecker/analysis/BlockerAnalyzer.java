@@ -16,9 +16,13 @@ import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcDates;
 import com.github.igniteprchecker.tc.dto.TcModel;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.LongPredicate;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -269,6 +274,15 @@ public class BlockerAnalyzer {
         return prGlance.get(prNumber);
     }
 
+    /** A link can use the full PR view only while its exact finished run is still current. */
+    public Optional<AnalysisResult> currentLinkedRun(String token, int pr, long build, String sha) {
+        if (pr <= 0 || build <= 0 || PublicVerdicts.revision(sha) == null)
+            return Optional.empty();
+
+        return held(build).filter(r -> r.prNumber() == pr && sha.equalsIgnoreCase(r.revision()) && !r.live()
+            && r.finishedAt() > 0 && chains.findBuildIdFresh(token, pr).filter(id -> id == build).isPresent());
+    }
+
     /** The verdict of the build the cache holds now, if any. Nothing is computed, and TeamCity is not asked. */
     public Optional<AnalysisResult> held(long buildId) {
         return cache.peekResult(buildId).filter(r -> targetOf(r.prNumber()).matches(r));
@@ -386,10 +400,7 @@ public class BlockerAnalyzer {
             return true; // computed before this was recorded: recompute once, then it settles
 
         try {
-            if (tc.branchFinishedAfter(token, prNumber, cached.branchWatermarkAt()))
-                return true;
-            return !cached.missingBaselineSuites().isEmpty() && cached.mergedAt() == 0 && cached.targetBranch() != null
-                && tc.baseRunAllFinishedAfter(token, cached.targetBranch(), cached.branchWatermarkAt());
+            return tc.branchFinishedAfter(token, prNumber, cached.branchWatermarkAt());
         }
         catch (RuntimeException e) {
             return onError;
@@ -438,25 +449,18 @@ public class BlockerAnalyzer {
         return chains.findBuildId(token, prNumber).map(bid -> computeAfterNow(token, prNumber, bid, lookedUpAt));
     }
 
-    private AnalysisResult againstTarget(String token, AnalysisResult result, String targetBranch, List<String> missing) {
+    private AnalysisResult againstTarget(String token, AnalysisResult result, String targetBranch,
+        ChainCollector.Chain chain, RunsRead read) {
         Set<String> matching = Set.of();
-        if (!"master".equals(targetBranch) && !result.brokenSuites().isEmpty()) {
-            try {
-                Optional<Long> base = tc.baseRunAllId(token, targetBranch, result.mergedAt());
-                if (base.isPresent()) {
-                    Map<String, TcModel.Build> bySuite = tc.chainSuiteRuns(token, base.get(), targetBranch).stream()
-                        .filter(run -> run.buildTypeId() != null)
-                        .collect(Collectors.toMap(TcModel.Build::buildTypeId, run -> run,
-                            (a, b) -> a.id() > b.id() ? a : b));
-                    matching = result.brokenSuites().stream().filter(s -> MasterSuites.sameFailure(s, bySuite.get(s.suite())))
-                        .map(BrokenSuite::suite).collect(Collectors.toSet());
-                }
-            }
-            catch (RuntimeException e) {
-                log.warn("PR {}: could not compare broken suites with {} ({})", result.prNumber(), targetBranch, e.toString());
-            }
+        if (chain.baselineBuildId() > 0 && !result.brokenSuites().isEmpty()) {
+            Map<String, TcModel.Build> bySuite = tc.chainSuiteRuns(token, chain.baselineBuildId(), targetBranch).stream()
+                .filter(run -> run.buildTypeId() != null)
+                .collect(Collectors.toMap(TcModel.Build::buildTypeId, run -> run, (a, b) -> a.id() > b.id() ? a : b));
+            matching = result.brokenSuites().stream().filter(s -> MasterSuites.sameFailure(s, bySuite.get(s.suite())))
+                .map(BrokenSuite::suite).collect(Collectors.toSet());
         }
-        return result.withTargetBranch(targetBranch, missing, matching);
+        return result.withBaseline(targetBranch, chain.missingBaselineSuites(), matching, chain.baselineAt(),
+            chain.baselineBuildId(), read.fingerprint(chain));
     }
 
     /** The caller already looked up the latest finished, non-cancelled chain in TeamCity. */
@@ -663,7 +667,7 @@ public class BlockerAnalyzer {
         Progress prog = new Progress(prNumber, chain.failedTests().size(), new AtomicInteger());
         progress.put(buildId, prog);
 
-        Subject subject = Subject.ofPr(prNumber, targetBranch, t -> branch.testRuns(t.testId(), t.suite(),
+        Subject subject = Subject.ofPr(prNumber, targetBranch, chain.baselineAt(), t -> branch.testRuns(t.testId(), t.suite(),
             () -> tc.prBranchRuns(token, prNumber, t.testId(), t.suite())));
         SuiteRuns suites = new SuiteRuns(suite -> latestRun(token, prNumber, branch, suite),
             since -> tc.finishedBuildsSince(token, prNumber, since));
@@ -680,7 +684,7 @@ public class BlockerAnalyzer {
 
         AnalysisResult result = againstTarget(token, judged.result(prNumber, chain, now, watermarkAt, incompleteSince,
             chain.revision() != null ? chain.revision() : chainRevision(token, buildId), 0, List.of()),
-            targetBranch, chain.missingBaselineSuites());
+            targetBranch, chain, judged.read());
 
         cache.putResult(buildId, result);
         rememberVerdict(prNumber, result);
@@ -708,13 +712,75 @@ public class BlockerAnalyzer {
     public AnalysisResult verdictAtMerge(String token, int prNumber, long chainId, long mergedAt, Set<Long> afterMerge,
         List<TcModel.Build> branchBuilds, List<RunRef> runsAtMerge, String targetBranch) {
         LongPredicate counted = id -> !afterMerge.contains(id);
-        long watermarkAt = System.currentTimeMillis() / 1000 - WATERMARK_MARGIN_SECONDS;
-        BuildFacts.Branch branch = cache.facts().branch(prNumber, watermarkAt,
-            since -> tc.suitesFinishedAfter(token, prNumber, since));
-        ChainCollector.Chain chain = TcClient.isMaster(targetBranch)
-            ? chains.collectForBuild(token, prNumber, chainId, bgPool, counted)
-            : chains.collectForTarget(token, prNumber, chainId, bgPool, counted, targetBranch, mergedAt);
+        ChainCollector.Chain chain = chains.collectForTarget(token, prNumber, chainId, bgPool, counted,
+            targetBranch, mergedAt);
+        return historicalVerdict(token, prNumber, chain, targetBranch, branchBuilds, counted,
+            chain.baselineAt() > 0 ? chain.baselineAt() : mergedAt, mergedAt, runsAtMerge,
+            t -> tc.prBranchRuns(token, prNumber, t.testId(), t.suite()).stream()
+                .filter(o -> o.build() != null && counted.test(o.build().id())).toList());
+    }
 
+    /** Reuses the PR runs available to the saved report; only the comparison branch advances. */
+    public Optional<AnalysisResult> compareBaseline(String token, PublicVerdicts.Report source, TcClient.BaseRun baseline,
+        Predicate<AnalysisResult> matchesSaved) {
+        int pr = source.pr();
+        String targetBranch = source.targetBranch();
+        long buildId = source.buildId();
+        long evidenceAt = source.computedAt() / 1000;
+        TcModel.Build build = tc.getBuildWithDeps(token, buildId);
+        long finishedAt = build == null ? 0 : TcDates.epochSeconds(build.finishDate());
+        if (finishedAt <= 0 || build.id() != buildId || !"finished".equals(build.state())
+            || !cfg.runAllBuildType().equals(build.buildTypeId())
+            || !("pull/" + pr + "/head").equals(build.branchName()) || source.revision() == null
+            || !source.revision().equalsIgnoreCase(ChainCollector.revisionOf(build)) || evidenceAt < finishedAt || source.finishedAt() != finishedAt
+            || baseline.id() <= 0 || baseline.finishedAt() <= finishedAt) {
+            log.info("PR {}: cannot verify the identity or dates of RunAll {} for comparison with {}", pr, buildId, baseline.id());
+            return Optional.empty();
+        }
+
+        List<TcModel.Build> builds = tc.finishedPrBuildsBy(token, pr, build, evidenceAt);
+        Set<Long> read = builds.stream().filter(b -> {
+            long finish = TcDates.epochSeconds(b.finishDate());
+            return finish > 0 && finish <= evidenceAt;
+        }).map(TcModel.Build::id).collect(Collectors.toSet());
+        if (!read.contains(buildId)) {
+            log.info("PR {}: historical branch results do not contain RunAll {}", pr, buildId);
+            return Optional.empty();
+        }
+
+        long cutoff = source.baselineAt() > 0 ? source.baselineAt() : finishedAt;
+        long originalId = source.baselineAt() > 0 ? source.baselineBuildId()
+            : tc.baseRunAllId(token, targetBranch, cutoff).orElse(0L);
+        long queuedAt = TcDates.epochSeconds(build.queuedDate());
+        List<TcModel.Build> byStart = builds.stream().filter(b -> read.contains(b.id()))
+            .sorted(Comparator.comparingLong((TcModel.Build b) -> TcDates.epochSeconds(b.startDate()))
+                .thenComparingLong(TcModel.Build::id).reversed()).toList();
+        ChainCollector.LaterRuns later = new ChainCollector.LaterRuns(
+            byStart.stream().filter(b -> cfg.runAllBuildType().equals(b.buildTypeId())).limit(3).toList(),
+            byStart.stream().filter(b -> "FAILURE".equals(b.status()) && b.canceledInfo() == null
+                && TcDates.epochSeconds(b.startDate()) >= queuedAt).limit(100).toList());
+        Map<FailedTest, List<TcModel.TestOccurrence>> runs = new ConcurrentHashMap<>();
+        Function<FailedTest, List<TcModel.TestOccurrence>> prRuns = test -> runs.computeIfAbsent(test,
+            t -> tc.prBranchRuns(token, pr, t.testId(), t.suite(), evidenceAt));
+        ChainCollector.Chain original = chains.collectOnBaseline(token, build, pool, read::contains, targetBranch,
+            cutoff, originalId, later);
+        AnalysisResult reconstructed = historicalVerdict(token, pr, original, targetBranch, builds,
+            read::contains, cutoff, 0, List.of(), prRuns);
+        if (!matchesSaved.test(reconstructed)) {
+            log.info("PR {}: the replay of RunAll {} on baseline {} differs from its saved verdict", pr, buildId, originalId);
+            return Optional.empty();
+        }
+
+        ChainCollector.Chain comparison = chains.collectOnBaseline(token, build, pool, read::contains, targetBranch,
+            baseline.finishedAt(), baseline.id(), later);
+        return Optional.of(historicalVerdict(token, pr, comparison, targetBranch, builds, read::contains,
+            cutoff, 0, List.of(), prRuns));
+    }
+
+    private AnalysisResult historicalVerdict(String token, int prNumber, ChainCollector.Chain chain, String targetBranch,
+        List<TcModel.Build> branchBuilds, LongPredicate counted, long otherPrUntil, long mergedAt, List<RunRef> runsAtMerge,
+        Function<FailedTest, List<TcModel.TestOccurrence>> prRuns) {
+        long watermarkAt = System.currentTimeMillis() / 1000 - WATERMARK_MARGIN_SECONDS;
         List<TcModel.Build> finished = branchBuilds.stream()
             .filter(b -> "finished".equalsIgnoreCase(b.state()) && b.canceledInfo() == null && counted.test(b.id()))
             .toList();
@@ -724,22 +790,21 @@ public class BlockerAnalyzer {
                 newest.merge(b.buildTypeId(), b, (x, y) -> x.id() >= y.id() ? x : y);
         }
 
-        Subject subject = new Subject(prNumber, t -> branch.testRuns(t.testId(), t.suite(),
-                () -> tc.prBranchRuns(token, prNumber, t.testId(), t.suite())).stream()
-            .filter(o -> o.build() != null && counted.test(o.build().id())).toList(), false, mergedAt, new RunsRead(), "/head", targetBranch);
+        Subject subject = new Subject(prNumber, prRuns, false, chain.baselineAt() > 0 ? chain.baselineAt() : otherPrUntil,
+            otherPrUntil, new RunsRead(), "/head", targetBranch);
         SuiteRuns suites = new SuiteRuns(suite -> Optional.ofNullable(newest.get(suite)), since -> finished);
         Judged judged = judgeChain(token, chain, subject, suites, bgPool, new AtomicInteger());
 
         long now = System.currentTimeMillis();
         if (judged.failedLookups().count() > 0) {
-            log.warn("merged PR {} (build {}): {} TeamCity lookup(s) failed, {} failed test(s) left unchecked; "
-                + "first: {}", prNumber, chainId, judged.failedLookups().count(), judged.unverified().size(),
+            log.warn("historical PR {} (build {}): {} TeamCity lookup(s) failed, {} failed test(s) left unchecked; "
+                + "first: {}", prNumber, chain.buildId(), judged.failedLookups().count(), judged.unverified().size(),
                 judged.failedLookups().first());
         }
 
         return againstTarget(token, judged.result(prNumber, chain, now, watermarkAt, judged.failedLookups().count() == 0 ? 0 : now,
-            chain.revision() != null ? chain.revision() : chainRevision(token, chainId), mergedAt, runsAtMerge),
-            targetBranch, chain.missingBaselineSuites());
+            chain.revision() != null ? chain.revision() : chainRevision(token, chain.buildId()), mergedAt, runsAtMerge),
+            targetBranch, chain, judged.read());
     }
 
     /**
@@ -1114,13 +1179,15 @@ public class BlockerAnalyzer {
 
     private RunHistory baseHistory(String token, Subject subject, FailedTest t) {
         String branch = subject.targetBranch();
-        long until = subject.masterUntil();
+        long until = subject.baseUntil();
         if (TcClient.isMaster(branch)) {
-            return until > 0 ? RunHistory.ofMaster(tc.getBaseBranchHistory(token, t.testId(), t.suite(), until))
+            return until > 0 ? cache.history(t.testId(), t.suite(), branch, until,
+                () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, t.testId(), t.suite(), until)))
                 : cache.history(t.testId(), t.suite(),
                     () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, t.testId(), t.suite())));
         }
-        return until > 0 ? RunHistory.ofMaster(tc.getBaseBranchHistory(token, t.testId(), t.suite(), branch, until))
+        return until > 0 ? cache.history(t.testId(), t.suite(), branch, until,
+            () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, t.testId(), t.suite(), branch, until)))
             : cache.history(t.testId(), t.suite(), branch,
                 () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, t.testId(), t.suite(), branch)));
     }
@@ -1133,6 +1200,7 @@ public class BlockerAnalyzer {
         // The finished runs of this test in its suite on the PR branch (one request, unless no run of the suite has
         // finished since the last compute fetched them; also drives the history strip).
         List<TcModel.TestOccurrence> runs = withResult(subject.runs().apply(t));
+        subject.read().noteTests(t, runs);
         String branchRuns = strip(runs);
         TcModel.TestOccurrence lastRun = runs.isEmpty() ? null : runs.get(runs.size() - 1);
         subject.read().note(t, lastRun);
@@ -1311,12 +1379,10 @@ public class BlockerAnalyzer {
 
     /** Other PRs can pick up the merged code, so only their runs before the merge count for a merged PR. */
     private HistoryStats otherPrs(String token, Subject subject, FailedTest t, RunEnv env) {
-        RunHistory onPrs = subject.masterUntil() > 0
-            ? RunHistory.ofPrBranches(tc.otherBranchRuns(token, t.testId(), t.suite(), subject.masterUntil()),
-                subject.branchSuffix())
-            : cache.prBranchHistory(t.testId(), t.suite(),
-                () -> RunHistory.ofPrBranches(tc.otherBranchRuns(token, t.testId(), t.suite()),
-                    subject.branchSuffix()));
+        long cutoff = subject.otherPrUntil();
+        RunHistory onPrs = cache.prBranchHistory(t.testId(), t.suite(), cutoff, () -> RunHistory.ofPrBranches(
+            cutoff > 0 ? tc.otherBranchRuns(token, t.testId(), t.suite(), cutoff) : tc.otherBranchRuns(token, t.testId(), t.suite()),
+            subject.branchSuffix()));
 
         return onPrs.otherPrsAs(env, subject.pr());
     }
@@ -1525,23 +1591,22 @@ public class BlockerAnalyzer {
     /**
      * What a failed test is judged against besides master: its runs on the branch under review, the Ignite PR whose
      * runs are not "other PRs" (0: none), and whether a run's code is the commit of every VCS root or only the first.
-     * {@code masterUntil}, epoch seconds, keeps out the master runs and other PRs' runs that finished after it; 0
-     * keeps them all. {@code read} notes the newest run of each suite the verdict reads.
+     * A manual comparison advances only the base cutoff. The other PRs used for context stay at the original cutoff.
      */
     private record Subject(int pr, Function<FailedTest, List<TcModel.TestOccurrence>> runs, boolean everyRoot,
-        long masterUntil, RunsRead read, String branchSuffix, String targetBranch) {
+        long baseUntil, long otherPrUntil, RunsRead read, String branchSuffix, String targetBranch) {
         /** A subject judged against every master run, whose reads nobody looks at. */
         Subject(int pr, Function<FailedTest, List<TcModel.TestOccurrence>> runs, boolean everyRoot) {
-            this(pr, runs, everyRoot, 0, new RunsRead(), "/head", "master");
+            this(pr, runs, everyRoot, 0, 0, new RunsRead(), "/head", "master");
         }
 
         Subject(int pr, Function<FailedTest, List<TcModel.TestOccurrence>> runs, boolean everyRoot, String branchSuffix) {
-            this(pr, runs, everyRoot, 0, new RunsRead(), branchSuffix, "master");
+            this(pr, runs, everyRoot, 0, 0, new RunsRead(), branchSuffix, "master");
         }
 
         /** An Ignite PR, whose RunAll takes the PR's code from one VCS root. */
-        static Subject ofPr(int pr, String targetBranch, Function<FailedTest, List<TcModel.TestOccurrence>> runs) {
-            return new Subject(pr, runs, false, 0, new RunsRead(), "/head", targetBranch);
+        static Subject ofPr(int pr, String targetBranch, long cutoff, Function<FailedTest, List<TcModel.TestOccurrence>> runs) {
+            return new Subject(pr, runs, false, cutoff, cutoff, new RunsRead(), "/head", targetBranch);
         }
     }
 
@@ -1577,6 +1642,29 @@ public class BlockerAnalyzer {
      */
     private static final class RunsRead {
         private final Map<String, RunRef> newest = new ConcurrentHashMap<>();
+
+        private final Set<String> tests = ConcurrentHashMap.newKeySet();
+
+        void noteTests(FailedTest t, List<TcModel.TestOccurrence> runs) {
+            String ids = runs.stream().map(o -> (o.build() == null ? 0 : o.build().id()) + "=" + o.status())
+                .collect(Collectors.joining(","));
+            tests.add(t.suite() + "/" + t.testId() + "/" + t.suiteBuildId() + "/" + ids);
+        }
+
+        // Two runs of the same commit can give the same visible verdict. Replaying a saved report must also
+        // reproduce the PR test and suite builds from which the checker reached that verdict.
+        String fingerprint(ChainCollector.Chain chain) {
+            Stream<String> suites = Stream.concat(chain.newerRuns().stream(), newest.values().stream())
+                .map(r -> r.suite() + "/" + r.buildId());
+            String evidence = Stream.concat(tests.stream(), suites).distinct().sorted().collect(Collectors.joining("\n"));
+            try {
+                byte[] digest = MessageDigest.getInstance("SHA-256").digest(evidence.getBytes(StandardCharsets.UTF_8));
+                return HexFormat.of().formatHex(digest);
+            }
+            catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException(e);
+            }
+        }
 
         void note(RunRef run) {
             if (run.suite() != null)

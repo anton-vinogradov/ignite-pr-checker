@@ -70,15 +70,19 @@ public class AnalysisCache implements SnapshotCache {
     }
 
     RunHistory history(long testId, String buildTypeId, String branch, Supplier<RunHistory> loader) {
-        return history.get(HistoryKey.of(testId, buildTypeId, branch), loader);
+        return history(testId, buildTypeId, branch, 0, loader);
+    }
+
+    RunHistory history(long testId, String suite, String branch, long cutoff, Supplier<RunHistory> loader) {
+        return history.get(HistoryKey.of(testId, suite, branch, cutoff), loader);
     }
 
     /**
      * A test's latest runs in a suite on PR branches, all PRs together, so one fetch serves every PR the
      * test fails in. Kept like master history: it is a window of the latest runs as of its fetch.
      */
-    RunHistory prBranchHistory(long testId, String buildTypeId, Supplier<RunHistory> loader) {
-        return prBranchHistory.get(HistoryKey.of(testId, buildTypeId, "master"), loader);
+    RunHistory prBranchHistory(long testId, String buildTypeId, long cutoff, Supplier<RunHistory> loader) {
+        return prBranchHistory.get(HistoryKey.of(testId, buildTypeId, "master", cutoff), loader);
     }
 
     /**
@@ -148,13 +152,12 @@ public class AnalysisCache implements SnapshotCache {
         return baseHistoryOf(testId, buildTypeId, branch).map(RunHistory::all);
     }
 
-    /** A test's cached master runs in a suite, if still fresh: their order tells a broken test from a flaky one. */
-    Optional<RunHistory> masterHistoryOf(long testId, String buildTypeId) {
-        return baseHistoryOf(testId, buildTypeId, "master");
+    Optional<RunHistory> baseHistoryOf(long testId, String buildTypeId, String branch) {
+        return baseHistoryOf(testId, buildTypeId, branch, 0);
     }
 
-    Optional<RunHistory> baseHistoryOf(long testId, String buildTypeId, String branch) {
-        return history.peek(HistoryKey.of(testId, buildTypeId, branch));
+    Optional<RunHistory> baseHistoryOf(long testId, String suite, String branch, long cutoff) {
+        return history.peek(HistoryKey.of(testId, suite, branch, cutoff));
     }
 
     /** Sweeps out expired entries so long uptimes don't accumulate dead results/history in memory
@@ -238,10 +241,11 @@ public class AnalysisCache implements SnapshotCache {
      * Master history is per suite: one test id runs in several suites of a chain (the C++ tests run on
      * Windows, Linux and Clang), and each suite has its own failure rate on master.
      */
-    record HistoryKey(long testId, String buildTypeId, @JsonInclude(JsonInclude.Include.NON_NULL) String branch) {
-        static HistoryKey of(long testId, String suite, String branch) {
+    record HistoryKey(long testId, String buildTypeId, @JsonInclude(JsonInclude.Include.NON_NULL) String branch,
+        @JsonInclude(JsonInclude.Include.NON_DEFAULT) long cutoff) {
+        static HistoryKey of(long testId, String suite, String branch, long cutoff) {
             // Snapshots written before release PRs contain only master history and have no branch field.
-            return new HistoryKey(testId, suite, TcClient.isMaster(branch) ? null : Objects.requireNonNull(branch));
+            return new HistoryKey(testId, suite, TcClient.isMaster(branch) ? null : Objects.requireNonNull(branch), cutoff);
         }
     }
 

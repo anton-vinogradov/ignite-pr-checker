@@ -58,6 +58,22 @@ class ChangeDrivenRefreshTest {
     }
 
     @Test
+    void theFullLinkedVerdictMustStillBeTheCurrentRunOfThePr() {
+        String sha = "a".repeat(40);
+        AnalysisResult saved = new AnalysisResult(PR, CHAIN, "pull/" + PR + "/head", now, List.of(), List.of(),
+            List.of(), List.of(), List.of(), 150, 0, false, 0, false, 0, 0, 0, now / 1000 - 7200,
+            now / 1000, List.of(), List.of(), List.of(), 0, sha, 0);
+        cache.putResult(CHAIN, saved);
+        when(chains.findBuildIdFresh(TOK, PR)).thenReturn(Optional.of(CHAIN), Optional.of(CHAIN + 1));
+
+        assertThat(analyzer.currentLinkedRun(TOK, PR, CHAIN, "b".repeat(40))).isEmpty();
+        assertThat(analyzer.currentLinkedRun(TOK, PR + 1, CHAIN, sha)).isEmpty();
+        assertThat(analyzer.currentLinkedRun(TOK, PR, CHAIN, sha)).contains(saved);
+        assertThat(analyzer.currentLinkedRun(TOK, PR, CHAIN, sha)).isEmpty();
+        verify(chains, never()).collectForBuild(anyString(), anyInt(), anyLong(), any());
+    }
+
+    @Test
     void aViewOfAnOldVerdictRecomputesNothingWhenNothingFinished() throws Exception {
         cache.putResult(CHAIN, verdict(now - 3 * 3_600_000, 0));
 

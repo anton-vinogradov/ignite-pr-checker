@@ -51,6 +51,12 @@ public class AnalyzeController {
         return respond(pr, analyzer.analyze(token, pr));
     }
 
+    @GetMapping("/linked-run")
+    public ResponseEntity<?> linkedRun(@RequestParam int pr, @RequestParam long build, @RequestParam String sha,
+        @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String token) {
+        return ResponseEntity.of(analyzer.currentLinkedRun(token, pr, build, sha).map(this::served));
+    }
+
     /** Forces a fresh recompute (ignoring the cache) and returns it — backs the manual refresh button. */
     @PostMapping("/refresh")
     public ResponseEntity<?> refresh(@RequestParam int pr,
@@ -111,10 +117,14 @@ public class AnalyzeController {
     }
 
     private ResponseEntity<?> respond(int pr, Optional<AnalysisResult> result) {
-        return result.<ResponseEntity<?>>map(r -> ResponseEntity.ok(Served.of(r, pending.listedPast(r),
-                r.mergedAt() > 0 && analyzer.runsAtMergeDue(pr), Caveats.onlyMasterFailures(r, masters))))
+        return result.<ResponseEntity<?>>map(r -> ResponseEntity.ok(served(r)))
             .orElseGet(() -> ResponseEntity.status(404)
                 .body(Map.of("error", "no RunAll build found for PR " + pr)));
+    }
+
+    private Served served(AnalysisResult r) {
+        return Served.of(r, pending.listedPast(r), r.mergedAt() > 0 && analyzer.runsAtMergeDue(r.prNumber()),
+            Caveats.onlyMasterFailures(r, masters));
     }
 
     /**

@@ -326,8 +326,7 @@ public class PrTestRuns {
 
         Map<PrTests.Run, CompletableFuture<PrTests.Run>> looking = new LinkedHashMap<>();
         for (PrTests.Run r : judged.subList(0, Math.min(MASTER_LOOKUPS, judged.size()))) {
-            Optional<RunHistory> known = finishedBy > 0 ? Optional.empty()
-                : cache.baseHistoryOf(r.testId(), r.suite(), targetBranch);
+            Optional<RunHistory> known = cache.baseHistoryOf(r.testId(), r.suite(), targetBranch, finishedBy);
             looking.put(r, known.isPresent()
                 ? CompletableFuture.completedFuture(withMasterRuns(r, known.get().all().runs()))
                 : CompletableFuture.supplyAsync(() -> withMasterRuns(r, masterRuns(token, r, targetBranch, finishedBy)), lookups));
@@ -344,7 +343,8 @@ public class PrTestRuns {
     private Integer masterRuns(String token, PrTests.Run r, String targetBranch, long finishedBy) {
         try {
             if (finishedBy > 0)
-                return tc.getBaseBranchHistory(token, r.testId(), r.suite(), targetBranch, finishedBy).size();
+                return cache.history(r.testId(), r.suite(), targetBranch, finishedBy, () -> RunHistory.ofMaster(
+                    tc.getBaseBranchHistory(token, r.testId(), r.suite(), targetBranch, finishedBy))).all().runs();
             if (TcClient.isMaster(targetBranch))
                 return cache.history(r.testId(), r.suite(),
                     () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, r.testId(), r.suite()))).all().runs();

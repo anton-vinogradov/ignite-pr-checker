@@ -209,26 +209,17 @@ class WarmOneQuestionTest {
     }
 
     @Test
-    void aNewReleaseRunRechecksMissingSuiteCoverageEvenWhenNothingChangedOnThePr() {
+    void aNewReleaseRunLeavesTheOriginalComparisonAlone() {
         String release = "ignite-2.19";
         GithubClient github = mock(GithubClient.class);
         when(github.targetForWarm(PR)).thenReturn(release);
         BlockerAnalyzer warming = new BlockerAnalyzer(tc, chains, cfg, recompute, recompute, recompute, recompute,
             cache, new RunDeltaStore(Jackson2Defaults.mapper()), MergedVerdicts.none(), github);
-        AnalysisResult incomplete = analyzer.analyze(TOK, PR).orElseThrow()
-            .withTargetBranch(release, List.of("Cache 1"), Set.of());
-        cache.putResult(CHAIN, incomplete);
-        when(tc.baseRunAllFinishedAfter(TOK, release, incomplete.branchWatermarkAt())).thenReturn(false, true);
-        when(chains.collectForTarget(eq(TOK), eq(PR), eq(CHAIN), any(), any(), eq(release), eq(0L)))
-            .thenReturn(chain(CHAIN, false));
-
-        assertThat(warming.warm(TOK, PR)).as("still waiting for the release RunAll").isFalse();
-        assertThat(warming.warm(TOK, PR)).as("the release RunAll finished").isTrue();
-
-        assertThat(cache.peekResult(CHAIN)).get().satisfies(r -> {
-            assertThat(r.targetBranch()).isEqualTo(release);
-            assertThat(r.missingBaselineSuites()).isEmpty();
-        });
+        AnalysisResult original = analyzer.analyze(TOK, PR).orElseThrow()
+            .withBaseline(release, List.of("Cache 1"), Set.of(), 10, 5);
+        cache.putResult(CHAIN, original);
+        assertThat(warming.warm(TOK, PR)).isFalse();
+        assertThat(cache.peekResult(CHAIN)).contains(original);
         verify(github, times(0)).pullState(PR);
     }
 
