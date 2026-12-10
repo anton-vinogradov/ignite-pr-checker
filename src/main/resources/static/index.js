@@ -945,12 +945,15 @@ function openPr(number, push, repo = repoFromUrl()) {
 // dropped.
 async function loadPrTitle(number) {
     const repo = selectedRepo;
+    const targetWhenAsked = shownTitle?.[4];
     try {
         const r = await api(prApi('pr-title', number, repo));
         if (!r.ok) return;
         const { title, state, closedAt, head, targetBranch } = await r.json();
         if (!isOpen(number, repo) || typeof title !== 'string') return;
-        setPrTitle(number, title, null, state ? { state, closedAt, head } : null, targetBranch);
+        const currentTarget = shownTitle?.[4];
+        setPrTitle(number, title, null, state ? { state, closedAt, head } : null,
+            currentTarget && currentTarget !== targetWhenAsked ? currentTarget : targetBranch);
         loadVisaLine(number);
     } catch (e) { /* the head keeps the number alone, and the visa's group stays hidden */ }
 }
@@ -3638,13 +3641,16 @@ async function doTrigger(act, top, btn, force = false) {
         sayStatus(repo ? (mine.length ? T('Replacing your run…')
             : compositeProject(repo) ? T('Queuing the build chain…') : T('Queuing the suite…'))
             : mine.length ? T('Replacing your RunAll…') : T('Queuing RunAll…'), { busy: true });
+        const submittedTarget = shownTitle?.[4];
         const r = await api(prApi(act, pr, repo) + '&top=' + atTop + (mine.length ? '&replace=true' : '')
             + (force ? '&force=true' : ''), { method: 'POST' });
         if (r.status === 401) return loggedOut(r);
         if (!isOpen(pr, repo)) return;
         const res = await r.json().catch(() => ({}));
+        if (!isOpen(pr, repo)) return;
         if (!r.ok) {
             if (!repo && res.baseline) {
+                noteLaunchBaseline(pr, submittedTarget, res);
                 sayStatus(baselineRefusal(res), { html: true, err: true, aloud: true });
                 return;
             }
@@ -3654,6 +3660,7 @@ async function doTrigger(act, top, btn, force = false) {
             return;
         }
         const n = (res.triggered || []).length;
+        if (!repo && n) noteLaunchBaseline(pr, submittedTarget, null);
         const replaced = !res.replaced ? '' : ' ' + (repo ? T('Your previous run was cancelled.')
             : T('Your previous RunAll was cancelled.'));
         sayStatus(T`Queued ${n} build${n === 1 ? '' : 's'}: ${queuedLinks(res.triggered)}`
@@ -3676,6 +3683,34 @@ function currentBaseline() {
     return baselineRead && isOpen(baselineRead.pr, null) ? baselineRead.result : null;
 }
 
+// A launch checks the live target and history again. Its answer supersedes an earlier read of the same PR.
+function noteLaunchBaseline(pr, submittedTarget, refusal) {
+    if (shownTitle?.[0] !== pr || shownTitle[3]) return;
+    const displayed = shownTitle[4];
+    if (displayed !== submittedTarget && (!refusal?.targetBranch || refusal.targetBranch !== displayed)) return;
+
+    const branch = refusal?.targetBranch || displayed;
+    let result = null;
+    if (refusal) {
+        result = ['missing', 'running'].includes(refusal.baseline)
+            ? { ...refusal, completedRuns: 0 } : { baseline: 'unknown', targetBranch: branch };
+    } else {
+        // Success proves some baseline exists. Its response does not name the branch or give a count.
+        if (currentBaseline()?.baseline === 'ready') result = currentBaseline();
+        noRunNote = '';
+    }
+    // A GET that went out before the POST may still return the old answer from the server's 30-second read cache.
+    baselineRead = { pr, branch, result, next: Date.now() + 60000 };
+    if (branch !== displayed) {
+        for (const list of Object.values(tabPrs))
+            for (const item of list || []) if (item.number === pr) item.targetBranch = branch;
+        setPrTitle(pr, shownTitle[1], shownTitle[2], null, branch);
+    }
+    paintBaselineNotice();
+    paintRunActivity();
+    paintPrimary();
+}
+
 // A token's read of TeamCity describes this open PR and its target. A retarget or a new selection supersedes it.
 async function updateBaseline(force = false) {
     const pr = selectedPr;
@@ -3686,7 +3721,7 @@ async function updateBaseline(force = false) {
     const branch = shownTitle?.[0] === pr ? shownTitle[4] : null;
     const previous = baselineRead;
     const same = previous && previous.pr === pr && previous.branch === branch;
-    if (same && (!previous.result || !force && Date.now() < previous.next)) return;
+    if (same && (previous.next === Infinity || !force && Date.now() < previous.next)) return;
     const read = { pr, branch, result: same ? previous.result : null, next: Infinity };
     baselineRead = read;
     if (!same) paintBaselineNotice();
