@@ -14,10 +14,12 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -73,10 +75,15 @@ public class PublicVerdicts implements SnapshotCache {
         if (!supports(project) || r.live() || r.finishedAt() <= 0 || r.prNumber() <= 0 || build <= 0)
             return;
 
+        keep(report(project, sha, build, r), false);
+    }
+
+    /** Builds the guest view without replacing the original when a reader compares another baseline. */
+    public Report report(String project, String sha, long build, AnalysisResult r) {
         boolean same = "ignite".equals(project) && r.mergedAt() == 0 && !r.brokenSuites().isEmpty()
             && Caveats.onlyMasterFailures(r, masters);
 
-        keep(new Report(project, r.prNumber(), build, revision(sha), r.computedAt(), r.finishedAt(),
+        return new Report(project, r.prNumber(), build, revision(sha), r.computedAt(), r.finishedAt(),
             Caveats.standing(r, null), r.suitesRan(), r.suitesReused(), !r.otherCodeRuns().isEmpty(), r.interrupted(),
             same, r.incompleteSince() > 0, tests(r.blockers()), tests(r.watch()), tests(r.unverified()),
             r.brokenSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, cause(s, r))).toList(),
@@ -84,20 +91,30 @@ public class PublicVerdicts implements SnapshotCache {
                 "ran " + s.tests() + " of " + Caveats.comparisonBranch(r) + "'s " + s.baseline() + " tests")).toList(),
             r.cancelledSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, null)).toList(),
             r.filtered().stream().map(t -> test(t, filterReason(t))).toList(), TC,
-            "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites()));
+            "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites(),
+            r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash());
     }
 
-    private synchronized void keep(Report report) {
+    private synchronized void keep(Report report, boolean fromArchive) {
         if (!supports(report.project()) || !TC.equals(report.tcBase()))
             return;
 
         Report previous = reports.get(report.buildId());
-        if (previous != null && (previous.computedAt() > report.computedAt()
-            || java.util.Objects.equals(previous.targetBranch(), report.targetBranch())
-                && !previous.incomplete() && report.incomplete()
-            || !previous.matches(report.project(), report.pr(), null)
-            || previous.revision() != null && !previous.revision().equalsIgnoreCase(report.revision())))
-            return;
+        if (previous != null) {
+            if (!previous.matches(report.project(), report.pr(), null)
+                || previous.revision() != null && !previous.revision().equalsIgnoreCase(report.revision()))
+                return;
+
+            // Either archive can load first. An analysis of the same chain after a retarget belongs
+            // on the current PR page; a link in its earlier comment retains the original target.
+            if (previous.baselineAt() > 0 && !previous.incomplete() && !previous.sameBaseline(report)) {
+                if (!fromArchive || report.baselineAt() <= 0 || report.incomplete())
+                    return;
+            }
+            else if (previous.computedAt() > report.computedAt() || Objects.equals(previous.targetBranch(), report.targetBranch())
+                && !previous.incomplete() && report.incomplete())
+                return;
+        }
 
         // A public snapshot can lack reasons recovered from the same analysis. A pinned link still
         // takes precedence when only that snapshot knows the revision confirmed at publication.
@@ -199,7 +216,7 @@ public class PublicVerdicts implements SnapshotCache {
     @Override public void loadFrom(Path file) throws IOException {
         if (Files.exists(file)) {
             for (Report report : mapper.readValue(file.toFile(), Report[].class))
-                keep(report);
+                keep(report, true);
         }
     }
 
@@ -210,9 +227,42 @@ public class PublicVerdicts implements SnapshotCache {
         Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
         boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch, List<Item> unverified,
         List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered, String tcBase,
-        String targetBranch, List<String> missingBaselineSuites) {
+        String targetBranch, List<String> missingBaselineSuites, long baselineBuildId, long baselineAt,
+        String prEvidenceHash) {
         public Report {
+            // Ignite archives written before release-branch comparisons always used master.
+            if (targetBranch == null && "ignite".equals(project))
+                targetBranch = "master";
             missingBaselineSuites = missingBaselineSuites == null ? List.of() : List.copyOf(missingBaselineSuites);
+        }
+
+        private boolean sameBaseline(Report other) {
+            return Objects.equals(targetBranch, other.targetBranch()) && baselineBuildId == other.baselineBuildId()
+                && baselineAt == other.baselineAt();
+        }
+
+        /** Replaying an old report must reproduce the evidence and attribution before another baseline is applied. */
+        public boolean sameVerdict(Report replay) {
+            return matches(replay.project(), replay.pr(), replay.revision()) && buildId == replay.buildId()
+                && finishedAt == replay.finishedAt() && Objects.equals(targetBranch, replay.targetBranch())
+                && (prEvidenceHash == null || prEvidenceHash.equals(replay.prEvidenceHash()))
+                && standing == replay.standing() && suitesRan == replay.suitesRan() && suitesReused == replay.suitesReused()
+                && mixed == replay.mixed() && interrupted == replay.interrupted() && onlyMasterFailures == replay.onlyMasterFailures()
+                && incomplete == replay.incomplete() && sameItems(blockers, replay.blockers()) && sameItems(watch, replay.watch())
+                && sameItems(unverified, replay.unverified()) && sameItems(brokenSuites, replay.brokenSuites())
+                && sameItems(shrunkSuites, replay.shrunkSuites()) && sameItems(cancelledSuites, replay.cancelledSuites())
+                && sameItems(filtered, replay.filtered()) && sameItems(missingBaselineSuites, replay.missingBaselineSuites());
+        }
+
+        private static <T> boolean sameItems(List<T> first, List<T> second) {
+            if (first.equals(second))
+                return true;
+            if (first.size() != second.size())
+                return false;
+            Map<T, Integer> counts = new HashMap<>();
+            first.forEach(item -> counts.merge(item, 1, Integer::sum));
+            second.forEach(item -> counts.merge(item, -1, Integer::sum));
+            return counts.values().stream().allMatch(n -> n == 0);
         }
 
         private boolean matches(String project, int pr, String sha) {

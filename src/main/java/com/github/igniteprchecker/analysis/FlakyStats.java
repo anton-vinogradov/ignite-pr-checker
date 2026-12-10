@@ -108,7 +108,7 @@ public class FlakyStats implements SnapshotCache {
                 continue;
 
             for (TestVerdict f : r.filtered()) {
-                cache.masterHistoryOf(f.testId(), f.suite())
+                cache.baseHistoryOf(f.testId(), f.suite(), "master", r.baselineAt())
                     .filter(h -> h.all().fails() > 0) // fails on master (not merely a branch re-run pass)
                     .ifPresent(h -> record(f, h, r));
             }

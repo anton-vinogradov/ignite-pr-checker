@@ -20,7 +20,7 @@ class NarrowScreenTest {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
             page.narrow = true;
             await page.load('?pr=13575');
-            const split = page.el('analyzeView');
+            const split = page.el('prWorkspace');
             const opened = split.classList.contains('collapsed');
             page.el('paneExpand').listeners.click[0]();
             const expanded = split.classList.contains('collapsed');
@@ -40,8 +40,8 @@ class NarrowScreenTest {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
             page.narrow = true;
             await page.load('');
-            report({ home: page.el('analyzeView').classList.contains('home'),
-                collapsed: page.el('analyzeView').classList.contains('collapsed') });
+            report({ home: page.el('prWorkspace').classList.contains('home'),
+                collapsed: page.el('prWorkspace').classList.contains('collapsed') });
             """);
 
         assertThat(out.get("home").asBoolean()).isTrue();
@@ -52,7 +52,7 @@ class NarrowScreenTest {
     void wideScreenKeepsTheReadersChoice() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
             await page.load('?pr=13575');
-            report({ collapsed: page.el('analyzeView').classList.contains('collapsed') });
+            report({ collapsed: page.el('prWorkspace').classList.contains('collapsed') });
             """);
 
         assertThat(out.get("collapsed").asBoolean()).isFalse();

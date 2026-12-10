@@ -32,11 +32,12 @@ public class WebConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(auth)
-            .addPathPatterns("/api/analyze", "/api/refresh", "/api/trigger",
+            .addPathPatterns("/api/analyze", "/api/linked-run", "/api/refresh", "/api/trigger",
                 "/api/rerun-suite", "/api/rerun-suites", "/api/runs", "/api/cancel-all", "/api/update", "/api/restart", "/api/users", "/api/github-token", "/api/github/link", "/api/github/unlink", "/api/visa", "/api/auto-visa-all", "/api/test-details",
                 "/api/flush-caches", "/api/delta", "/api/causes", "/api/progress", "/api/pending",
                 "/api/settling", "/api/logins", "/api/logins/end", "/api/logins/end-others");
-        registry.addInterceptor(auth).addPathPatterns("/api/pr-tests", "/api/pr-title", "/api/pr-baseline", "/api/pr-comment");
+        registry.addInterceptor(auth).addPathPatterns("/api/pr-tests", "/api/pr-title", "/api/pr-baseline", "/api/pr-comment",
+            "/api/verdict/baseline", "/api/verdict/compare");
         registry.addInterceptor(auth).addPathPatterns("/api/visa/preview", "/api/pr-comment/preview",
             "/api/client/visa/preview", "/api/client/pr-comment/preview");
         registry.addInterceptor(auth).addPathPatterns("/api/journal");

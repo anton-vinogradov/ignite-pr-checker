@@ -129,20 +129,45 @@ public class ChainCollector {
      * was queued on its branch after the merge. The chain itself is always read.
      */
     public Chain collectForBuild(String token, int prNumber, long buildId, ExecutorService pool, LongPredicate counted) {
-        return collectForBuild(token, prNumber, buildId, pool, counted, baseline.counts(token), false);
+        return collectForTarget(token, prNumber, buildId, pool, counted, "master", 0);
     }
 
     Chain collectForTarget(String token, int prNumber, long buildId, ExecutorService pool, LongPredicate counted,
-        String targetBranch, long finishedBy) {
-        TcClient.MasterSuiteStats stats = tc.baseSuiteStats(token, targetBranch, finishedBy);
+        String targetBranch, long until) {
+        TcModel.Build build = chainWithDeps(token, buildId);
+        long finishedAt = TcDates.epochSeconds(build.finishDate());
+        long cutoff = finishedAt > 0 && until > 0 ? Math.min(finishedAt, until) : Math.max(finishedAt, until);
+        if (cutoff > 0) {
+            long baseId = tc.baseRunAllId(token, targetBranch, cutoff).orElse(0L);
+            return collectOnBaseline(token, build, pool, counted, targetBranch, cutoff, baseId,
+                laterRuns(token, prNumber, build));
+        }
 
-        return collectForBuild(token, prNumber, buildId, pool, counted, stats.counts(), true);
+        boolean release = !TcClient.isMaster(targetBranch);
+        Map<String, Integer> counts = release ? tc.baseSuiteStats(token, targetBranch, 0).counts() : baseline.counts(token);
+        return collectForBuild(token, build, pool, counted, counts, release, 0, 0, laterRuns(token, prNumber, build));
     }
 
-    private Chain collectForBuild(String token, int prNumber, long buildId, ExecutorService pool, LongPredicate counted,
-        Map<String, Integer> masterCounts, boolean release) {
-        TcModel.Build build = chainWithDeps(token, buildId);
+    record LaterRuns(List<TcModel.Build> chains, List<TcModel.Build> failedSuites) {
+    }
 
+    LaterRuns laterRuns(String token, int pr, TcModel.Build build) {
+        return new LaterRuns(tc.recentChains(token, pr, 3),
+            depBuilds(build).isEmpty() ? List.of() : tc.failedBuildsSince(token, pr, build.queuedDate()));
+    }
+
+    Chain collectOnBaseline(String token, TcModel.Build build, ExecutorService pool,
+        LongPredicate counted, String targetBranch, long cutoff, long baseId, LaterRuns later) {
+        Map<String, Integer> counts = baseId > 0
+            ? tc.baseSuiteStatsForBuild(token, targetBranch, baseId).counts() : Map.of();
+        return collectForBuild(token, build, pool, counted, counts,
+            !TcClient.isMaster(targetBranch) || counts.isEmpty(), cutoff, baseId, later);
+    }
+
+    private Chain collectForBuild(String token, TcModel.Build build, ExecutorService pool,
+        LongPredicate counted, Map<String, Integer> masterCounts, boolean reportMissing, long cutoff, long baseId,
+        LaterRuns later) {
+        long buildId = build.id();
         // The subject itself may still be running (a PR's first chain, hours before it ends): its
         // finished suites are real results, so they are analysed exactly as a finished chain's are.
         boolean subjectRunning = !"finished".equalsIgnoreCase(build.state());
@@ -181,7 +206,7 @@ public class ChainCollector {
         Set<Long> newerChainSuites = new HashSet<>();
         Map<String, Long> fullRuns = new HashMap<>();
         List<RunRef> newerRuns = new ArrayList<>();
-        for (TcModel.Build chain : tc.recentChains(token, prNumber, 3)) {
+        for (TcModel.Build chain : later.chains()) {
             if (chain.id() <= buildId || "queued".equalsIgnoreCase(chain.state()) || !counted.test(chain.id()))
                 continue; // not newer than the baseline, nothing has run in it yet, or not counted
             if ("running".equalsIgnoreCase(chain.state())) {
@@ -205,7 +230,7 @@ public class ChainCollector {
         }
 
         List<Callable<SuiteResult>> reruns =
-            singleSuiteReruns(token, prNumber, build, newerChainSuites, masterCounts, counted);
+            singleSuiteReruns(token, later.failedSuites(), build, newerChainSuites, masterCounts, counted);
         for (SuiteResult r : Parallel.run(pool, reruns)) {
             supersede(broken, unstable, r);
             noteFullRun(fullRuns, r, masterCounts);
@@ -252,12 +277,15 @@ public class ChainCollector {
         boolean interrupted = ("FAILURE".equals(build.status()) || "UNKNOWN".equals(build.status()))
             && !cancelled.isEmpty();
 
+        List<String> missing = reportMissing ? missingBaseline(depBuilds(build), masterCounts) : List.of();
+        if (!subjectRunning && TcDates.epochSeconds(build.finishDate()) == 0 && missing.isEmpty())
+            missing = List.of("RunAll");
         return new Chain(build.id(), build.branchName(), failed, broken,
             shrunkSuites(depBuilds(build), masterCounts, brokenRuns),
             ran, reused, interrupted, cancelled.size(), live, liveBuildId,
             TcDates.epochSeconds(build.queuedDate()), TcDates.epochSeconds(build.startDate()),
             TcDates.epochSeconds(build.finishDate()), unstable, cancelled, revisionOf(build), newerRuns,
-            release ? missingBaseline(depBuilds(build), masterCounts) : List.of());
+            missing, cutoff, baseId);
     }
 
     private static List<String> missingBaseline(List<TcModel.Build> suites, Map<String, Integer> counts) {
@@ -450,7 +478,7 @@ public class ChainCollector {
      * a broken suite, as the chain's own failed build would be. The newer chains' suites are already
      * collected. One list call, plus the failed tests of each re-run.
      */
-    private List<Callable<SuiteResult>> singleSuiteReruns(String token, int prNumber, TcModel.Build chain,
+    private List<Callable<SuiteResult>> singleSuiteReruns(String token, List<TcModel.Build> failedSuites, TcModel.Build chain,
         Set<Long> newerChainSuites, Map<String, Integer> masterCounts, LongPredicate counted) {
         Map<String, Long> chainRuns = new HashMap<>();
         for (TcModel.Build dep : depBuilds(chain)) {
@@ -460,7 +488,7 @@ public class ChainCollector {
         if (chainRuns.isEmpty())
             return List.of();
 
-        return tc.failedBuildsSince(token, prNumber, chain.queuedDate()).stream()
+        return failedSuites.stream()
             .filter(b -> !newerChainSuites.contains(b.id()) && counted.test(b.id()))
             .filter(b -> b.id() > chainRuns.getOrDefault(b.buildTypeId(), Long.MAX_VALUE))
             .<Callable<SuiteResult>>map(b -> () -> suiteResultOf(token, b, masterCounts))
@@ -693,7 +721,7 @@ public class ChainCollector {
         int suitesRan, int suitesReused, boolean interrupted, int canceledSuites, boolean live, long liveBuildId,
         long queuedAt, long startedAt, long finishedAt, List<BrokenSuite> unstableSuites,
         List<CancelledSuite> cancelledSuites, String revision, List<RunRef> newerRuns,
-        List<String> missingBaselineSuites) {
+        List<String> missingBaselineSuites, long baselineAt, long baselineBuildId) {
         public Chain {
             newerRuns = newerRuns == null ? List.of() : newerRuns;
             missingBaselineSuites = List.copyOf(missingBaselineSuites);
@@ -706,7 +734,7 @@ public class ChainCollector {
             List<RunRef> newerRuns) {
             this(buildId, branchName, failedTests, brokenSuites, shrunkSuites, suitesRan, suitesReused, interrupted,
                 canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt, unstableSuites, cancelledSuites,
-                revision, newerRuns, List.of());
+                revision, newerRuns, List.of(), 0, 0);
         }
 
         /** A chain that read no newer run, in the shape callers used before such runs were told. */

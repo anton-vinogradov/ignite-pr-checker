@@ -239,7 +239,7 @@ public class MasterSuites implements SnapshotCache {
 
     public static boolean brokenLikeTarget(AnalysisResult result, MasterSuites masters, BrokenGroup group,
         BrokenSuite suite) {
-        if ("master".equals(Caveats.comparisonBranch(result)))
+        if (result.baselineAt() == 0 && "master".equals(Caveats.comparisonBranch(result)))
             return masters != null && masters.brokenLikeMaster(group, suite);
         return group.kind() == BrokenGroup.Kind.PROBLEM && result.sameOnTarget().contains(suite.suite());
     }

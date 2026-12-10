@@ -65,6 +65,16 @@ class MasterInVerdictTest {
     }
 
     @Test
+    void commentUsesMasterEvidenceFromTheRunEvenWhenTheBoardHasChanged() {
+        AnalysisResult r = verdict(List.of(), List.of(PHP, CACHE))
+            .withBaseline("master", List.of(), java.util.Set.of(CACHE.suite()), 1_800_000_000L, 9500000L);
+
+        assertThat(visas.composeMarkdown(PR, r, null, SHA))
+            .contains("same as on master: [Cache 5]", "re-run Thin client: PHP")
+            .doesNotContain("fine on master");
+    }
+
+    @Test
     void suitesBrokenAsOnMasterLeaveNothingToDo() {
         AnalysisResult r = verdict(List.of(), List.of(NODE, DUCKTESTS, PHP));
 

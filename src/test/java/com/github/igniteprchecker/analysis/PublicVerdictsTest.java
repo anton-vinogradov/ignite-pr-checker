@@ -1,8 +1,13 @@
 package com.github.igniteprchecker.analysis;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.github.igniteprchecker.ServiceMapper;
@@ -25,11 +30,16 @@ import com.github.igniteprchecker.jira.ClientVisa;
 import com.github.igniteprchecker.jira.VisaService;
 import com.github.igniteprchecker.tc.PinnedRun;
 import com.github.igniteprchecker.tc.TcClient;
+import com.github.igniteprchecker.web.AuthInterceptor;
+import com.github.igniteprchecker.web.BaselineComparisonController;
 import com.github.igniteprchecker.web.PublicVerdictController;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -57,6 +67,46 @@ class PublicVerdictsTest {
         assertThat(body).contains(SHA, "BLOCKERS").doesNotContain("private-", "checkout-secret", "secret.log");
         mvc.perform(get(path + "&build=101&sha=" + OTHER)).andExpect(status().isNotFound());
         mvc.perform(get(path + "&build=100")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void theReadersSelectedBaselineDoesNotReplaceTheSavedVerdict() throws Exception {
+        TcClient tc = mock(TcClient.class);
+        BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
+        String branch = "ignite-2.19";
+        AnalysisResult original = result(101, 2_000, SHA, false).withBaseline(branch, List.of(), Set.of(), 1, 80, "recorded-pr-evidence");
+        reports.ignite(original);
+        TcClient.BaseRun later = new TcClient.BaseRun(120, 10);
+        when(tc.latestFinishedBaseRun("reader", branch, 0)).thenReturn(Optional.of(later));
+        when(tc.finishedBaseRun("reader", branch, 120)).thenReturn(Optional.of(later));
+        var source = reports.find("ignite", 42, 101L, SHA).orElseThrow();
+        when(analyzer.compareBaseline(eq("reader"), eq(source), eq(later), any())).thenAnswer(invocation -> {
+                Predicate<AnalysisResult> matchesSaved = invocation.getArgument(3);
+                assertThat(matchesSaved.test(original)).isTrue();
+                assertThat(matchesSaved.test(original.withBaseline(branch, List.of("Missing"), Set.of(), 1, 80))).isFalse();
+                assertThat(matchesSaved.test(original.withBaseline(branch, List.of(), Set.of(), 1, 80, "other-pr-runs"))).isFalse();
+                return Optional.of(result(101, 20_000, SHA, false).withBaseline(branch, List.of(), Set.of(), 10, 120));
+            });
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new PublicVerdictController(reports),
+            new BaselineComparisonController(reports, tc, analyzer)).build();
+        String key = "?project=ignite&pr=42&build=101&sha=" + SHA;
+        mvc.perform(get("/api/verdict/baseline" + key.replace(SHA, OTHER)).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isNotFound());
+        mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=1900&baseBuild=120")
+            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isConflict());
+        verifyNoInteractions(tc, analyzer);
+        String offer = mvc.perform(get("/api/verdict/baseline" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(offer).contains(branch, "\"originalBuildId\":80", "\"newerBuildId\":120");
+        verifyNoInteractions(analyzer);
+        mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=2000&baseBuild=121").requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isConflict());
+        String preview = mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=2000&baseBuild=120")
+            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        assertThat(preview).contains("\"baselineBuildId\":120").doesNotContain("private-", "checkout-secret", "secret.log");
+        assertThat(mvc.perform(get("/api/public/verdict" + key)).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString()).contains("\"baselineBuildId\":80");
     }
 
     @Test
@@ -99,6 +149,38 @@ class PublicVerdictsTest {
 
         assertThat(visas.composeMarkdown(42, run, null, SHA)).contains("&build=100&sha=" + SHA);
         assertThat(reports.find("ignite", 42, 100L, SHA)).isPresent();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void thePublishedBaselineSurvivesARetargetAndARestart(boolean publicFirst, @TempDir Path dir) throws Exception {
+        AnalysisResult run = result(101, 2_000, SHA, false).withBaseline("ignite-2.19", List.of(), Set.of(), 1, 80);
+        AnalysisResult retargeted = result(101, 3_000, SHA, false).withBaseline("master", List.of(), Set.of(), 1, 88);
+        reports.ignite(run);
+        reports.ignite(retargeted);
+        Path file = dir.resolve(reports.fileName());
+        reports.saveTo(file);
+
+        PublicVerdicts after = new PublicVerdicts(ServiceMapper.get(), TC, GH, clients, CFG, null);
+        if (publicFirst)
+            after.loadFrom(file);
+        after.ignite(retargeted);
+        if (!publicFirst)
+            after.loadFrom(file);
+
+        PublicVerdicts.Report saved = after.find("ignite", 42, 101L, SHA).orElseThrow();
+        assertThat(saved.targetBranch()).isEqualTo("ignite-2.19");
+        assertThat(saved.baselineBuildId()).isEqualTo(80);
+    }
+
+    @Test
+    void anIgniteVerdictSavedBeforeBranchSupportUsedMasterButItsBaselineBuildIsUnknown() {
+        AnalysisResult run = result(101, 2_000, SHA, false);
+        reports.ignite(run.withTargetBranch(null, List.of(), Set.of()));
+        PublicVerdicts.Report saved = reports.find("ignite", 42, 101L, SHA).orElseThrow();
+        assertThat(saved.targetBranch()).isEqualTo("master");
+        assertThat(saved.baselineBuildId()).isZero();
+        assertThat(saved.sameVerdict(reports.report("ignite", SHA, 101, run))).isTrue();
     }
 
     @Test

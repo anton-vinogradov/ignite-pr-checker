@@ -315,7 +315,7 @@ public class MergedVerdicts {
             r.canceledSuites(), r.live(), r.liveBuildId(), r.queuedAt(), r.startedAt(), r.finishedAt(),
             r.branchWatermarkAt(), r.unstableSuites(), r.cancelledSuites(), r.unverified(), r.incompleteSince(),
             r.revision(), mergedAt, r.otherCodeRuns(), r.runsAtMerge(), r.targetBranch(), r.missingBaselineSuites(),
-            r.sameOnTarget());
+            r.sameOnTarget(), r.baselineAt(), r.baselineBuildId(), r.prEvidenceHash());
     }
 
     /**

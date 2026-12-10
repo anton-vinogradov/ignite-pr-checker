@@ -65,7 +65,7 @@ class MergedTagPageTest {
 
     /**
      * apache/ignite#13300 was merged 21 days ago, and the checker kept no verdict of it: it computes the verdict as an
-     * open PR's and offers ↻. The ? beside Merged opened the glossary row on a kept verdict, which this PR does not
+     * open PR's. The ? beside Merged opened the glossary row on a kept verdict, which this PR does not
      * have.
      */
     @Test
@@ -81,7 +81,7 @@ class MergedTagPageTest {
 
         assertThat(out.get("text").asText()).isEqualTo("#13300 Merged IGNITE-28000 Old work");
         assertThat(out.get("help").asBoolean()).isFalse();
-        assertThat(out.get("refresh").asBoolean()).as("the verdict is computed as an open PR's").isTrue();
+        assertThat(out.get("refresh").asBoolean()).as("its finished run needs no live refresh").isFalse();
     }
 
     /**

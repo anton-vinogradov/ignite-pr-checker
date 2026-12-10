@@ -138,7 +138,7 @@ class AnalysisCachePersistenceTest {
         Path file = dir.resolve("analysis.json");
         RunHistory onPrs = new RunHistory("FPP", "aaa", List.of(new RunEnv("17", "0.1")), List.of(13653, 13554, 13644));
         AnalysisCache first = new AnalysisCache(props(), mapper);
-        first.prBranchHistory(7L, "SuiteX", () -> onPrs);
+        first.prBranchHistory(7L, "SuiteX", 0, () -> onPrs);
         first.saveTo(file);
 
         AnalysisCache reloaded = new AnalysisCache(props(), mapper);
@@ -147,11 +147,11 @@ class AnalysisCachePersistenceTest {
         AnalysisCache afterDowntime = new AnalysisCache(props(), mapper);
         afterDowntime.loadFrom(file);
 
-        assertThat(reloaded.prBranchHistory(7L, "SuiteX", () -> {
+        assertThat(reloaded.prBranchHistory(7L, "SuiteX", 0, () -> {
             throw new AssertionError("PR-branch history should have been restored from the snapshot");
         })).isEqualTo(onPrs);
         RunHistory refetched = new RunHistory("P", "a", List.of(new RunEnv("17", "0.1")), List.of(13653));
-        assertThat(afterDowntime.prBranchHistory(7L, "SuiteX", () -> refetched)).isEqualTo(refetched);
+        assertThat(afterDowntime.prBranchHistory(7L, "SuiteX", 0, () -> refetched)).isEqualTo(refetched);
     }
 
     /**

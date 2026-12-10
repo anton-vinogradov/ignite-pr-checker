@@ -2,7 +2,6 @@ package com.github.igniteprchecker.analysis;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -15,6 +14,7 @@ import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.tc.TcClient;
+import com.github.igniteprchecker.tc.TcDates;
 import com.github.igniteprchecker.tc.dto.TcModel;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -42,6 +42,8 @@ class UnstableFullRunTest {
     private static final int PR = 13644;
 
     private static final long CHAIN = 9391000L;
+
+    private static final long FINISHED_AT = 1_791_000_000L;
 
     private static final String SNAPSHOTS6 = "IgniteTests24Java8_Snapshots6";
 
@@ -77,7 +79,7 @@ class UnstableFullRunTest {
     void aCrashedSuiteWhoseFailuresAreAllKnownIsANoteNotABrokenSuite() {
         chainWith(snapshots6(233, "TC_JVM_CRASH"), 233);
         testFails();
-        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6)).thenReturn(master(12, 100));
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6, FINISHED_AT)).thenReturn(master(12, 100));
 
         AnalysisResult r = analyze();
 
@@ -96,7 +98,7 @@ class UnstableFullRunTest {
     void aCrashNearTheEndIsANoteThatSaysHowMuchRan() throws IOException {
         chainWith(snapshots6(215, "TC_JVM_CRASH"), 233);
         testFails();
-        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6)).thenReturn(master(12, 100));
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6, FINISHED_AT)).thenReturn(master(12, 100));
 
         AnalysisResult r = analyze();
 
@@ -112,7 +114,7 @@ class UnstableFullRunTest {
     void aCrashedSuiteWithABlockerStaysBroken() {
         chainWith(snapshots6(233, "TC_OOME"), 233);
         testFails();
-        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6)).thenReturn(master(0, 100));
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6, FINISHED_AT)).thenReturn(master(0, 100));
 
         AnalysisResult r = analyze();
 
@@ -126,7 +128,7 @@ class UnstableFullRunTest {
     void aCrashedSuiteWhoseFailureCouldNotBeCheckedStaysBroken() {
         chainWith(snapshots6(233, "TC_JVM_CRASH"), 233);
         testFails();
-        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6)).thenThrow(new IllegalStateException("502 Bad Gateway"));
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6, FINISHED_AT)).thenThrow(new IllegalStateException("502 Bad Gateway"));
 
         AnalysisResult r = analyze();
 
@@ -177,7 +179,7 @@ class UnstableFullRunTest {
     void aRerunThatBrokeReplacesTheCrashNoteOfTheFullRun(int masterFails) {
         chainWith(snapshots6(233, "TC_JVM_CRASH"), 233);
         testFails();
-        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6)).thenReturn(master(masterFails, 100));
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6, FINISHED_AT)).thenReturn(master(masterFails, 100));
         when(tc.failedBuildsSince(TOK, PR, null)).thenReturn(List.of(snapshots6(RERUN, 33, "TC_EXECUTION_TIMEOUT")));
 
         AnalysisResult r = analyze();
@@ -206,7 +208,9 @@ class UnstableFullRunTest {
     }
 
     private void chainWith(TcModel.Build dep, Integer masterTests) {
-        when(baseline.counts(anyString())).thenReturn(masterTests == null ? Map.of() : Map.of(SNAPSHOTS6, masterTests));
+        when(tc.baseRunAllId(TOK, "master", FINISHED_AT)).thenReturn(Optional.of(9300000L));
+        when(tc.baseSuiteStatsForBuild(TOK, "master", 9300000L)).thenReturn(new TcClient.MasterSuiteStats(
+            masterTests == null ? Map.of() : Map.of(SNAPSHOTS6, masterTests), Map.of(), 1));
         when(tc.getBuildWithDeps(TOK, CHAIN)).thenReturn(chainBuild(List.of(dep)));
     }
 
@@ -228,7 +232,7 @@ class UnstableFullRunTest {
 
     private static TcModel.Build chainBuild(List<TcModel.Build> deps) {
         return new TcModel.Build(CHAIN, "FAILURE", "finished", "pull/" + PR + "/head", "IgniteTests24Java8_RunAll", null,
-            null, null, null, null, null, new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,
+            null, null, TcDates.format(FINISHED_AT), null, null, new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,
             new TcModel.SnapshotDeps(deps.size(), deps), null, null, null, null);
     }
 

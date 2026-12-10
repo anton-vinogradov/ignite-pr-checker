@@ -91,7 +91,7 @@ class ListStandingTest {
         when(chains.collectForTarget(eq(TOK), eq(PR), eq(CHAIN), any(), any(), eq(release), eq(0L)))
             .thenReturn(new ChainCollector.Chain(CHAIN, master.branchName(), List.of(), List.of(), List.of(),
                 1, 0, false, 0, false, 0, 0, 0, master.finishedAt(), List.of(), List.of(), HEAD, List.of(),
-                List.of("Basic 1")));
+                List.of("Basic 1"), master.finishedAt(), 7));
         when(github.listedTarget(eq(PR), anyLong())).thenReturn("master");
         AnalysisProperties cfg = new AnalysisProperties(null, "RunAll", null, null, null, null, null);
         ExecutorService pool = Executors.newFixedThreadPool(2);

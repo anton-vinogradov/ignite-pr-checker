@@ -59,13 +59,12 @@ class PrHeadPageTest {
         assertThat(reused.get("html").asText())
             .contains("<a href=\"https://ci2.example/build/9001\" target=\"_self\" rel=\"noopener\" "
                 + "title=\"Open this RunAll build in TeamCity\">RunAll build 9001</a>")
-            .contains("title=\"When the checker last computed this verdict from the run and master's history. ↻ computes "
-                + "it again.\">updated 30s ago</span>");
+            .contains("title=\"When the checker last computed this verdict from the run and master's history.\">updated 30s ago</span>");
         assertThat(reused.get("more").asText()).isEqualTo(" · 135 suites ran, 12 reused from earlier runs");
         assertThat(reused.get("moreHtml").asText()).contains("title=\"TeamCity took the results of reused suites from "
             + "earlier runs of the same code instead of running them again.\"");
         assertThat(Files.readString(PAGE, UTF_8)).contains("<button id=\"refreshBtn\" class=\"refresh hidden\" type=\"button\"\n"
-            + "                        title=\"Compute the verdict again now\" aria-label=\"Compute the verdict again now\">↻</button>");
+            + "                        title=\"Compute the verdict again now\">Refresh run results</button>");
         assertThat(none.get("more").asText()).as("nothing reused: nothing to say").isEmpty();
         assertThat(going.get("text").asText()).contains("started 7 Oct 09:20 (3h ago)");
         assertThat(going.get("more").asText()).isEqualTo(" · 23 suites ran · ● includes an unfinished run");
