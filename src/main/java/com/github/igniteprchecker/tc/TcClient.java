@@ -283,29 +283,48 @@ public class TcClient {
 
     /** Empty when an ordinary RunAll has finished on the branch, including one in a Nightly chain. */
     public Optional<PendingBaseline> pendingBaseline(String token, String branch) {
-        if (baseRunAllId(token, branch, 0).isPresent())
-            return Optional.empty();
+        return Optional.ofNullable(baselineHistory(token, branch, 1).pending());
+    }
+
+    /** Counts up to limit ordinary RunAlls. The page needs a small history, while the launch guard only needs one. */
+    public BaselineHistory baselineHistory(String token, String branch, int limit) {
+        String locator = "buildType:(id:" + analysis.runAllBuildType() + ")," + baseBranchLocator(branch);
+        String filters = ",canceled:false,personal:false,failedToStart:false,defaultFilter:false,count:";
+        String completed = locator + ",state:finished" + filters + limit;
+        List<TcModel.Build> finished = baselineBuilds(token, completed);
+        if (!finished.isEmpty())
+            return new BaselineHistory(finished.size(), null);
 
         // A chain can leave the queue or finish between these two reads.
-        String locator = "buildType:(id:" + analysis.runAllBuildType() + ")," + baseBranchLocator(branch)
-            + ",state:any,defaultFilter:false,personal:false,canceled:false,failedToStart:false,count:1";
+        List<TcModel.Build> latest = baselineBuilds(token, locator + ",state:any" + filters + 1);
+        if (!latest.isEmpty()) {
+            TcModel.Build build = latest.get(0);
+            if (finished(build)) {
+                int count = limit == 1 ? 1 : baselineBuilds(token, completed).size();
+                return new BaselineHistory(Math.max(1, count), null);
+            }
+            if (!"running".equals(build.state()) && !"queued".equals(build.state()))
+                throw new IllegalStateException("TeamCity returned an unknown build state");
+            return new BaselineHistory(0, new PendingBaseline(true, baseUrl + "viewLog.html?buildId=" + build.id()));
+        }
+
+        return new BaselineHistory(0, new PendingBaseline(false, url("buildConfiguration/" + analysis.runAllBuildType(),
+            query("branch", isMaster(branch) ? "<default>" : branch)).toString()));
+    }
+
+    private List<TcModel.Build> baselineBuilds(String token, String locator) {
         TcModel.BuildPage page = get("baseline", token, url("app/rest/builds",
             query("locator", locator, "fields", "count,build(id,state)")), TcModel.BuildPage.class);
         if (page == null || page.count() == null || page.count() != (page.build() == null ? 0 : page.build().size()))
             throw new IllegalStateException("TeamCity did not identify the target branch builds");
-        if (page.count() > 0) {
-            TcModel.Build build = page.build().get(0);
-            if (build == null || build.id() <= 0 || build.state() == null)
-                throw new IllegalStateException("TeamCity did not identify the baseline build or its state");
-            if (finished(build))
-                return Optional.empty();
-            if (!"running".equals(build.state()) && !"queued".equals(build.state()))
-                throw new IllegalStateException("TeamCity returned an unknown build state");
-            return Optional.of(new PendingBaseline(true, baseUrl + "viewLog.html?buildId=" + build.id()));
-        }
+        if (page.build() == null)
+            return List.of();
+        if (page.build().stream().anyMatch(b -> b == null || b.id() <= 0))
+            throw new IllegalStateException("TeamCity did not identify a baseline build");
+        return page.build();
+    }
 
-        return Optional.of(new PendingBaseline(false, url("buildConfiguration/" + analysis.runAllBuildType(),
-            query("branch", isMaster(branch) ? "<default>" : branch)).toString()));
+    public record BaselineHistory(int completedRuns, PendingBaseline pending) {
     }
 
     public record PendingBaseline(boolean active, String url) {

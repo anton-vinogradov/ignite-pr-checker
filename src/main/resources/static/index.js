@@ -62,10 +62,12 @@ function projectError(repo) {
 
 function showProjectError(repo) {
     selectedPr = null;
+    resetBaseline();
     selectedRepo = repo;
     stopRunsPoll();
     $('prTitle').textContent = projectError(repo);
-    for (const id of ['actions', 'results', 'runsRow', 'pendingRow', 'settlingRow', 'steps']) $(id).classList.add('hidden');
+    for (const id of ['actions', 'results', 'runsRow', 'pendingRow', 'settlingRow', 'steps', 'stepPanel']) $(id).classList.add('hidden');
+    paintTab();
     sayStatus(projectError(repo), { err: true });
 }
 
@@ -91,6 +93,7 @@ function notDone(what, error) {
 // button, which a screen reader reads out.
 function sayStatus(text, { html = false, err = false, busy = false, aloud = false } = {}) {
     const el = $('status');
+    el.classList.remove('no-run-summary');
     if (html) el.innerHTML = text;
     else el.textContent = text;
     el.classList.toggle('err', err);
@@ -460,6 +463,7 @@ function setPrTitle(number, title, url, closing = null, targetBranch = null) {
         ? T(clientLanguage()) : T('{0} client', clientLanguage()))}</span> ` : '')
         + `<a href="${esc(href)}" target="_self" rel="noopener" title="${T`Open PR #${esc(number)} on GitHub`}">#${esc(number)}</a>`
         + targetLabel(targetBranch, selectedRepo) + (shownPrState ? ' ' + shownPrState : '') + (linked ? ' ' + linked : '');
+    if (isOpen(number, null) && (previousTarget !== targetBranch || closing)) updateBaseline();
     if (previousTarget !== targetBranch && lastResult && isOpen(lastResult.prNumber, lastResult.repo))
         renderVerdictHead(lastResult);
 }
@@ -513,6 +517,7 @@ async function loadConfig() {
         paintRunRow();
         const base = cfg.teamcityUrl.endsWith('/') ? cfg.teamcityUrl : cfg.teamcityUrl + '/';
         tcBase = base;
+        paintBaselineNotice();
         $('tokenLink').href = base + 'profile.html?item=accessTokens';
         $('registerLink').href = base;
         if (!$('loginView').classList.contains('hidden')) paintLoginPr();
@@ -893,6 +898,8 @@ function openPr(number, push, repo = repoFromUrl()) {
     if (!projectAvailable(repo)) { showProjectError(repo); return; }
     selectedPr = number;
     selectedRepo = repo;
+    resetBaseline();
+    $('moreRunActions').open = false;
     analyzeRetries = 0;
     $('settingsBtn').href = settingsAddress();
     narrowListOpen = false;
@@ -912,7 +919,7 @@ function openPr(number, push, repo = repoFromUrl()) {
     $('runsRow').classList.add('hidden'); // until this PR's runs are loaded
     runsWere = 0;
     runsNow = [];
-    runsKnown = false;
+    runsKnown = null;
     verdictDue = false;
     noRunNote = '';
     lastLiveFetch = Date.now(); // the analysis below is this PR's first look
@@ -920,6 +927,8 @@ function openPr(number, push, repo = repoFromUrl()) {
     brokenMaster = null;
     phaseNow = null;
     openStep = null;
+    paintSteps(null);
+    paintTab();
     paintPrimary(); // the next step of the PR that was open is not this one's
     syncListBadge();
     detailsCache.clear();
@@ -1112,7 +1121,9 @@ function suiteRowActs(suite, above) {
 // ran; else the pair of the blockers on one run, or the card's own when they are all of its blockers.
 function paintPrimary() {
     const res = lastResult && lastResult.prNumber === selectedPr ? lastResult : null;
-    $('runBtn').classList.toggle('primary', !res && !!noRunNote && runsKnown && !runsNow.length);
+    const baseline = currentBaseline()?.baseline;
+    $('runBtn').classList.toggle('primary', !res && !!noRunNote && runsKnown && !runsNow.length
+        && baseline !== 'missing' && baseline !== 'running');
     $('pendingRerun').classList.remove('primary');
     for (const s of sectActs.values()) if (s.rerun) s.rerun.classList.remove('primary');
     paintRerunActs(); // what changed the next step may also start or end an automatic re-run of a pair's suites
@@ -1162,7 +1173,7 @@ let runsWere = 0;
 let lastLiveFetch = 0;
 let lastRuns = []; // current queued/running builds of the selected PR, for the live suite chips
 let runsNow = []; // the PR's runs as /api/runs lists them, with who started each
-let runsKnown = false; // whether the latest attempt to read that list succeeded for the selected PR
+let runsKnown = null; // null before the first read, false after a failed read
 let verdictDue = false; // the PR's runs just finished and the verdict of what they ran has not come yet
 let noRunNote = ''; // the status line's "no run to analyse" text while it is shown, so new runs can update it
 
@@ -1220,6 +1231,7 @@ function runItem(b) {
 }
 
 async function loadRuns(number) {
+    if (isOpen(number, null)) updateBaseline();
     const repo = selectedRepo;
     let r;
     try {
@@ -1297,9 +1309,8 @@ async function loadRuns(number) {
 async function loadSettling(number) {
     const res = lastResult;
     if (!res || res.prNumber !== number) {
-        $('settlingRow').classList.add('hidden');
-        paintSteps(null);
         phaseNow = null;
+        paintRunActivity();
         paintTab();
         return;
     }
@@ -1362,13 +1373,66 @@ function waitingForFinal() {
     return !!st && st.kind !== 'final';
 }
 
+// The same tab state drives the visible status. A newer RunAll and the verdict below can belong to different builds.
+function prCheckStatus(st) {
+    if (!selectedPr || selectedRepo || $('analyzeView').classList.contains('hidden')) return null;
+    const res = lastResult?.prNumber === selectedPr ? lastResult : null;
+    const phase = res && phaseNow?.pr === selectedPr && phaseNow.build === res.buildId ? phaseNow : null;
+    if (st?.kind === 'final') {
+        if (phase?.reason === 'cancelled')
+            return ['cancelled', T('RunAll was cancelled'), T('Only the available results are shown below.')];
+        return ['final', T('Final result of RunAll #{0}', res.buildId), ''];
+    }
+    const waiting = (headline, note = '') => ['waiting', headline, note];
+    if (res?.mergedAt) return waiting(T('Waiting for runs queued before merge'));
+    if (runsKnown === false)
+        return ['unknown', T('Current runs could not be confirmed'), T('The checker will check TeamCity again.')];
+    const chain = runsNow.find(b => b.runAll);
+    if (chain) {
+        const scope = !res ? T('The first results will appear here.')
+            : chain.buildId > res.buildId ? T('The result below is from the previous RunAll #{0}.', res.buildId)
+            : chain.buildId === res.buildId ? T('The result below is preliminary.') : '';
+        return waiting(chain.state === 'queued' ? T('RunAll #{0} is queued', chain.buildId)
+            : T('RunAll #{0} is running', chain.buildId), scope);
+    }
+    if (st?.kind === 'settling') {
+        if (phase.wave > 0) return waiting(T('Automatic re-run {0} of {1}', phase.wave, phase.of));
+        return waiting(phase.reason ? T('Updating the verdict') : T('Checking which suites need a re-run'));
+    }
+    if (verdictDue || res && retryLeftMs(res) > 0) return waiting(T('Updating the verdict'));
+    if (runsNow.length) return waiting(T('Waiting for suite runs'));
+    if (res?.live || phase?.phase === 'running') return waiting(T('RunAll is in progress'));
+    if (res && !phase)
+        return ['unknown', T('Auto re-run status is unconfirmed'), T('The checker will check again.')];
+    if (res) return waiting(T('Updating the verdict'));
+    if (noRunNote && runsKnown)
+        return ['idle', T('No RunAll result for this PR yet'),
+            currentBaseline()?.baseline === 'ready' ? T('Start RunAll to check this PR.') : ''];
+    if (!$('statusRetry').classList.contains('hidden')) return ['unknown', T('The verdict is unavailable'), ''];
+    return ['loading', T('Checking run status'), ''];
+}
+
+function paintPrCheckStatus(st) {
+    const status = prCheckStatus(st);
+    const el = $('prCheckStatus');
+    el.classList.toggle('hidden', !status);
+    if (!status) return;
+    const [state, headline, note] = status;
+    el.dataset.state = state;
+    const label = state === 'waiting' ? T('In progress') : state === 'final' ? T('Finished') : T('Run status');
+    for (const [id, value] of [['prCheckKicker', label], ['prCheckHeadline', headline], ['prCheckNext', note]]) {
+        if ($(id).textContent !== value) $(id).textContent = value;
+    }
+}
+
 // The tab's title and icon say how the open PR's run stands, so a reader on another tab sees it finish.
 function paintTab() {
+    const st = tabState();
+    paintPrCheckStatus(st);
     if (settingsPage()) {
         document.title = T('Settings') + ' — Ignite PR Checker';
         return;
     }
-    const st = tabState();
     const pr = selectedPr ? ' · ' + prTag(selectedPr, selectedRepo) + ' — Ignite PR Checker' : '';
     let title = T(BASE_TITLE), color = null;
     if (st && st.kind === 'running') {
@@ -1464,13 +1528,15 @@ function notifyIfFinal(st) {
 }
 
 function paintRunActivity() {
+    paintPrCheckStatus(tabState());
     const res = lastResult;
     if (!res || !isOpen(res.prNumber, res.repo)) {
         $('settlingRow').classList.add('hidden');
-        paintSteps(null);
+        paintSteps(runSteps(null, null));
         return;
     }
-    if (masterOnlyVerdict(res) !== $('verdictCard').classList.contains('master-known'))
+    if (masterOnlyVerdict(res) !== $('verdictCard').classList.contains('master-known')
+        || resultRunScope(res) !== $('resultRunScope').dataset.scope)
         renderVerdictHead(res);
     const phase = phaseNow && phaseNow.pr === res.prNumber && phaseNow.build === res.buildId ? phaseNow : null;
     const steps = runSteps(res, phase);
@@ -1485,17 +1551,18 @@ function paintRunActivity() {
 // says how the verdict stands. Null where four steps would mislead: a client's run is one suite, no run changes a
 // merged PR's verdict, and runs the page could not read are not known to be under way.
 function runSteps(res, phase) {
-    if (res.repo || res.mergedAt || !runsKnown) return null;
+    if (selectedRepo || res?.mergedAt || !runsKnown) return null;
+    const chain = runsNow.find(b => b.runAll);
+    if (!chain && !res) return null;
     const has = v => v != null && v >= 0;
     const todo = name => ({ state: 'todo', name, detail: '' });
     const done = (name, detail) => ({ state: 'done', name, detail: detail || '' });
     const now = (name, detail) => ({ state: 'now', name, detail: detail || '' });
     const queue = T('Queue'), runAll = T('RunAll'), auto = T('Auto re-run'), verdict = T('Final verdict');
-    const chain = runsNow.find(b => b.runAll);
     // How long the run on screen waited for an agent. A newer chain's wait is not this run's.
-    const waited = (!chain || chain.buildId === res.buildId) && res.startedAt > res.queuedAt
+    const waited = res && (!chain || chain.buildId === res.buildId) && res.startedAt > res.queuedAt
         ? T`waited ${fmtSpent(res.startedAt - res.queuedAt)}` : '';
-    if (verdictFinal(res)) return [done(queue, waited), done(runAll), autoStep(auto, phase), verdictStep(verdict, res)];
+    if (res && verdictFinal(res)) return [done(queue, waited), done(runAll), autoStep(auto, phase), verdictStep(verdict, res)];
     if (chain && chain.state === 'queued')
         return [now(queue, has(chain.startSec) ? T`starts ${fmtLeft(chain.startSec)}` : ''), todo(runAll), todo(auto),
             todo(verdict)];
@@ -1568,8 +1635,9 @@ function toggleStep(i) {
 // builds, so Cancel my runs and the chips' ? stand in whichever of the two is on screen.
 function paintSteps(steps, phase) {
     $('steps').classList.toggle('hidden', !steps);
-    $('runsRow').classList.toggle('hidden', !!steps || runsNow.length === 0);
-    const row = $(steps ? 'settlingRow' : 'runsRow');
+    const alongsideVerdict = steps && !$('settlingRow').classList.contains('hidden');
+    $('runsRow').classList.toggle('hidden', !!alongsideVerdict || runsNow.length === 0);
+    const row = $(alongsideVerdict ? 'settlingRow' : 'runsRow');
     if ($('runActs').parentNode !== row) row.appendChild($('runActs'));
     const builds = steps ? stepBuilds(steps, phase) : [];
     if (openStep !== null && !(builds[openStep] || []).length) openStep = null;
@@ -1590,12 +1658,15 @@ function paintSteps(steps, phase) {
     stepsHtml = html + panel;
     // The buttons are drawn anew, so the one the keyboard was on takes the focus back.
     const focused = $('steps').contains(document.activeElement) ? document.activeElement.dataset.step : null;
+    const focusedBuild = $('stepPanel').contains(document.activeElement) ? document.activeElement.href : null;
     $('steps').innerHTML = html;
     $('stepPanel').innerHTML = panel;
     for (const b of $('steps').querySelectorAll('.step-btn')) {
         b.onclick = () => toggleStep(+b.dataset.step);
         if (b.dataset.step === focused) b.focus();
     }
+    if (focusedBuild)
+        [...$('stepPanel').querySelectorAll('a')].find(a => a.href === focusedBuild)?.focus({ preventScroll: true });
 }
 
 function autoRerunText(phase) {
@@ -1704,6 +1775,8 @@ function showNoRun() {
                 ? T`RunAll is queued for this PR, starts ${fmtLeft(chain.startSec)} — the verdict shows up here once it starts.`
                 : T('RunAll is queued for this PR — the verdict shows up here once it starts.');
     sayStatus(noRunNote);
+    $('status').classList.toggle('no-run-summary', !selectedRepo);
+    paintTab();
     paintPrimary();
 }
 
@@ -1758,6 +1831,7 @@ async function enterApp(username, linked) {
 function goHome(push) {
     closePostDialog();
     selectedPr = null;
+    resetBaseline();
     selectedRepo = repoFromUrl();
     $('settingsBtn').href = settingsAddress();
     if (!projectAvailable(selectedRepo)) { showProjectError(selectedRepo); return; }
@@ -1765,7 +1839,7 @@ function goHome(push) {
     brokenMaster = null;
     syncListBadge();
     runsNow = [];
-    runsKnown = false;
+    runsKnown = null;
     verdictDue = false;
     noRunNote = '';
     phaseNow = null;
@@ -1778,7 +1852,7 @@ function goHome(push) {
     $('actions').classList.add('hidden');
     sayStatus('');
     clearFreshness();
-    for (const id of ['results', 'runsRow', 'pendingRow', 'settlingRow', 'steps']) $(id).classList.add('hidden');
+    for (const id of ['results', 'runsRow', 'pendingRow', 'settlingRow', 'steps', 'stepPanel']) $(id).classList.add('hidden');
     paintPrimary();
     syncPane();
     $('prFilter').focus();
@@ -1880,6 +1954,7 @@ async function analyze(number, quiet) {
             : r ? T`Could not analyze this PR (HTTP ${r.status}).` : T('Could not analyze this PR (network error).'),
             { err: true });
         $('statusRetry').classList.remove('hidden');
+        paintPrCheckStatus(tabState());
         return;
     }
     analyzeRetries = 0;
@@ -2760,12 +2835,27 @@ function masterFailureDetails(n, target) {
     return `<p>${esc(cause)}</p><p><strong>${esc(T('Nothing to fix or re-run for this PR.'))}</strong></p>`;
 }
 
+function resultRunScope(res) {
+    if (res.repo || res.mergedAt) return '';
+    const chain = runsNow.find(b => b.runAll);
+    if (chain?.buildId > res.buildId || res.live && res.liveBuildId > res.buildId) return 'previous';
+    return verdictFinal(res) ? '' : 'preliminary';
+}
+
 // The verdict card's heading and the lines under it, by the standing: the words of the PR comment and the visa.
 // "✓ No blockers" is earned, not automatic: only a clean standing gets it, the one that gets ✓ in the PR list.
 function renderVerdictHead(res) {
     const standing = standingOf(res);
     const master = masterOnlyVerdict(res);
-    const kind = res.blockers.length ? 'blockers' : waitingForRunResult(res) ? 'checking'
+    const scope = resultRunScope(res);
+    const label = $('resultRunScope');
+    label.dataset.scope = scope;
+    label.classList.toggle('hidden', !scope);
+    label.textContent = scope === 'previous' ? T('Previous result · RunAll #{0}', res.buildId)
+        : scope ? T('Preliminary result · RunAll #{0}', res.buildId) : '';
+    $('verdictCard').classList.toggle('is-previous', scope === 'previous');
+    const pendingClean = scope && standing === 'CLEAN' && !res.blockers.length;
+    const kind = res.blockers.length ? 'blockers' : pendingClean || waitingForRunResult(res) ? 'checking'
         : standing === 'CLEAN' ? 'clean' : standing === 'CHECKING' ? 'checking'
         : standing === 'WATCH' ? 'watch' : master ? 'master-known' : 'unproven';
     for (const k of ['blockers', 'clean', 'checking', 'watch', 'unproven', 'master-known'])
@@ -2779,6 +2869,12 @@ function renderVerdictHead(res) {
             ? T('The same kinds of failures occurred on {0}. This run did not verify the affected suites.', res.targetBranch)
             : T('Master had the same kinds of failures. This run did not verify the affected suites.');
         $('verdictLines').innerHTML = masterFailureDetails(res.brokenSuites.length, res.targetBranch);
+        return;
+    }
+    if (pendingClean && !waitingForRunResult(res)) {
+        $('verdictText').textContent = T('No blockers found');
+        $('verdictHelp').title = T('This run found no failures blamed on the PR.');
+        $('verdictLines').textContent = T('Wait for the updated verdict.');
         return;
     }
     $('verdictText').textContent = verdictTitle(res, standing);
@@ -3569,6 +3665,96 @@ async function doTrigger(act, top, btn, force = false) {
     }
 }
 
+let baselineRead = null;
+
+function resetBaseline() {
+    baselineRead = null;
+    $('baselineNotice').classList.add('hidden');
+}
+
+function currentBaseline() {
+    return baselineRead && isOpen(baselineRead.pr, null) ? baselineRead.result : null;
+}
+
+// A token's read of TeamCity describes this open PR and its target. A retarget or a new selection supersedes it.
+async function updateBaseline(force = false) {
+    const pr = selectedPr;
+    if (!pr || selectedRepo || shownTitle?.[3] || lastResult?.mergedAt && isOpen(lastResult.prNumber, lastResult.repo)) {
+        resetBaseline();
+        return;
+    }
+    const branch = shownTitle?.[0] === pr ? shownTitle[4] : null;
+    const previous = baselineRead;
+    const same = previous && previous.pr === pr && previous.branch === branch;
+    if (same && (!previous.result || !force && Date.now() < previous.next)) return;
+    const read = { pr, branch, result: same ? previous.result : null, next: Infinity };
+    baselineRead = read;
+    if (!same) paintBaselineNotice();
+    let result;
+    try {
+        const response = await api('/api/pr-baseline?pr=' + pr);
+        if (response.status === 401) {
+            if (baselineRead === read && isOpen(pr, null)) resetBaseline();
+            return;
+        }
+        if (response.ok) result = await response.json();
+    } catch { /* An unavailable history is distinct from an empty one. */ }
+    if (baselineRead !== read || !isOpen(pr, null)) return;
+    if (!result || !['missing', 'running', 'ready', 'unknown'].includes(result.baseline)
+        || (branch && result.targetBranch !== branch)) result = { baseline: 'unknown', targetBranch: branch };
+    read.result = result;
+    read.next = Date.now() + (result.baseline === 'ready' && result.completedRuns >= result.threshold ? 300000 : 60000);
+    paintBaselineNotice();
+    paintRunActivity();
+    paintPrimary();
+}
+
+function baselineTcUrl(raw) {
+    try {
+        const url = new URL(raw);
+        return tcBase && ['https:', 'http:'].includes(url.protocol) && url.origin === new URL(tcBase).origin ? url.href : null;
+    } catch { return null; }
+}
+
+function paintBaselineNotice() {
+    const r = currentBaseline();
+    const card = $('baselineNotice');
+    const short = r?.baseline === 'ready' && r.completedRuns > 0 && r.completedRuns < r.threshold;
+    card.classList.toggle('hidden', !r || r.baseline === 'ready' && !short);
+    if (!r || r.baseline === 'ready' && !short) return;
+    const branch = r.targetBranch;
+    let title, detail;
+    if (short) {
+        title = T('Limited RunAll history on {0}', branch);
+        detail = T('Completed runs: {0} of {1}. With so few runs, the checker can miss an existing failure on the target branch.', r.completedRuns, r.threshold);
+    } else if (r.baseline === 'missing') {
+        title = T('No completed RunAll on {0}', branch);
+        detail = T('Run the target branch in TeamCity first. Once it finishes, you can start RunAll for this PR.');
+    } else if (r.baseline === 'running') {
+        title = T('Waiting for the first RunAll on {0}', branch);
+        detail = T('The target branch is queued or running in TeamCity. You can start the PR once that run finishes.');
+    } else {
+        title = T('Target branch history is unavailable');
+        detail = T('The checker could not confirm whether the target branch has a completed RunAll.');
+    }
+    if ($('baselineTitle').textContent !== title) $('baselineTitle').textContent = title;
+    if ($('baselineDetail').textContent !== detail) $('baselineDetail').textContent = detail;
+    const url = r.baseline === 'missing' || r.baseline === 'running' ? baselineTcUrl(r.buildUrl) : null;
+    const link = $('baselineLink');
+    link.classList.toggle('hidden', !url);
+    if (url) {
+        link.href = url;
+        link.textContent = r.baseline === 'running' ? T('View the branch run in TeamCity') : T('Open RunAll in TeamCity');
+    } else link.removeAttribute('href');
+    $('baselineRetry').classList.toggle('hidden', r.baseline !== 'unknown');
+}
+$('baselineRetry').onclick = () => updateBaseline(true);
+$('moreRunActions').addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !$('moreRunActions').open) return;
+    $('moreRunActions').open = false;
+    $('moreRunActions').querySelector('summary').focus();
+});
+
 function baselineRefusal(res) {
     const branch = res.targetBranch;
     let message;
@@ -3584,11 +3770,8 @@ function baselineRefusal(res) {
         message = T('Could not verify the target branch on GitHub. Try again later.');
     else return esc(notDone(T('Not queued'), res.error));
     const result = esc(T('Not queued')) + '. ' + esc(message);
-    try {
-        const url = new URL(res.buildUrl);
-        if (!tcBase || !['https:', 'http:'].includes(url.protocol) || url.origin !== new URL(tcBase).origin) return result;
-        return result + ` <a href="${esc(url.href)}">${esc(T('Open in TeamCity'))}</a>`;
-    } catch { return result; }
+    const url = baselineTcUrl(res.buildUrl);
+    return url ? result + ` <a href="${esc(url)}">${esc(T('Open in TeamCity'))}</a>` : result;
 }
 
 // Run anyway, next to the answer that the PR has merge conflicts: the same RunAll again, with `force`.

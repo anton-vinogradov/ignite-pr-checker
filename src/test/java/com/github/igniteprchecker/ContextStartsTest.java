@@ -89,6 +89,12 @@ class ContextStartsTest {
     }
 
     @Test
+    void liveBaselineHistoryRequiresATeamCitySession() {
+        assertThat(http.getForEntity("/api/pr-baseline?pr=13930", String.class).getStatusCode().value())
+            .isEqualTo(401);
+    }
+
+    @Test
     void theStartIsLoggedWithTheSettingsInEffect(CapturedOutput output) {
         assertThat(output.getAll()).contains("effective config: SERVER_ADDRESS=127.0.0.1; ")
             .contains("TC_BASE_URL=http://127.0.0.1:9/").contains("SESSION_SECRET=set")

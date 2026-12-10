@@ -360,6 +360,34 @@
             .pr-list li.sel .pr-num::before { content: "> "; color: var(--ok); }
         }
 
+        .check-status, .baseline-notice { box-sizing: border-box; max-width: 62rem; overflow-wrap: anywhere; }
+        .check-status { border-top: 1px solid var(--line); margin-top: 1rem; padding: 1rem 0 0.3rem; }
+        .check-status h2 { margin: 0.15rem 0 0.3rem; font-size: clamp(1.2rem, 2vw, 1.5rem); line-height: 1.25; }
+        .check-status p { margin: 0; }
+        .check-kicker { color: var(--accent); font-size: 0.82rem; font-weight: 600; }
+        .check-next { color: var(--muted); line-height: 1.5; min-height: 1.5em; }
+        .check-status[data-state="unknown"] .check-kicker, .check-status[data-state="cancelled"] .check-kicker { color: var(--warn); }
+        .baseline-notice { padding: 0.7rem 0.9rem; border-inline-start: 3px solid var(--warn); background: var(--warn-bg); }
+        .baseline-notice strong { color: var(--warn); }
+        .baseline-notice p { margin: 0.2rem 0 0; line-height: 1.45; }
+        .baseline-notice a, .baseline-notice button { display: inline-block; margin-top: 0.35rem; }
+        .check-status:not(.hidden) ~ .status-row:has(> .no-run-summary) { display: none; }
+        .result-head > .steps { padding-block: 0.65rem; border-block: 1px solid var(--line); }
+        .steps, .step-panel, #runsRow, #freshness { font-variant-numeric: tabular-nums; }
+        .step-detail { min-height: 1.4em; }
+        .result-scope { margin: 0 0 0.4rem; color: var(--muted); font-size: 0.82rem; font-weight: 600; }
+        .card.verdict.is-previous { border-left-color: var(--line-strong); }
+        .card.verdict.is-previous > h2 { color: var(--fg); }
+        .run-menu { position: relative; }
+        .run-menu > summary { cursor: pointer; list-style-position: inside; }
+        .run-menu-items { position: absolute; z-index: 4; inset-inline-end: 0; top: calc(100% + 0.25rem);
+            display: grid; gap: 0.3rem; width: max-content; max-width: min(17rem, 85vw); padding: 0.4rem;
+            border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card-bg); }
+        .run-menu-items .act { margin: 0; text-align: start; white-space: normal; min-height: 2rem; }
+        .runs .run-item { line-height: 1.5; }
+        #runs > .run-item { display: flex; margin: 0.25rem 0 0; align-items: baseline; gap: 0.2rem; }
+        .step-panel li + li { margin-top: 0.25rem; }
+
         /* Phones and narrow windows: the list folds away while a PR is open and slides over the result
            when brought back; with no PR open it takes the whole width. */
         @media (max-width: 768px) {
@@ -690,10 +718,28 @@
                         <div id="actions" class="actions hidden">
                             <span id="runAllLabel" class="muted">RunAll:</span>
                             <button id="runBtn" class="act" data-act="trigger" data-top="false" title="Queue the whole RunAll chain for this PR">Run</button>
-                            <button class="act" data-act="trigger" data-top="true" title="Queue the whole RunAll chain for this PR, at the top of the queue">Run at top</button>
-                            <button id="notifyBtn" class="act act-sep hidden" type="button">🔔 Notify me</button>
+                            <details id="moreRunActions" class="run-menu">
+                                <summary class="act">Actions</summary>
+                                <div class="run-menu-items">
+                                    <button class="act" data-act="trigger" data-top="true" title="Queue the whole RunAll chain for this PR, at the top of the queue">Run at top</button>
+                                    <button id="notifyBtn" class="act act-sep hidden" type="button">🔔 Notify me</button>
+                                </div>
+                            </details>
                         </div>
                     </div>
+                    <section id="prCheckStatus" class="check-status hidden" aria-labelledby="prCheckHeadline">
+                        <p id="prCheckKicker" class="check-kicker"></p>
+                        <h2 id="prCheckHeadline"></h2>
+                        <p id="prCheckNext" class="check-next"></p>
+                    </section>
+                    <aside id="baselineNotice" class="baseline-notice hidden" aria-live="polite">
+                        <strong id="baselineTitle"></strong>
+                        <p id="baselineDetail"></p>
+                        <a id="baselineLink" class="hidden"></a>
+                        <button id="baselineRetry" type="button" class="linklike hidden">Retry</button>
+                    </aside>
+                    <ol id="steps" class="steps hidden" aria-label="Run progress"></ol>
+                    <div id="stepPanel" class="step-panel hidden"></div>
                     <div id="freshness" class="muted"><span id="freshText"></span><button id="refreshBtn" class="refresh hidden" type="button"
                         title="Compute the verdict again now" aria-label="Compute the verdict again now">↻</button><span id="freshMore"></span></div>
                     <div class="status-row"><span id="status" class="muted"></span><button id="statusRetry" class="act hidden" type="button"
@@ -714,14 +760,13 @@
 
                 <div id="results" class="hidden">
                     <div id="verdictCard" class="card verdict">
+                        <p id="resultRunScope" class="result-scope hidden"></p>
                         <h2 id="verdictHead"><span class="verdict-title"><span id="verdictText"></span>
                             <button id="verdictHelp" class="help meaning-help" type="button" title="The heading summarizes this run. The notes below explain its limits and the next action." aria-label="What this means">?</button></span>
                         </h2>
                         <div id="settlingRow" class="head-row hidden">
                             <span id="settling" class="pending-note" role="status" aria-live="polite"></span>
                         </div>
-                        <ol id="steps" class="steps hidden"></ol>
-                        <div id="stepPanel" class="step-panel hidden"></div>
                         <div id="verdictLines" class="verdict-lines"></div>
                         <div id="deltaRow" class="delta hidden"><span id="delta"></span><span id="trend" class="trend"></span></div>
                         <div id="visaRow" class="visa-row"><span id="visaPostGroup" class="visa-group hidden" role="group" aria-labelledby="visaLead"><span id="visaLead">Verdict to JIRA:</span><span id="visaLine" class="visa-state hidden"></span><button id="visaPost" class="act hidden" type="button">Post</button><button id="visaPostWhy" class="help hidden" type="button" aria-label="About the verdict in JIRA">?</button></span><span id="prPostGroup" class="visa-group hidden" role="group" aria-labelledby="prLead"><span id="prLead">to PR:</span><span id="prLine" class="visa-state hidden"></span><button id="prPost" class="act hidden" type="button">Post</button><button id="prPostWhy" class="help hidden" type="button" aria-label="About the verdict in the PR">?</button></span><span id="postHint" class="post-hint hidden" role="status"></span></div>

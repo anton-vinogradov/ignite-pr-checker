@@ -107,6 +107,13 @@ public class PrTitleController {
         return known(pr).map(GithubClient.PullState::title);
     }
 
+    /** A recent open-list update supersedes an earlier per-PR lookup after a retarget. */
+    Optional<String> openTarget(int pr) {
+        String listed = github.listedTarget(pr, (clock.getAsLong() - KEPT_MS) / 1000);
+        return listed != null ? Optional.of(listed) : known(pr).filter(GithubClient.PullState::open)
+            .map(GithubClient.PullState::targetBranch);
+    }
+
     /** The PR as the page gets it; empty when GitHub has no such PR or could not be asked. */
     private Optional<GithubClient.PullState> known(int pr) {
         long now = clock.getAsLong();
@@ -128,7 +135,9 @@ public class PrTitleController {
         Optional<PrSummary> listed = listed(pr);
         if (listed.isPresent()) {
             PrSummary p = listed.get();
-            return new Known(new GithubClient.PullState(p.title(), true, false, 0, p.headSha(), p.targetBranch()), now);
+            // openPrs can return an older list during an outage. Its title can still be displayed.
+            String branch = github.listedTarget(pr, (now - KEPT_MS) / 1000);
+            return new Known(new GithubClient.PullState(p.title(), true, false, 0, p.headSha(), branch), now);
         }
 
         Optional<GithubClient.PullState> atMerge = merged.atMerge(pr).filter(p -> p.title() != null);

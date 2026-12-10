@@ -294,7 +294,7 @@ class RunStepsPageTest {
         assertThat(out.get("in").asText()).isEqualTo("runsRow");
     }
 
-    /** Given a PR whose first RunAll is only queued, there is no verdict and no step yet: the row of runs names it. */
+    /** The queued first RunAll shows its status and first step while the page has no verdict yet. */
     @Test
     void beforeTheFirstVerdictTheRowOfRunsNamesTheQueuedChain() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + STEPS + """
@@ -303,10 +303,13 @@ class RunStepsPageTest {
                 startSec: 300, mine: true }] });
             await page.load('?pr=13575');
             report({ results: shown('results'), row: shown('runsRow'), runs: page.el('runs').textContent,
+                steps: steps(), headline: page.el('prCheckHeadline').textContent,
                 cancel: shown('cancelMine'), in: page.el('runActs').parentNode.id });
             """);
 
         assertThat(out.get("results").asBoolean()).isFalse();
+        assertThat(out.get("headline").asText()).isEqualTo("RunAll #9100 is queued");
+        assertThat(out.get("steps").asText()).startsWith("now ▸Queue|starts ~5m");
         assertThat(out.get("row").asBoolean()).isTrue();
         assertThat(out.get("runs").asText())
             .isEqualTo("On TeamCity: Run :: Allqueued · starts ~5mtakes latest commit at start");
