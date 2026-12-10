@@ -705,7 +705,7 @@ from its own GitHub account, the app account.
 | `/run-all force`, `/run-all top force` (also `--force`) | The same as `/run-all` and `/run-all top`, also on a PR that GitHub reports merge conflicts for. |
 | `/rerun-failed` | In Apache Ignite PRs, re-runs each suite in **Blockers** or **Broken suites** once, including suites with the same problem on the target branch. In thin client and Extensions PRs, use `/run-all`. |
 
-For an Ignite PR, the checker reads the target branch from GitHub and shows it beside the PR number. Both **Run** and `/run-all` require one completed RunAll of the target branch in TeamCity. A manual run or a RunAll within Nightly counts, including a run with failed tests. If the branch has no completed run, follow the TeamCity link to run it first. If one is already queued or running, wait for it to finish. Then retry the PR. The verdict compares the PR with that branch.
+For an Ignite PR, the checker reads the target branch from GitHub and shows it beside the PR number. Both **Run** and `/run-all` require one completed RunAll of the target branch in TeamCity. A manual run or a RunAll within Nightly counts, including a run with failed tests. If the branch has no completed run, follow the TeamCity link to run it first. If one is already queued or running, wait for it to finish. Then retry the PR. The verdict compares the PR with that branch. With 1–4 completed RunAlls, the PR page warns that the branch has a short history. With 5 or more, the warning disappears.
 
 - The command has to be the first word of the comment. Commands are picked up within a minute, on any pull request.
   A comment written more than an hour ago is not run. An edited comment is not run either: anyone with write access

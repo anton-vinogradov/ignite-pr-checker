@@ -146,6 +146,22 @@ class PrTitleControllerTest {
         assertThat(body(titles.title(13930))).containsEntry("targetBranch", "ignite-2.19");
     }
 
+    @Test
+    void theLatestOpenListWinsAfterARetarget() {
+        when(github.pullState(13930)).thenReturn(Optional.of(new GithubClient.PullState(
+            "Release 2.19", true, false, 0, "abcd", "master")));
+        assertThat(titles.openTarget(13930)).contains("master");
+        when(github.listedTarget(13930, (now.get() - PrTitleController.KEPT_MS) / 1000)).thenReturn("ignite-2.19");
+        assertThat(titles.openTarget(13930)).contains("ignite-2.19");
+    }
+
+    @Test
+    void aTitleFromTheLastGoodListDoesNotConfirmTheTargetDuringAGithubOutage() {
+        when(github.openPrs()).thenReturn(List.of(new PrSummary(13930, "Release", null, null, null, null, "abcd", null, null,
+            "ignite-2.19")));
+        assertThat(titles.openTarget(13930)).isEmpty();
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> body(ResponseEntity<?> res) {
         assertThat(res.getStatusCode().value()).isEqualTo(200);

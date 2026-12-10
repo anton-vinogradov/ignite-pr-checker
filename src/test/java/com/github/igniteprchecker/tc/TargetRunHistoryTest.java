@@ -62,6 +62,21 @@ class TargetRunHistoryTest {
     }
 
     @Test
+    void thePageCountsCompletedChainsUpToItsThreshold() {
+        states = Map.of("finished", "{\"count\":3,\"build\":[{\"id\":1234},{\"id\":1233},{\"id\":1232}]}");
+        assertThat(tc.baselineHistory("token", RELEASE, 5)).isEqualTo(new TcClient.BaselineHistory(3, null));
+        assertThat(queries).singleElement().asString().contains("OrdinaryRunAll", "branch:(name:ignite-2.19)",
+            "state:finished", "personal:false", "failedToStart:false", "canceled:false", "count:5")
+            .doesNotContain("triggered", "status:SUCCESS");
+    }
+
+    @Test
+    void aPartialListCannotBeMistakenForSparseHistory() {
+        states = Map.of("finished", "{\"count\":3,\"build\":[{\"id\":1234}]}");
+        assertThatThrownBy(() -> tc.baselineHistory("token", RELEASE, 5)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void theFirstQueuedRunIsLinked() {
         states = Map.of("any", "{\"count\":1,\"build\":[{\"id\":1234,\"state\":\"queued\"}]}");
         assertThat(tc.pendingBaseline("token", RELEASE)).contains(new TcClient.PendingBaseline(true,
