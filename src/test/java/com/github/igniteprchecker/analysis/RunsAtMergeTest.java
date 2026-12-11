@@ -16,8 +16,11 @@ import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.config.GithubProperties;
+import com.github.igniteprchecker.config.TeamcityProperties;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrSummary;
+import com.github.igniteprchecker.github.ThinClients;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcDates;
 import com.github.igniteprchecker.tc.dto.TcModel;
@@ -28,9 +31,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -150,6 +157,53 @@ class RunsAtMergeTest {
         assertThat(done.buildId()).isEqualTo(CHAIN);
         verify(tc, never()).getBuildWithDeps(TOK, 9427000L);
         verify(tc, never()).getFailedTests(TOK, 9426990L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void comparingAMergedReportKeepsOnlyRerunsQueuedByTheMerge(boolean legacy, @TempDir Path dir) {
+        keptAtTheMerge(dir);
+        var later = build(9426990L, CU5, "Control Utility 5", "finished", "FAILURE",
+            "20261020T110000+0000", "20261020T120000+0000", null, HEAD);
+        var builds = List.of(later, rerun("finished", "20261020T102800+0000"), runAll(), chainCu5());
+        var occurrences = List.of(occurrence(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT),
+            occurrence(RERUN, "SUCCESS", HEAD), occurrence(later.id(), "FAILURE", HEAD));
+        when(tc.prBranchRuns(TOK, PR, TEST, CU5)).thenReturn(occurrences);
+        AnalysisResult original = analyzer.verdictAtMerge(TOK, PR, CHAIN, MERGED_AT, Set.of(later.id()), builds,
+            List.of(), "master");
+        assertThat(original.filtered()).extracting(TestVerdict::branchRuns).containsExactly("FP");
+
+        var reports = new PublicVerdicts(mapper, new TeamcityProperties("https://ci2.ignite.apache.org/"),
+            new GithubProperties(null, null, null), ThinClients.defaults(), cfg, null);
+        var saved = reports.report("ignite", RUN_ALL_COMMIT, CHAIN, original);
+        assertThat(saved.mergedAt()).isEqualTo(MERGED_AT);
+        var json = (ObjectNode)mapper.valueToTree(saved);
+        if (legacy)
+            json.remove("mergedAt");
+        var source = mapper.treeToValue(json, PublicVerdicts.Report.class);
+        long cutoff = source.computedAt() / 1000;
+        when(tc.finishedPrBuildsBy(TOK, PR, chainWithCu5(null, 200), cutoff)).thenReturn(builds);
+        when(tc.prBranchRuns(TOK, PR, TEST, CU5, cutoff)).thenReturn(occurrences);
+        when(tc.baseSuiteStatsForBuild(TOK, "master", 9500000L))
+            .thenReturn(new TcClient.MasterSuiteStats(Map.of(CU5, 200), Map.of(), 1));
+        when(github.pullState(PR)).thenReturn(Optional.of(new GithubClient.PullState("merged", false, true,
+            MERGED_AT, HEAD, "master")));
+
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var replay = new BlockerAnalyzer(tc, new ChainCollector(tc, baseline), cfg, pool, pool, pool, pool,
+                cache, new RunDeltaStore(mapper), MergedVerdicts.none(), github);
+            AnalysisResult compared = replay.compareBaseline(TOK, source, new TcClient.BaseRun(9500000L, MERGED_AT + 3600),
+                r -> source.sameVerdict(reports.report("ignite", RUN_ALL_COMMIT, CHAIN, r))).orElseThrow();
+            assertThat(compared.mergedAt()).isEqualTo(MERGED_AT);
+            assertThat(compared.baselineBuildId()).isEqualTo(9500000L);
+            assertThat(compared.filtered()).extracting(TestVerdict::branchRuns).containsExactly("FP");
+            if (!legacy)
+                verify(github, never()).pullState(PR);
+        }
+        finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

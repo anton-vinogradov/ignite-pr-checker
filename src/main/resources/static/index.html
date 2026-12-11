@@ -50,6 +50,8 @@
         .public-pane:not([open]) summary { padding-inline: 0.5rem; }
         .base-comparison { max-width: 62rem; margin-bottom: 0.8rem; padding: 0.7rem 0.9rem; border-inline-start: 3px solid var(--accent); background: var(--fill); }
         .base-comparison p { margin: 0 0 0.4rem; }
+        .comparison-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }
+        .comparison-summary h2 { margin: 0; }
         .split.comparing #analyzeView, .split.comparing #publicVerdict { display: none; }
         .public-nav, .public-verdict { max-width: 62rem; }
         .public-nav { margin-bottom: 0.8rem; }
@@ -657,12 +659,19 @@
             <div class="resizer" id="paneResizer" title="Drag to resize · double-click to reset"></div>
 
             <section class="result-pane">
-                <aside id="baseComparison" class="base-comparison hidden" aria-live="polite">
-                    <p id="baseComparisonNote"></p>
+                <aside id="baseComparison" class="base-comparison hidden">
+                    <p id="baseComparisonNote" role="status" tabindex="-1"></p>
                     <button id="compareBase" class="act" type="button"></button>
-                    <button id="showOriginal" class="act hidden" type="button">Show original comparison</button>
+                    <button id="reloadComparison" class="act hidden" type="button">Reload page</button>
                 </aside>
-                <section id="comparisonReport" class="public-verdict hidden" aria-live="polite"></section>
+                <section id="comparisonReport" class="public-verdict hidden" aria-labelledby="comparisonSummary">
+                    <div class="comparison-summary">
+                        <h2 id="comparisonSummary" tabindex="-1"></h2>
+                        <button id="showOriginal" class="linklike" type="button">Show original comparison</button>
+                    </div>
+                    <p id="comparisonDelta"></p>
+                    <div id="comparisonVerdict"></div>
+                </section>
                 <div id="publicView" class="hidden">
         <nav id="publicNav" class="public-nav"></nav>
         <section id="publicVerdict" class="public-verdict hidden" aria-live="polite"></section>

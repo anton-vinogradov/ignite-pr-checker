@@ -350,17 +350,20 @@ function clearBaseComparison() {
 
 async function offerBaseComparison(pr, run, saved) {
     if (!run.finishedAt || !Number.isSafeInteger(run.buildId) || !/^[a-f0-9]{40}$/i.test(run.revision)) return;
-    const c = { pr, build: run.buildId, sha: run.revision, computedAt: run.computedAt,
+    const c = { pr, build: run.buildId, sha: run.revision,
         branch: run.targetBranch || 'master', saved };
     c.params = new URLSearchParams({ project: 'ignite', pr, build: c.build, sha: c.sha });
     baseComparison = c;
     const { body: base } = await readJson('/api/verdict/baseline?' + c.params);
     if (baseComparison !== c || base?.targetBranch !== c.branch || !Number.isSafeInteger(base.newerBuildId)
-        || base.newerBuildId <= 0) return;
+        || base.newerBuildId <= 0 || !Number.isSafeInteger(base.sourceAt) || base.sourceAt <= 0) return;
     c.base = base;
+    c.fromPublication = !saved && (run.computedAt !== base.sourceAt
+        || (run.baselineBuildId || null) !== (base.originalBuildId || null));
     c.note = T('A newer RunAll (#{0}) finished on {1}.', base.newerBuildId, c.branch) + ' '
         + (base.originalBuildId ? T('The original verdict used RunAll #{0}.', base.originalBuildId)
             : T('The original baseline build is unknown.'));
+    if (c.fromPublication) c.note += ' ' + T('This comparison uses the published verdict for PR run #{0}.', c.build);
     showOriginalComparison();
 }
 
@@ -371,10 +374,11 @@ function showOriginalComparison() {
     $('comparisonReport').classList.add('hidden');
     $('baseComparison').classList.remove('hidden');
     $('baseComparisonNote').textContent = c.note;
+    $('baseComparisonNote').classList.remove('busy', 'err');
     $('compareBase').textContent = T('Compare with the new run of {0}', c.branch);
     $('compareBase').classList.remove('hidden');
     $('compareBase').disabled = false;
-    $('showOriginal').classList.add('hidden');
+    $('reloadComparison').classList.add('hidden');
 }
 
 function comparisonChanges(original, preview) {
@@ -396,51 +400,98 @@ function comparisonChanges(original, preview) {
     return changed ? T('The verdict changed.') : T('The verdict is unchanged.');
 }
 
+function comparisonError(c, reason) {
+    if (baseComparison !== c) return;
+    const baseId = c.base.newerBuildId;
+    const reload = reason === 'source_changed' || reason === 'baseline_unavailable';
+    const retry = !reload && reason !== 'evidence_unavailable' && reason !== 'source_unavailable';
+    const note = $('baseComparisonNote');
+    let message;
+    switch (reason) {
+        case 'source_changed':
+            message = T('The saved PR result has changed. Reload the page to compare it.');
+            break;
+        case 'baseline_unavailable':
+            message = T('RunAll #{0} of {1} is no longer available for comparison.', baseId, c.branch);
+            break;
+        case 'source_unavailable':
+            message = T('The published verdict for PR run #{0} is unavailable.', c.build);
+            break;
+        case 'evidence_unavailable':
+            message = T('TeamCity history could not confirm the results of PR run #{0}.', c.build);
+            break;
+        case 'busy':
+            message = T('Another comparison is in progress. Try again shortly.');
+            break;
+        default:
+            message = T('Could not compare with RunAll #{0} of {1}.', baseId, c.branch);
+    }
+    note.textContent = message + ' ' + T('The original verdict is shown.');
+    note.classList.remove('busy');
+    note.classList.add('err');
+    $('compareBase').textContent = T('Retry comparison');
+    $('compareBase').classList.toggle('hidden', !retry);
+    $('reloadComparison').classList.toggle('hidden', !reload);
+}
+
 async function compareWithBase() {
     const c = baseComparison;
     if (!c?.base || $('compareBase').disabled) return;
     const baseId = c.base.newerBuildId;
     $('compareBase').disabled = true;
+    $('compareBase').classList.add('hidden');
+    $('baseComparisonNote').classList.remove('err');
+    $('baseComparisonNote').classList.add('busy');
     $('baseComparisonNote').textContent = T('Comparing with RunAll #{0} of {1}…', baseId, c.branch);
+    $('baseComparisonNote').focus();
     try {
-        const original = c.saved || (await readJson('/api/public/verdict?' + c.params)).body;
+        let original = c.saved;
+        if (!original) {
+            const read = await readJson('/api/public/verdict?' + c.params);
+            if (read.status === 404) { comparisonError(c, 'source_unavailable'); return; }
+            if (!read.body) throw new Error();
+            original = read.body;
+        }
         if (baseComparison !== c) return;
         const matchesRun = r => r?.project === 'ignite' && r.pr === c.pr && r.buildId === c.build
             && r.revision?.toLowerCase() === c.sha.toLowerCase() && (r.targetBranch || 'master') === c.branch;
-        if (!matchesRun(original) || original.computedAt !== c.computedAt) {
-            $('baseComparisonNote').textContent = T('The original result changed. Reload the page to compare it.');
+        if (!matchesRun(original) || original.computedAt !== c.base.sourceAt
+            || (original.baselineBuildId || null) !== (c.base.originalBuildId || null)) {
+            comparisonError(c, 'source_changed');
             return;
         }
         const response = await api('/api/verdict/compare?' + c.params + '&baseBuild=' + baseId
             + '&sourceAt=' + original.computedAt, { method: 'POST' });
         if (baseComparison !== c) return;
         if (response.status === 401) { await loggedOut(response); return; }
+        if (response.status === 404) { comparisonError(c, 'source_unavailable'); return; }
         if (response.status === 409) {
-            $('baseComparisonNote').textContent = T('The checker could not confirm the original results. Reload the page to try again.');
+            const error = await response.json().catch(() => ({}));
+            comparisonError(c, error?.reason);
             return;
         }
+        if (response.status === 429) { comparisonError(c, 'busy'); return; }
         if (!response.ok) throw new Error();
         const preview = await response.json();
         if (baseComparison !== c) return;
         if (!matchesRun(preview) || preview.baselineBuildId !== baseId) throw new Error();
-        $('baseComparisonNote').textContent = T('PR #{0} compared with RunAll #{1} of {2}.', c.pr, baseId, c.branch)
-            + ' ' + comparisonChanges(original, preview);
-        $('comparisonReport').innerHTML = publicVerdictHtml({ status: 200, body: preview }, null, c.params, null, c.pr, true);
+        $('comparisonVerdict').innerHTML = publicVerdictHtml({ status: 200, body: preview }, null, c.params, null, c.pr, true);
+        $('comparisonSummary').textContent = T('PR #{0} compared with RunAll #{1} of {2}.', c.pr, baseId, c.branch);
+        const changes = comparisonChanges(original, preview);
+        $('comparisonDelta').textContent = c.fromPublication ? T('Compared with the published verdict: {0}', changes) : changes;
+        $('baseComparison').classList.add('hidden');
         $('comparisonReport').classList.remove('hidden');
         $('prWorkspace').classList.add('comparing');
-        $('compareBase').classList.add('hidden');
-        $('showOriginal').classList.remove('hidden');
-        $('showOriginal').focus();
+        $('comparisonSummary').focus();
     } catch {
-        if (baseComparison !== c) return;
-        $('baseComparisonNote').textContent = T('Could not compare with RunAll #{0} of {1}. The original verdict is shown.',
-            baseId, c.branch);
+        comparisonError(c);
     } finally {
         if (baseComparison === c) $('compareBase').disabled = false;
     }
 }
 
 $('compareBase').onclick = compareWithBase;
+$('reloadComparison').onclick = () => location.reload();
 $('showOriginal').onclick = () => { showOriginalComparison(); $('compareBase').focus(); };
 
 function publicVerdictHtml(response, info, query, repo, pr, preview = false) {

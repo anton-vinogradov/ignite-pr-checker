@@ -738,10 +738,19 @@ public class BlockerAnalyzer {
             return Optional.empty();
         }
 
+        // Older public reports did not record the merge. Recover it even when only the public archive survived.
+        long mergedAt = source.mergedAt() != null ? source.mergedAt() : merged.atMerge(pr)
+            .or(() -> github == null ? Optional.empty() : github.pullState(pr))
+            .filter(state -> state.merged() && targetBranch.equals(state.targetBranch()))
+            .map(GithubClient.PullState::closedAt).filter(at -> at > 0 && at <= evidenceAt).orElse(0L);
         List<TcModel.Build> builds = tc.finishedPrBuildsBy(token, pr, build, evidenceAt);
+        Set<Long> excluded = builds.stream().filter(b -> {
+            long queued = TcDates.epochSeconds(b.queuedDate());
+            return mergedAt > 0 && (queued == 0 || queued > mergedAt);
+        }).map(TcModel.Build::id).collect(Collectors.toSet());
         Set<Long> read = builds.stream().filter(b -> {
             long finish = TcDates.epochSeconds(b.finishDate());
-            return finish > 0 && finish <= evidenceAt;
+            return finish > 0 && finish <= evidenceAt && !excluded.contains(b.id());
         }).map(TcModel.Build::id).collect(Collectors.toSet());
         if (!read.contains(buildId)) {
             log.info("PR {}: historical branch results do not contain RunAll {}", pr, buildId);
@@ -761,11 +770,12 @@ public class BlockerAnalyzer {
                 && TcDates.epochSeconds(b.startDate()) >= queuedAt).limit(100).toList());
         Map<FailedTest, List<TcModel.TestOccurrence>> runs = new ConcurrentHashMap<>();
         Function<FailedTest, List<TcModel.TestOccurrence>> prRuns = test -> runs.computeIfAbsent(test,
-            t -> tc.prBranchRuns(token, pr, t.testId(), t.suite(), evidenceAt));
+            t -> tc.prBranchRuns(token, pr, t.testId(), t.suite(), evidenceAt).stream()
+                .filter(o -> o.build() != null && !excluded.contains(o.build().id())).toList());
         ChainCollector.Chain original = chains.collectOnBaseline(token, build, pool, read::contains, targetBranch,
             cutoff, originalId, later);
         AnalysisResult reconstructed = historicalVerdict(token, pr, original, targetBranch, builds,
-            read::contains, cutoff, 0, List.of(), prRuns);
+            read::contains, cutoff, mergedAt, List.of(), prRuns);
         if (!matchesSaved.test(reconstructed)) {
             log.info("PR {}: the replay of RunAll {} on baseline {} differs from its saved verdict", pr, buildId, originalId);
             return Optional.empty();
@@ -774,7 +784,7 @@ public class BlockerAnalyzer {
         ChainCollector.Chain comparison = chains.collectOnBaseline(token, build, pool, read::contains, targetBranch,
             baseline.finishedAt(), baseline.id(), later);
         return Optional.of(historicalVerdict(token, pr, comparison, targetBranch, builds, read::contains,
-            cutoff, 0, List.of(), prRuns));
+            cutoff, mergedAt, List.of(), prRuns));
     }
 
     private AnalysisResult historicalVerdict(String token, int prNumber, ChainCollector.Chain chain, String targetBranch,
