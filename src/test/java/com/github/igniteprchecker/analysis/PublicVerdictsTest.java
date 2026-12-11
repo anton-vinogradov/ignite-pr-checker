@@ -15,6 +15,8 @@ import com.github.igniteprchecker.ServiceMapper;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
+import com.github.igniteprchecker.analysis.model.ProblemKind;
+import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
@@ -379,6 +381,36 @@ class PublicVerdictsTest {
         assertThat(reports.find("ignite", 42, 1L, SHA)).isPresent();
         assertThat(reports.find("ignite", 42, 101L, SHA)).isEmpty();
         assertThat(reports.find("ignite", 42, null, null).orElseThrow().buildId()).isEqualTo(100 + PublicVerdicts.KEPT);
+    }
+
+    @Test
+    void jvmCrashOutOfMemoryCauseIsPublishedToGuests() {
+        BrokenSuite crashed = new BrokenSuite("cache", 45, "Cache", List.of(ProblemKind.CRASH.said()), 0, 100);
+        AnalysisResult run = new AnalysisResult(42, 100, "pull/42/head", 1, List.of(), List.of(), List.of(),
+            List.of(crashed), List.of(), 10, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(), 0,
+            SHA, 0);
+
+        reports.ignite(run);
+
+        assertThat(reports.find("ignite", 42, 100L, SHA).orElseThrow().brokenSuites())
+            .containsExactly(new PublicVerdicts.Item("Cache", 45, null, "JVM crash / out of memory"));
+    }
+
+    @Test
+    void shrunkSuitesUseTheTranslatedTargetBranchWording() {
+        ShrunkSuite shrunk = ChainCollector.shrunk("cache", "Cache", 45, 33, 67);
+        AnalysisResult onMaster = new AnalysisResult(42, 100, "pull/42/head", 1, List.of(), List.of(), List.of(),
+            List.of(), List.of(shrunk), 10, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(), 0,
+            SHA, 0);
+        AnalysisResult onRelease = onMaster.withBaseline("ignite-2.19", List.of(), Set.of(), 1, 80);
+
+        reports.ignite(onMaster);
+        reports.remember("ignite", OTHER, 101, onRelease);
+
+        assertThat(reports.find("ignite", 42, 100L, SHA).orElseThrow().shrunkSuites())
+            .containsExactly(new PublicVerdicts.Item("Cache", 45, null, "ran 33 of master's 67 tests"));
+        assertThat(reports.find("ignite", 42, 101L, OTHER).orElseThrow().shrunkSuites())
+            .containsExactly(new PublicVerdicts.Item("Cache", 45, null, "ran 33 of 67 tests on ignite-2.19"));
     }
 
     private static AnalysisResult result(long build, long at, String sha, boolean live) {

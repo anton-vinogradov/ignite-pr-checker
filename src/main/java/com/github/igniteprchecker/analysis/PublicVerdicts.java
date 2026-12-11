@@ -2,6 +2,8 @@ package com.github.igniteprchecker.analysis;
 
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
+import com.github.igniteprchecker.analysis.model.ProblemKind;
+import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
@@ -88,7 +90,7 @@ public class PublicVerdicts implements SnapshotCache {
             same, r.incompleteSince() > 0, tests(r.blockers()), tests(r.watch()), tests(r.unverified()),
             r.brokenSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, cause(s, r))).toList(),
             r.shrunkSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null,
-                "ran " + s.tests() + " of " + Caveats.comparisonBranch(r) + "'s " + s.baseline() + " tests")).toList(),
+                shrunkReason(s, r))).toList(),
             r.cancelledSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, null)).toList(),
             r.filtered().stream().map(t -> test(t, filterReason(t))).toList(), TC,
             "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites(),
@@ -102,12 +104,21 @@ public class PublicVerdicts implements SnapshotCache {
         Report previous = reports.get(report.buildId());
         if (previous != null) {
             if (!previous.matches(report.project(), report.pr(), null)
-                || previous.revision() != null && !previous.revision().equalsIgnoreCase(report.revision()))
+                || previous.revision() != null && report.revision() != null
+                    && !previous.revision().equalsIgnoreCase(report.revision()))
+                return;
+            if (previous.revision() != null && report.revision() == null)
+                report = report.withRevision(previous.revision());
+            if (previous.mergedAt() != null && previous.mergedAt() > 0
+                && (report.mergedAt() == null || report.mergedAt() <= 0))
                 return;
 
             // Either archive can load first. An analysis of the same chain after a retarget belongs
             // on the current PR page; a link in its earlier comment retains the original target.
-            if (previous.baselineAt() > 0 && !previous.incomplete() && !previous.sameBaseline(report)) {
+            boolean mergedUpdate = Objects.equals(previous.targetBranch(), report.targetBranch())
+                && report.mergedAt() != null && report.mergedAt() > 0
+                && !report.incomplete() && report.computedAt() >= previous.computedAt();
+            if (!mergedUpdate && previous.baselineAt() > 0 && !previous.incomplete() && !previous.sameBaseline(report)) {
                 if (!fromArchive || report.baselineAt() <= 0 || report.incomplete())
                     return;
             }
@@ -182,19 +193,28 @@ public class PublicVerdicts implements SnapshotCache {
         return FilterReason.MASTER_FAILURE;
     }
 
+    private static String shrunkReason(ShrunkSuite s, AnalysisResult r) {
+        String target = Caveats.comparisonBranch(r);
+
+        return "master".equals(target)
+            ? "ran " + s.tests() + " of master's " + s.baseline() + " tests"
+            : "ran " + s.tests() + " of " + s.baseline() + " tests on " + target;
+    }
+
     // TeamCity messages can contain checkout commands, paths and credentials. Only publish known categories.
     private static String cause(BrokenSuite s, AnalysisResult r) {
         if (s.compileError())
-            return "compilation error";
+            return ProblemKind.COMPILATION.said();
         if (s.artifactsUnavailable())
             return "artifacts unavailable";
         if (s.keptFromRunning())
-            return "failed dependency";
+            return ProblemKind.DEPENDENCY.said();
         if (s.problems() != null) {
             for (String p : s.problems()) {
                 if (p.startsWith("Failed to collect changes"))
                     return "failed to collect changes";
-                if (p.equals("execution timeout") || p.equals("non-zero exit code") || p.equals("JVM crash"))
+                if (p.equals(ProblemKind.TIMEOUT.said()) || p.equals(ProblemKind.EXIT_CODE.said())
+                    || p.equals(ProblemKind.CRASH.said()) || p.equals("JVM crash"))
                     return p;
             }
         }
@@ -234,6 +254,13 @@ public class PublicVerdicts implements SnapshotCache {
             if (targetBranch == null && "ignite".equals(project))
                 targetBranch = "master";
             missingBaselineSuites = missingBaselineSuites == null ? List.of() : List.copyOf(missingBaselineSuites);
+        }
+
+        private Report withRevision(String sha) {
+            return new Report(project, pr, buildId, sha, computedAt, finishedAt, standing, suitesRan, suitesReused,
+                mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
+                shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
+                baselineAt, prEvidenceHash, mergedAt);
         }
 
         private boolean sameBaseline(Report other) {

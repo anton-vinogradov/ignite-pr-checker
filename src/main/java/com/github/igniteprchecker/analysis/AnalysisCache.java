@@ -112,6 +112,10 @@ public class AnalysisCache implements SnapshotCache {
 
     public void putResult(long buildId, AnalysisResult result) {
         results.put(buildId, result);
+        publish(result);
+    }
+
+    void publish(AnalysisResult result) {
         if (published != null)
             published.ignite(result);
     }

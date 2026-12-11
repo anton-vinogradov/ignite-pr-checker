@@ -79,7 +79,11 @@ class RunsAtMergeTest {
 
     private final AnalysisProperties cfg = new AnalysisProperties(null, RUN_ALL, null, null, null, null, null);
 
-    private final AnalysisCache cache = new AnalysisCache(cfg, mapper);
+    private final PublicVerdicts published = new PublicVerdicts(mapper,
+        new TeamcityProperties("https://ci2.ignite.apache.org/"), new GithubProperties(null, null, null),
+        ThinClients.defaults(), cfg, null);
+
+    private final AnalysisCache cache = new AnalysisCache(cfg, mapper, published);
 
     private final GithubClient github = mock(GithubClient.class);
 
@@ -131,6 +135,28 @@ class RunsAtMergeTest {
         assertThat(restarted.verdict(PR).orElseThrow().runsAtMerge()).hasSize(1);
         assertThat(ServiceMapper.get().readValue(dir.resolve(PR + ".json").toFile(), ReleaseBefore.class).verdict()
             .blockers()).as("the release before reads the file, the new fields left aside").isEmpty();
+    }
+
+    @Test
+    void completedVerdictAtTheMergeUpdatesThePublishedGuestReport(@TempDir Path dir) throws Exception {
+        MergedVerdicts merged = keptAtTheMerge(dir);
+        RunsAtMerge runs = runsAtMerge(merged);
+        assertThat(published.find("ignite", PR, CHAIN, RUN_ALL_COMMIT).orElseThrow()).satisfies(before -> {
+            assertThat(before.blockers()).hasSize(1);
+            assertThat(before.mergedAt()).isEqualTo(MERGED_AT);
+        });
+
+        now = at("20261020T103000+0000") * 1000;
+        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
+            runAll(), chainCu5()));
+        runs.sweep();
+
+        assertThat(published.find("ignite", PR, CHAIN, RUN_ALL_COMMIT).orElseThrow()).satisfies(after -> {
+            assertThat(after.blockers()).isEmpty();
+            assertThat(after.filtered()).extracting(PublicVerdicts.Item::reason)
+                .containsExactly("PASSED_LATER");
+            assertThat(after.mergedAt()).isEqualTo(MERGED_AT);
+        });
     }
 
     /** A RunAll someone queued after the merge, and its failure in Control Utility 5, are not the PR's merged code. */
