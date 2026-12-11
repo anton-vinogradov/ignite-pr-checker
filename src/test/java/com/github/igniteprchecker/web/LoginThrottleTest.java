@@ -115,4 +115,19 @@ class LoginThrottleTest {
         assertThat(LoginThrottle.clientOf(viaCaddy)).isEqualTo("203.0.113.7");
         assertThat(LoginThrottle.clientOf(direct)).isEqualTo("198.51.100.1");
     }
+
+    @Test
+    void theLastNonBlankHopAcrossAllForwardedForHeadersWins() {
+        MockHttpServletRequest multiHeader = new MockHttpServletRequest();
+        multiHeader.setRemoteAddr("127.0.0.1");
+        multiHeader.addHeader("X-Forwarded-For", "198.51.100.99");
+        multiHeader.addHeader("X-Forwarded-For", "203.0.113.7, ");
+
+        MockHttpServletRequest commaOnly = new MockHttpServletRequest();
+        commaOnly.setRemoteAddr("127.0.0.1");
+        commaOnly.addHeader("X-Forwarded-For", " , , ");
+
+        assertThat(LoginThrottle.clientOf(multiHeader)).isEqualTo("203.0.113.7");
+        assertThat(LoginThrottle.clientOf(commaOnly)).isEqualTo("127.0.0.1");
+    }
 }

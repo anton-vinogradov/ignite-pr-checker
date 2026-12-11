@@ -5,6 +5,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.Enumeration;
 import java.util.Set;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -57,14 +58,30 @@ public class SameOriginFilter extends OncePerRequestFilter {
         return origin != null && !origin.equalsIgnoreCase(targetOrigin(req));
     }
 
-    /** The origin the browser sent the request to, as the proxy in front of the checker passes it on. */
+    /**
+     * The origin the browser sent the request to, as the local proxy in front of the checker passes it on; null when
+     * the request names no host. Forwarded headers count only from loopback, as {@link LoginThrottle#clientOf} checks.
+     */
     private static String targetOrigin(HttpServletRequest req) {
-        return first(req.getHeader("X-Forwarded-Proto"), req.getScheme()) + "://"
-            + first(req.getHeader("X-Forwarded-Host"), req.getHeader("Host"));
+        boolean proxied = LoginThrottle.loopback(req.getRemoteAddr());
+        String scheme = proxied ? first(req.getHeaders("X-Forwarded-Proto"), req.getScheme()) : req.getScheme();
+        String host = proxied ? first(req.getHeaders("X-Forwarded-Host"), req.getHeader("Host")) : req.getHeader("Host");
+        if (host == null || host.isBlank())
+            return null;
+
+        return scheme + "://" + host.strip();
     }
 
-    /** The first of a proxy header's comma-separated values, or {@code otherwise} without the header. */
-    private static String first(String header, String otherwise) {
-        return header == null || header.isBlank() ? otherwise : header.split(",")[0].strip();
+    /** The first non-blank value across a proxy header's comma-separated entries, or {@code otherwise} without one. */
+    private static String first(Enumeration<String> headers, String otherwise) {
+        while (headers != null && headers.hasMoreElements()) {
+            for (String part : headers.nextElement().split(",", -1)) {
+                String trimmed = part.strip();
+                if (!trimmed.isEmpty())
+                    return trimmed;
+            }
+        }
+
+        return otherwise;
     }
 }

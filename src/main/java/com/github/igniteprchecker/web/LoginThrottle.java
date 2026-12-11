@@ -9,6 +9,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Iterator;
@@ -130,17 +131,25 @@ public class LoginThrottle {
 
     /**
      * The client's address. X-Forwarded-For counts only when the request came from a proxy on this host (Caddy):
-     * from anywhere else the header is whatever the caller wrote. The last entry is the one that proxy added.
+     * from anywhere else the header is whatever the caller wrote. The last non-blank entry across all header lines is
+     * the one that proxy added.
      */
     public static String clientOf(HttpServletRequest req) {
         String peer = req.getRemoteAddr();
-        String forwarded = req.getHeader("X-Forwarded-For");
-        if (forwarded == null || forwarded.isBlank() || !loopback(peer))
+        if (!loopback(peer))
             return peer;
 
-        String[] hops = forwarded.split(",");
+        String client = null;
+        Enumeration<String> headers = req.getHeaders("X-Forwarded-For");
+        while (headers != null && headers.hasMoreElements()) {
+            for (String hop : headers.nextElement().split(",", -1)) {
+                String trimmed = hop.trim();
+                if (!trimmed.isEmpty())
+                    client = trimmed;
+            }
+        }
 
-        return hops[hops.length - 1].trim();
+        return client != null ? client : peer;
     }
 
     private Deque<Long> attemptsOf(String client, long now) {
@@ -170,7 +179,7 @@ public class LoginThrottle {
             attempts.clear();
     }
 
-    private static boolean loopback(String addr) {
+    static boolean loopback(String addr) {
         try {
             return addr != null && InetAddress.getByName(addr).isLoopbackAddress();
         }

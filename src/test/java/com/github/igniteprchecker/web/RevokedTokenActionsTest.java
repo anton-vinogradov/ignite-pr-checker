@@ -113,19 +113,20 @@ class RevokedTokenActionsTest {
             MockHttpServletResponse res = send(post(actions.get(i)), token);
 
             assertThat(res.getStatus()).as(actions.get(i)).isEqualTo(401);
+            assertThat(res.getHeader("Set-Cookie")).as(actions.get(i) + " sets no cookie").isNull();
             assertThat(res.getContentAsString()).as(actions.get(i)).contains(ApiExceptionHandler.TOKEN_REJECTED)
                 .contains("\"tokenRejected\":true");
             assertThat(warmer.tokenRevoked(token)).as("the guard refuses the token's sessions from now on").isTrue();
             assertThat(send(get("/api/auto-visa-all"), token).getContentAsString()).contains(AuthInterceptor.REVOKED);
         }
         verify(github, never()).authorizeUri(anyString());
-        verify(standing, never()).unlinkGhLogin(anyString(), any());
-        verify(standing, never()).change(anyString(), anyString(), any(), any(), any(), any(), any());
+        verifyNoInteractions(standing);
         verify(update, never()).restart();
         verify(update, never()).performUpdate();
         verifyNoInteractions(jira);
         verifyNoInteractions(cache);
         assertThat(admin.lastUses()).isEmpty();
+        assertThat(logins.of(USER)).as("no login made for a refused cookie").hasSize(1);
         assertThat(logins.live(codec.decode(laptop).orElseThrow())).as("no login ended").isTrue();
     }
 

@@ -1,10 +1,12 @@
 package com.github.igniteprchecker.web;
 
 import com.github.igniteprchecker.analysis.Warmer;
+import com.github.igniteprchecker.session.SessionCodec;
 import com.github.igniteprchecker.tc.TcClient;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -30,15 +32,33 @@ public class LiveTokenGuard implements HandlerInterceptor {
 
     private final Warmer warmer;
 
-    public LiveTokenGuard(TcClient tc, Warmer warmer) {
+    private volatile AuthInterceptor auth;
+
+    @Autowired
+    public LiveTokenGuard(TcClient tc, Warmer warmer, AuthInterceptor auth) {
         this.tc = tc;
         this.warmer = warmer;
+        this.auth = auth;
+    }
+
+    public LiveTokenGuard(TcClient tc, Warmer warmer) {
+        this(tc, warmer, null);
+    }
+
+    /** Pairs this check with {@code auth} so a refused token fails before {@link AuthInterceptor} renews or stores it. */
+    void guard(AuthInterceptor auth) {
+        this.auth = auth;
     }
 
     @Override
     public boolean preHandle(HttpServletRequest req, HttpServletResponse resp, Object handler) throws IOException {
-        if (HttpMethod.POST.matches(req.getMethod())
-            && req.getAttribute(AuthInterceptor.TOKEN_ATTR) instanceof String token && refusedNow(tc, warmer, token)) {
+        if (!HttpMethod.POST.matches(req.getMethod()))
+            return true;
+
+        AuthInterceptor loginGuard = auth;
+        String token = loginGuard != null ? loginGuard.signedIn(req).map(SessionCodec.Session::token).orElse(null)
+            : req.getAttribute(AuthInterceptor.TOKEN_ATTR) instanceof String t ? t : null;
+        if (token != null && refusedNow(tc, warmer, token)) {
             AuthInterceptor.refuse(resp, REFUSED);
 
             return false;

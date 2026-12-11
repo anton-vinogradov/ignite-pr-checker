@@ -75,6 +75,31 @@ class SameOriginFilterTest {
             .isEqualTo("read");
     }
 
+    @Test
+    void commaOnlyForwardedHeadersFallBackWithoutFailing() throws Exception {
+        assertThat(send(post("/api/probe").header("Host", HOST)
+            .header("X-Forwarded-Proto", " , ").header("X-Forwarded-Host", ",")
+            .header("Origin", "http://" + HOST)).getStatus()).isEqualTo(200);
+        assertThat(send(post("/api/probe").header("Host", HOST)
+            .header("X-Forwarded-Proto", ",").header("X-Forwarded-Host", ",")
+            .header("Origin", "https://v888770.hosted-by-vdsina.com")).getStatus()).isEqualTo(403);
+    }
+
+    @Test
+    void forwardedHeadersCountOnlyFromTheLocalProxy() throws Exception {
+        MockHttpServletResponse spoofed = send(post("/api/probe")
+            .with(req -> {
+                req.setRemoteAddr("198.51.100.1");
+                return req;
+            })
+            .header("Host", HOST)
+            .header("X-Forwarded-Proto", "https")
+            .header("X-Forwarded-Host", "evil.example")
+            .header("Origin", "https://evil.example"));
+
+        assertThat(spoofed.getStatus()).isEqualTo(403);
+    }
+
     /** As Caddy passes a request on: the Host the browser sent, the scheme it used. */
     private static MockHttpServletRequestBuilder proxied(MockHttpServletRequestBuilder req) {
         return req.header("Host", HOST).header("X-Forwarded-Proto", "https").header("X-Forwarded-Host", HOST);

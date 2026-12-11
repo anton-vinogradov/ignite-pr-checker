@@ -15,6 +15,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import tools.jackson.core.JacksonException;
 
 /**
@@ -103,6 +104,18 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, Object>> unreadableParameters(InvalidParameterException e,
         HttpServletRequest req) {
         log.info("Unreadable parameters of {} {}", req.getMethod(), req.getRequestURI());
+
+        return ResponseEntity.badRequest().body(Map.of("error", BAD_PARAMETERS));
+    }
+
+    /**
+     * A parameter whose value is not of the type the endpoint takes, such as a token sent in a boolean or number
+     * parameter. Spring's message quotes the value, so the log gets the parameter's name and nothing of its value.
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> mismatchedParameter(MethodArgumentTypeMismatchException e,
+        HttpServletRequest req) {
+        log.info("Mismatched parameter {} of {} {}", e.getName(), req.getMethod(), req.getRequestURI());
 
         return ResponseEntity.badRequest().body(Map.of("error", BAD_PARAMETERS));
     }

@@ -5,9 +5,11 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.LogCapture;
 import com.github.igniteprchecker.analysis.MergedVerdicts;
@@ -16,6 +18,7 @@ import com.github.igniteprchecker.config.AdminProperties;
 import com.github.igniteprchecker.config.GithubProperties;
 import com.github.igniteprchecker.config.SessionProperties;
 import com.github.igniteprchecker.github.GithubClient;
+import com.github.igniteprchecker.health.LogTracker;
 import com.github.igniteprchecker.jira.JiraClient;
 import com.github.igniteprchecker.jira.StandingVisas;
 import com.github.igniteprchecker.session.SessionCodec;
@@ -23,6 +26,7 @@ import com.github.igniteprchecker.tc.TcClient;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
@@ -88,6 +92,38 @@ class TokensOutOfLogsTest {
             assertThat(log.text()).contains("Unreadable body of POST /api/login at line 1, column ",
                 "Unreadable body of POST /api/auto-visa-all at line 2, column ");
             assertNoToken(log.text());
+        }
+        verifyNoInteractions(tc, jira, github, standing);
+    }
+
+    @Test
+    void aTokenSentInABooleanOrNumberParameterStaysOutOfTheLog() throws Exception {
+        Logger root = (Logger)LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        LogTracker tracker = new LogTracker(mapper);
+        tracker.start();
+        root.addAppender(tracker);
+        try (LogCapture log = new LogCapture(Map.of("org.springframework", Level.DEBUG))) {
+            MockHttpServletResponse boolParam = mvc.perform(signedIn(post("/api/auto-visa-all").param("visa", JIRA)))
+                .andReturn().getResponse();
+            MockHttpServletResponse formParam = mvc.perform(signedIn(post("/api/auto-visa-all")
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED).content("style=" + GH)))
+                .andReturn().getResponse();
+            MockHttpServletResponse numParam = mvc.perform(signedIn(get("/api/visa").param("pr", TC).param("build", "1")))
+                .andReturn().getResponse();
+
+            for (MockHttpServletResponse res : new MockHttpServletResponse[] {boolParam, formParam, numParam}) {
+                assertThat(res.getStatus()).isEqualTo(400);
+                assertThat(res.getContentAsString()).contains(ApiExceptionHandler.BAD_PARAMETERS);
+                assertNoToken(res.getContentAsString());
+            }
+            assertThat(log.text()).contains("Mismatched parameter visa of POST /api/auto-visa-all",
+                "Mismatched parameter style of POST /api/auto-visa-all",
+                "Mismatched parameter pr of GET /api/visa");
+            assertNoToken(log.text());
+            assertThat(tracker.snapshot().recent()).isEmpty();
+        }
+        finally {
+            root.detachAppender(tracker);
         }
         verifyNoInteractions(tc, jira, github, standing);
     }
