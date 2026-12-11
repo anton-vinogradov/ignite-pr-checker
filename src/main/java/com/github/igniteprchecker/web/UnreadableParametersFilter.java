@@ -21,7 +21,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * problems. The log line is at INFO: anyone can send such a request.
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
+@Order(Ordered.HIGHEST_PRECEDENCE + 1)
 public class UnreadableParametersFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(UnreadableParametersFilter.class);
 

@@ -73,7 +73,7 @@ function showProjectError(repo) {
 }
 
 async function api(path, opts = {}) {
-    return fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts });
+    return fetch(path, { credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, ...opts });
 }
 // Our own API errors are meaningful ('no RunAll build…', 'TeamCity rejected…'); anything else
 // (Spring's bare 'Not Found', proxy 502 text) is a restart blip and shouldn't be shown raw.

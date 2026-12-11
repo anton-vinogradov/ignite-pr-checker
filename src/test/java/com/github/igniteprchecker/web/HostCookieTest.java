@@ -106,6 +106,23 @@ class HostCookieTest {
         assertThat(login.me(browser(AuthInterceptor.COOKIE, planted)).getStatusCode().value()).isEqualTo(401);
     }
 
+    /** A cookie of an earlier version never had the __Host- name: sent under it, it was replayed past the 30-day gate. */
+    @Test
+    void anEarlierCookieUnderTheHostNameIsRefused() throws Exception {
+        long day = 24 * 3600_000L;
+        String fresh = earlierCookie(System.currentTimeMillis() - day);
+        String saved = earlierCookie(System.currentTimeMillis() - 31 * day);
+        String undated = codec.encryptString("{\"username\":\"mallory\",\"token\":\"mallory-tc\"}");
+
+        for (String replayed : List.of(fresh, saved, undated)) {
+            MockHttpServletResponse guarded = new MockHttpServletResponse();
+            assertThat(auth.preHandle(browser(SessionCookies.HOST_COOKIE, replayed), guarded, new Object())).isFalse();
+            assertThat(guarded.getStatus()).isEqualTo(401);
+            assertThat(auth.signedIn(browser(SessionCookies.HOST_COOKIE, replayed))).isEmpty();
+            assertThat(login.me(browser(SessionCookies.HOST_COOKIE, replayed)).getStatusCode().value()).isEqualTo(401);
+        }
+    }
+
     /**
      * A cookie of an earlier version that someone saved could be planted under the old name for good, and a visitor
      * without a session of their own worked in its owner's session. One issued over 30 days ago, or so long ago that it

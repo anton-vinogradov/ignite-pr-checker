@@ -219,6 +219,34 @@ class CopyTokensTest {
             "cache-2026-10-11.zip: its analysis.json is not JSON (Number value length (1001)");
     }
 
+    @Test
+    void aBackupWithABrokenEntryStillLosesTokensFromItsOtherFiles(@TempDir Path dir) throws IOException {
+        String tooLong = "{\"13335\":{\"rate\":" + "1".repeat(1001) + "}}";
+        Path backups = Files.createDirectories(dir.resolve("backups"));
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("analysis.json", tooLong);
+        entries.put("standing-visas.json", STANDING);
+        entries.put("visa-subs.json", SUBS);
+        Path old = zip(backups.resolve("cache-2026-10-10.zip"), entries, Duration.ofDays(3));
+        CacheStore store = store(dir);
+
+        String log;
+        try (LogCapture capture = new LogCapture(Map.of())) {
+            store.removeTokensFromCopies(NOW);
+            store.removeTokensFromCopies(NOW + Duration.ofMinutes(10).toMillis());
+            log = capture.text();
+        }
+
+        Map<String, String> left = unzip(old);
+        assertThat(left.get("analysis.json")).isEqualTo(tooLong);
+        assertThat(left.get("standing-visas.json")).doesNotContain("tc-cipher", "jira-cipher")
+            .contains("\"tcTokenRemoved\":true");
+        assertThat(left.get("visa-subs.json")).doesNotContain("sub-cipher").contains("\"tokenRemoved\":true");
+        assertThat(Files.getLastModifiedTime(old).toMillis()).isEqualTo(NOW - Duration.ofDays(3).toMillis());
+        assertThat(log.split("could not take the tokens out of")).hasSize(2);
+        assertThat(log).contains("cache-2026-10-10.zip: its analysis.json is not JSON (Number value length (1001)");
+    }
+
     /**
      * Jackson 2 read JSON nested up to 1000 deep, and Jackson 3 by default only up to 500. A copy in between loses its
      * tokens, as with v1.41.0.

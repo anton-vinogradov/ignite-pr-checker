@@ -61,7 +61,8 @@ final class SessionCookies {
      * a copy of a newer cookie set under the old name does not count.
      */
     static Optional<Carried> carried(HttpServletRequest req, SessionCodec codec, boolean secure) {
-        Optional<SessionCodec.Session> named = value(req, name(secure)).flatMap(codec::decode);
+        Optional<SessionCodec.Session> named = value(req, name(secure))
+            .flatMap(secure ? codec::decodeHost : codec::decode);
         if (named.isPresent() || !secure)
             return named.map(s -> new Carried(s, false));
 

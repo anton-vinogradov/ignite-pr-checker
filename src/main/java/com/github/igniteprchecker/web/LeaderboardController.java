@@ -2,9 +2,12 @@ package com.github.igniteprchecker.web;
 
 import com.github.igniteprchecker.analysis.FlakyStats;
 import com.github.igniteprchecker.analysis.MasterSuites;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.config.AnalysisProperties;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -23,10 +26,22 @@ public class LeaderboardController {
 
     private final AnalysisProperties analysis;
 
-    public LeaderboardController(FlakyStats flaky, MasterSuites suites, AnalysisProperties analysis) {
+    private final PublicVerdicts published;
+
+    private final AuthInterceptor auth;
+
+    @Autowired
+    public LeaderboardController(FlakyStats flaky, MasterSuites suites, AnalysisProperties analysis,
+        PublicVerdicts published, AuthInterceptor auth) {
         this.flaky = flaky;
         this.suites = suites;
         this.analysis = analysis;
+        this.published = published;
+        this.auth = auth;
+    }
+
+    public LeaderboardController(FlakyStats flaky, MasterSuites suites, AnalysisProperties analysis) {
+        this(flaky, suites, analysis, null, null);
     }
 
     /**
@@ -41,7 +56,24 @@ public class LeaderboardController {
      */
     @GetMapping("/top-flaky")
     public Map<String, Object> topFlaky(@RequestParam(defaultValue = "30") int limit,
-        @RequestParam(defaultValue = "false") boolean whole) {
+        @RequestParam(defaultValue = "false") boolean whole, HttpServletRequest req) {
+        if (published != null && auth != null && !published.supports("ignite")
+            && (req == null || auth.signedIn(req).isEmpty())) {
+            return Map.ofEntries(
+                Map.entry("tracked", 0),
+                Map.entry("tests", List.of()),
+                Map.entry("causes", List.of()),
+                Map.entry("attentionCount", 0),
+                Map.entry("flakyCount", 0),
+                Map.entry("brokenCount", 0),
+                Map.entry("muted", 0),
+                Map.entry("prDays", FlakyStats.RETAIN_DAYS),
+                Map.entry("window", analysis.historyDepth()),
+                Map.entry("suites", List.of()),
+                Map.entry("suiteKinds", MasterSuites.kinds()),
+                Map.entry("suiteChains", 0));
+        }
+
         FlakyStats.GroupSizes sizes = flaky.groupSizes();
         List<FlakyStats.TopFlaky> tests = flaky.top(whole ? Integer.MAX_VALUE : Math.min(Math.max(limit, 1), 100));
 
@@ -58,5 +90,9 @@ public class LeaderboardController {
             Map.entry("suites", suites.problemSuites()),
             Map.entry("suiteKinds", MasterSuites.kinds()),
             Map.entry("suiteChains", suites.chainsRead()));
+    }
+
+    public Map<String, Object> topFlaky(int limit, boolean whole) {
+        return topFlaky(limit, whole, null);
     }
 }

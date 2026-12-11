@@ -159,6 +159,16 @@ public class SessionCodec {
     }
 
     /**
+     * Decrypts a cookie value issued under {@code __Host-}: it must carry {@link Payload#NAMED_BY_CONNECTION}, so an
+     * undated or expired cookie of an earlier version cannot bypass {@link #decodeEarlier} under the new name.
+     */
+    public Optional<Session> decodeHost(String cookie) {
+        return payload(cookie)
+            .filter(p -> Integer.valueOf(Payload.NAMED_BY_CONNECTION).equals(p.v()))
+            .map(Payload::session);
+    }
+
+    /**
      * Decrypts a cookie value an earlier version issued, before cookies over HTTPS were named {@code __Host-}, if it was
      * issued within {@link #EARLIER_TAKEN_FOR}; empty for one this version issued. A copy of a newer cookie under the old
      * name comes from someone who set it there. No cookie of the old format is issued any more, so none is taken once
@@ -209,7 +219,7 @@ public class SessionCodec {
         }
         else {
             try {
-                material = MessageDigest.getInstance("SHA-256").digest(secret.getBytes());
+                material = MessageDigest.getInstance("SHA-256").digest(secret.getBytes(StandardCharsets.UTF_8));
             }
             catch (Exception e) {
                 throw new IllegalStateException(e);

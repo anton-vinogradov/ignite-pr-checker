@@ -9,12 +9,17 @@ import ch.qos.logback.classic.spi.LoggingEvent;
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.AnalysisCache;
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
+import com.github.igniteprchecker.analysis.FlakyStats;
+import com.github.igniteprchecker.analysis.MasterSuites;
 import com.github.igniteprchecker.analysis.PublicVerdicts;
+import com.github.igniteprchecker.analysis.SuiteBaseline;
 import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.config.AdminProperties;
+import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.config.EffectiveConfig;
 import com.github.igniteprchecker.config.SessionProperties;
 import com.github.igniteprchecker.github.GithubClient;
+import com.github.igniteprchecker.github.IgnitePrRuns;
 import com.github.igniteprchecker.github.PrCommands;
 import com.github.igniteprchecker.github.PrSummary;
 import com.github.igniteprchecker.health.LogTracker;
@@ -24,6 +29,7 @@ import com.github.igniteprchecker.metrics.Metrics;
 import com.github.igniteprchecker.persist.CacheStore;
 import com.github.igniteprchecker.session.SessionCodec;
 import com.github.igniteprchecker.tc.RerunTracker;
+import com.github.igniteprchecker.tc.TcClient;
 import jakarta.servlet.http.Cookie;
 import java.util.List;
 import java.util.Map;
@@ -278,5 +284,42 @@ class AnonymousViewTest {
             .extracting(PrSummary::triggeredBy).isNull();
         assertThat(prs.prs(signedIn())).singleElement()
             .extracting(PrSummary::triggeredBy).isEqualTo("nsamelchev");
+    }
+
+    @Test
+    void flakyBoardWithholdsTestsFromAnonymousViewersWhenIgniteIsNotPublished() {
+        FlakyStats flaky = mock(FlakyStats.class);
+        when(flaky.trackedCount()).thenReturn(12);
+        when(flaky.groupSizes()).thenReturn(new FlakyStats.GroupSizes(0, 1, 0));
+        FlakyStats.TopFlaky row = new FlakyStats.TopFlaky(1L, "PrivateSuite: PrivateTest", "Suite", "Suite",
+            "build:(id:1),id:1", 2, 10, 0, false, 1, List.of(42), null, 0L, null);
+        when(flaky.top(30)).thenReturn(List.of(row));
+        PublicVerdicts unpublished = mock(PublicVerdicts.class);
+        when(unpublished.supports("ignite")).thenReturn(false);
+        LeaderboardController board = new LeaderboardController(flaky, mock(MasterSuites.class),
+            new AnalysisProperties(null, null, null, null, 50, null, null), unpublished, auth);
+
+        assertThat(board.topFlaky(30, false, new MockHttpServletRequest()))
+            .containsEntry("tracked", 0)
+            .containsEntry("tests", List.of());
+        assertThat(board.topFlaky(30, false, signedIn()))
+            .containsEntry("tracked", 12)
+            .containsEntry("tests", List.of(row));
+    }
+
+    @Test
+    void rerunsWithholdActiveBuildsFromAnonymousViewersWhenIgniteIsNotPublished() {
+        RerunTracker tracker = mock(RerunTracker.class);
+        RerunTracker.ActiveRerun active = new RerunTracker.ActiveRerun(42, "Suite", "Suite", 9001L, "running",
+            "https://ci.internal/viewLog.html?buildId=9001", 50, 120L, null, null, 60L);
+        when(tracker.active()).thenReturn(List.of(active));
+        PublicVerdicts unpublished = mock(PublicVerdicts.class);
+        when(unpublished.supports("ignite")).thenReturn(false);
+        TriggerController triggers = new TriggerController(mock(TcClient.class), tracker, mock(PrHeads.class),
+            mock(SuiteBaseline.class), new AnalysisProperties(null, "RunAll", null, null, null, null, null),
+            mock(IgnitePrRuns.class), unpublished, auth);
+
+        assertThat(triggers.reruns(new MockHttpServletRequest())).isEmpty();
+        assertThat(triggers.reruns(signedIn())).containsExactly(active);
     }
 }

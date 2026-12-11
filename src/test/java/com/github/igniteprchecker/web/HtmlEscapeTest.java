@@ -67,9 +67,24 @@ class HtmlEscapeTest {
         new SecurityHeadersFilter().doFilter(new MockHttpServletRequest("GET", "/"), res, new MockFilterChain());
 
         assertThat(res.getHeader("Content-Security-Policy")).contains("frame-ancestors 'none'")
-            .contains("script-src 'self'").doesNotContain("unsafe");
+            .contains("script-src 'self'").contains("connect-src 'self'").doesNotContain("unsafe");
         assertThat(res.getHeader("X-Content-Type-Options")).isEqualTo("nosniff");
         assertThat(res.getHeader("X-Frame-Options")).isEqualTo("DENY");
+        assertThat(res.getHeader("Cache-Control")).isNull();
+    }
+
+    @Test
+    void apiResponsesAreNotStoredByCaches() throws Exception {
+        SecurityHeadersFilter filter = new SecurityHeadersFilter();
+
+        for (String uri : new String[] {"/api/status", "/api;v=1/status", "/%61pi/status", "/x/../api/status"}) {
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            filter.doFilter(new MockHttpServletRequest("GET", uri), res, new MockFilterChain());
+            assertThat(res.getHeader("Cache-Control")).as(uri).isEqualTo("no-store");
+        }
+        MockHttpServletResponse script = new MockHttpServletResponse();
+        filter.doFilter(new MockHttpServletRequest("GET", "/index.js"), script, new MockFilterChain());
+        assertThat(script.getHeader("Cache-Control")).isNull();
     }
 
     private static String jsString(String s) {
