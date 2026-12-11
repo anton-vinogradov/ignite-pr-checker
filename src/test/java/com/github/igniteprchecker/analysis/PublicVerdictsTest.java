@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.github.igniteprchecker.ServiceMapper;
@@ -93,20 +94,35 @@ class PublicVerdictsTest {
         mvc.perform(get("/api/verdict/baseline" + key.replace(SHA, OTHER)).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
             .andExpect(status().isNotFound());
         mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=1900&baseBuild=120")
-            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isConflict());
+            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.reason").value("source_changed"));
         verifyNoInteractions(tc, analyzer);
         String offer = mvc.perform(get("/api/verdict/baseline" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(offer).contains(branch, "\"originalBuildId\":80", "\"newerBuildId\":120");
+        assertThat(offer).contains(branch, "\"sourceAt\":2000", "\"originalBuildId\":80", "\"newerBuildId\":120");
         verifyNoInteractions(analyzer);
         mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=2000&baseBuild=121").requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
-            .andExpect(status().isConflict());
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.reason").value("baseline_unavailable"));
         String preview = mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=2000&baseBuild=120")
             .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString();
         assertThat(preview).contains("\"baselineBuildId\":120").doesNotContain("private-", "checkout-secret", "secret.log");
         assertThat(mvc.perform(get("/api/public/verdict" + key)).andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString()).contains("\"baselineBuildId\":80");
+    }
+
+    @Test
+    void aReaderCanTellWhenTheOriginalRunCannotBeReproduced() throws Exception {
+        AnalysisResult original = result(101, 2_000, SHA, false).withBaseline("ignite-2.19", List.of(), Set.of(), 1, 80);
+        reports.ignite(original);
+        TcClient tc = mock(TcClient.class);
+        when(tc.finishedBaseRun("reader", "ignite-2.19", 120)).thenReturn(Optional.of(new TcClient.BaseRun(120, 10)));
+        BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
+        when(analyzer.compareBaseline(eq("reader"), any(), any(), any())).thenReturn(Optional.empty());
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new BaselineComparisonController(reports, tc, analyzer)).build();
+        mvc.perform(post("/api/verdict/compare?project=ignite&pr=42&build=101&sha=" + SHA + "&sourceAt=2000&baseBuild=120")
+            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.reason").value("evidence_unavailable"));
     }
 
     @Test

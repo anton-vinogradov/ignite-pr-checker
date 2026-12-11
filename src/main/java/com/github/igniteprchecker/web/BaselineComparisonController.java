@@ -6,6 +6,7 @@ import com.github.igniteprchecker.analysis.PublicVerdicts.Report;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcClient.BaseRun;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import org.springframework.http.ResponseEntity;
@@ -37,19 +38,19 @@ public class BaselineComparisonController {
 
         Optional<BaseRun> newer = tc.latestFinishedBaseRun(token, source.targetBranch(), 0)
             .filter(run -> run.finishedAt() > source.finishedAt() && run.id() != source.baselineBuildId());
-        return ResponseEntity.ok(new Offer(source.targetBranch(),
+        return ResponseEntity.ok(new Offer(source.targetBranch(), source.computedAt(),
             source.baselineBuildId() > 0 ? source.baselineBuildId() : null, newer.map(BaseRun::id).orElse(null)));
     }
 
     @PostMapping("/api/verdict/compare")
-    public ResponseEntity<Report> compare(@RequestParam String project, @RequestParam int pr, @RequestParam long build,
+    public ResponseEntity<?> compare(@RequestParam String project, @RequestParam int pr, @RequestParam long build,
         @RequestParam String sha, @RequestParam long baseBuild, @RequestParam long sourceAt,
         @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String token) {
         Report source = source(project, pr, build, sha);
         if (source == null)
             return ResponseEntity.notFound().build();
         if (source.computedAt() != sourceAt)
-            return ResponseEntity.status(409).build();
+            return ResponseEntity.status(409).body(Map.of("reason", "source_changed"));
         if (baseBuild <= 0 || baseBuild == source.baselineBuildId())
             return ResponseEntity.badRequest().build();
 
@@ -59,12 +60,12 @@ public class BaselineComparisonController {
             Optional<BaseRun> selected = tc.finishedBaseRun(token, source.targetBranch(), baseBuild)
                 .filter(run -> run.finishedAt() > source.finishedAt());
             if (selected.isEmpty())
-                return ResponseEntity.status(409).build();
+                return ResponseEntity.status(409).body(Map.of("reason", "baseline_unavailable"));
 
             Optional<AnalysisResult> compared = analyzer.compareBaseline(token, source, selected.get(),
                 original -> source.sameVerdict(reports.report(project, source.revision(), build, original)));
             if (compared.isEmpty())
-                return ResponseEntity.status(409).build();
+                return ResponseEntity.status(409).body(Map.of("reason", "evidence_unavailable"));
 
             return ResponseEntity.ok(reports.report(project, source.revision(), build, compared.get()));
         }
@@ -82,6 +83,6 @@ public class BaselineComparisonController {
                 && r.computedAt() / 1000 >= r.finishedAt()).orElse(null);
     }
 
-    public record Offer(String targetBranch, Long originalBuildId, Long newerBuildId) {
+    public record Offer(String targetBranch, long sourceAt, Long originalBuildId, Long newerBuildId) {
     }
 }

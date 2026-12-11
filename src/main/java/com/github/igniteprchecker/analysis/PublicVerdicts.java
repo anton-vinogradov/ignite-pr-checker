@@ -92,7 +92,7 @@ public class PublicVerdicts implements SnapshotCache {
             r.cancelledSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, null)).toList(),
             r.filtered().stream().map(t -> test(t, filterReason(t))).toList(), TC,
             "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites(),
-            r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash());
+            r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash(), r.mergedAt());
     }
 
     private synchronized void keep(Report report, boolean fromArchive) {
@@ -228,7 +228,7 @@ public class PublicVerdicts implements SnapshotCache {
         boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch, List<Item> unverified,
         List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered, String tcBase,
         String targetBranch, List<String> missingBaselineSuites, long baselineBuildId, long baselineAt,
-        String prEvidenceHash) {
+        String prEvidenceHash, Long mergedAt) {
         public Report {
             // Ignite archives written before release-branch comparisons always used master.
             if (targetBranch == null && "ignite".equals(project))
