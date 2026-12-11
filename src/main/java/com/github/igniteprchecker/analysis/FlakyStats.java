@@ -249,7 +249,7 @@ public class FlakyStats implements SnapshotCache {
         long failedAt = failedAt(r, now);
         Entry e = byTestInSuite.computeIfAbsent(new TestInSuite(f.testId(), f.suite()), k -> new Entry());
         synchronized (e) {
-            e.name = f.name();
+            e.name = cleanName(f.name());
             e.suiteName = f.suiteName();
             e.suiteBuildId = f.suiteBuildId();
             e.occurrenceId = f.occurrenceId();
@@ -311,6 +311,10 @@ public class FlakyStats implements SnapshotCache {
 
     static boolean alwaysFailing(int runs, int failStreak) {
         return runs >= 2 && failStreak >= Math.min(runs, BROKEN_STREAK);
+    }
+
+    private static String cleanName(String name) {
+        return name == null ? null : CauseClusters.AGENT_WORK_DIR.matcher(name).replaceAll("");
     }
 
     /** How many rows each group of the board has before {@link #top} cuts it. */
@@ -393,7 +397,7 @@ public class FlakyStats implements SnapshotCache {
             if (now - p.lastSeen() > RETAIN)
                 continue;
             Entry e = new Entry();
-            e.name = p.name();
+            e.name = cleanName(p.name());
             e.suiteName = p.suiteName();
             e.suiteBuildId = p.suiteBuildId();
             e.occurrenceId = p.occurrenceId();

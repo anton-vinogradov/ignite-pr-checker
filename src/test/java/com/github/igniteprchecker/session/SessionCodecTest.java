@@ -65,6 +65,14 @@ class SessionCodecTest {
         assertThat(codec("secret-B").decode(cookie)).isEmpty();
     }
 
+    @Test
+    void derivesKeyFromUtf8BytesOfNonAsciiSecret() {
+        String cookie = codec("секрет-А").encode("bob", "tc-token-xyz");
+
+        assertThat(codec("секрет-А").decode(cookie)).isPresent();
+        assertThat(codec("секрет-Б").decode(cookie)).isEmpty();
+    }
+
     /**
      * The tampered cookie had its last two characters replaced with "xx": with a fresh IV each time, the cookie that
      * already ended so, or differed only in the unused bits of the last character, decoded fine about once in a

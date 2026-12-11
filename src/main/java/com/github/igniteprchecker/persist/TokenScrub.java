@@ -8,6 +8,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -72,7 +73,9 @@ public final class TokenScrub {
     }
 
     private static boolean fromZip(Path zip, long now) throws IOException {
+        FileTime written = Files.getLastModifiedTime(zip);
         Path tmp = zip.resolveSibling(zip.getFileName() + ".tmp");
+        NotJson broken = null;
         try (ZipFile z = new ZipFile(zip.toFile())) {
             List<? extends ZipEntry> entries = Collections.list(z.entries());
             Set<String> holding = new HashSet<>();
@@ -82,30 +85,59 @@ public final class TokenScrub {
                         holding.add(e.getName());
                 }
                 catch (JacksonException ex) {
-                    throw new NotJson(e.getName(), ex);
+                    if (broken == null)
+                        broken = new NotJson(e.getName(), ex);
                 }
             }
-            if (holding.isEmpty())
-                return false;
+            if (holding.isEmpty()) {
+                if (broken != null)
+                    throw broken;
 
-            try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(tmp))) {
-                for (ZipEntry e : entries) {
-                    ZipEntry copy = new ZipEntry(e.getName());
-                    copy.setTime(e.getTime());
-                    out.putNextEntry(copy);
-                    try (InputStream in = z.getInputStream(e)) {
-                        if (holding.contains(e.getName()))
-                            out.write(withoutTokens(in, now));
-                        else
-                            in.transferTo(out);
+                return false;
+            }
+
+            try {
+                try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(tmp))) {
+                    for (ZipEntry e : entries) {
+                        ZipEntry copy = new ZipEntry(e.getName());
+                        copy.setTime(e.getTime());
+                        out.putNextEntry(copy);
+                        try (InputStream in = z.getInputStream(e)) {
+                            if (holding.contains(e.getName()))
+                                out.write(withoutTokens(in, now));
+                            else
+                                in.transferTo(out);
+                        }
+                        out.closeEntry();
                     }
-                    out.closeEntry();
                 }
+            }
+            catch (IOException e) {
+                deleteQuietly(tmp, e);
+                throw e;
             }
         }
-        replace(tmp, zip);
+        try {
+            replace(tmp, zip);
+        }
+        catch (IOException e) {
+            deleteQuietly(tmp, e);
+            throw e;
+        }
+        Files.setLastModifiedTime(zip, written);
+        if (broken != null)
+            throw broken;
 
         return true;
+    }
+
+    private static void deleteQuietly(Path tmp, IOException cause) {
+        try {
+            Files.deleteIfExists(tmp);
+        }
+        catch (IOException suppressed) {
+            cause.addSuppressed(suppressed);
+        }
     }
 
     private static void replace(Path tmp, Path target) throws IOException {

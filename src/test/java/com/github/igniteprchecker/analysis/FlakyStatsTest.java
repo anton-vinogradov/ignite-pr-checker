@@ -163,6 +163,43 @@ class FlakyStatsTest {
         assertThat(flaky.groupSizes()).isEqualTo(new FlakyStats.GroupSizes(0, 1, 0));
     }
 
+    @Test
+    void agentWorkPathLeavesTheTestNameOnHarvest() {
+        masterHistory(LINUX, 34, 2);
+        TestVerdict verdict = new TestVerdict(RECONNECT, "/opt/buildagent/work/7bc1a542f9c0e112/" + NAME,
+            LINUX, 9388970L, LINUX, "build:(id:9388970),id:2", false, false, "pre-existing", "F", 1);
+        cache.putResult(9389046L, new AnalysisResult(13335, 9389046L, "pull/13335/head", System.currentTimeMillis(),
+            List.of(), List.of(), List.of(verdict), List.of(), List.of(), 0, 0, false, 0, false, 0, 0, 0, 0, 0));
+
+        FlakyStats flaky = flaky();
+        flaky.harvest();
+
+        assertThat(flaky.top(40)).singleElement().extracting(FlakyStats.TopFlaky::name).isEqualTo(NAME);
+    }
+
+    @Test
+    void agentWorkPathInASnapshotLeavesTheTestNameOnLoad(@TempDir Path dir) throws IOException {
+        long now = System.currentTimeMillis();
+        ObjectNode entry = mapper.createObjectNode()
+            .put("testId", RECONNECT)
+            .put("name", "C:\\BuildAgent\\work\\7bc1a542f9c0e112\\" + NAME)
+            .put("suite", LINUX)
+            .put("suiteName", "Platform C++ (Linux)")
+            .put("suiteBuildId", 9388970L)
+            .put("occurrenceId", "build:(id:9388970),id:2")
+            .put("masterFails", 2)
+            .put("masterRuns", 34)
+            .put("lastSeen", now);
+        entry.putObject("prSeen").put("13335", now);
+        Path file = dir.resolve("flaky.json");
+        mapper.writeValue(file.toFile(), List.of(entry));
+
+        FlakyStats flaky = flaky();
+        flaky.loadFrom(file);
+
+        assertThat(flaky.top(40)).singleElement().extracting(FlakyStats.TopFlaky::name).isEqualTo(NAME);
+    }
+
     private FlakyStats flaky() {
         when(warmer.borrowToken()).thenReturn("tok");
 

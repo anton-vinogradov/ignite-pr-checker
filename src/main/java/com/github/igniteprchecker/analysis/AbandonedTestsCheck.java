@@ -54,6 +54,9 @@ public final class AbandonedTestsCheck {
 
     private static final Pattern COLOR = Pattern.compile("\u001B\\[[;\\d]*m");
 
+    /** Most non-suited classes read from one list in a job's log, so a crafted count cannot grow the list unbounded. */
+    static final int MAX_NON_SUITED_CLASSES = 1_000;
+
     private static final Pattern LIST = Pattern.compile("List of non-suited classes \\((\\d+) items\\):");
 
     private static final Pattern CLASS = Pattern.compile("\t([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*)\\s*");
@@ -191,7 +194,10 @@ public final class AbandonedTestsCheck {
             if (!list.matches())
                 continue;
 
-            int count = Integer.parseInt(list.group(1));
+            int count = listCount(list.group(1));
+            if (count <= 0 || count > MAX_NON_SUITED_CLASSES)
+                continue;
+
             List<String> classes = new ArrayList<>();
             while (classes.size() < count && lines.hasNext()) {
                 Matcher cls = CLASS.matcher(content(lines.next()));
@@ -200,11 +206,20 @@ public final class AbandonedTestsCheck {
 
                 classes.add(cls.group(1));
             }
-            if (count > 0 && classes.size() == count)
+            if (classes.size() == count)
                 return Optional.of(List.copyOf(classes));
         }
 
         return Optional.empty();
+    }
+
+    private static int listCount(String digits) {
+        try {
+            return Integer.parseInt(digits);
+        }
+        catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     /** A log line without GitHub's timestamp, Maven's level and colors. */

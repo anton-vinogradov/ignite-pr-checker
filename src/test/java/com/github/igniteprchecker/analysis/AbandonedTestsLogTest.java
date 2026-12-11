@@ -63,4 +63,18 @@ class AbandonedTestsLogTest {
             .containsExactly("org.apache.ignite.ssl.SslContextReloadTest",
                 "org.apache.ignite.ssl.SslContextReloadTest$Nested"));
     }
+
+    @Test
+    void anOverflowingOrOversizedItemCountIsPassedOverForAValidList() {
+        Stream<String> lines = Stream.of(
+            "2026-09-29T14:46:58.0103602Z List of non-suited classes (999999999999 items):",
+            "2026-09-29T14:46:58.0103711Z \torg.apache.ignite.FakeTest",
+            "2026-09-29T14:46:58.0103800Z List of non-suited classes (50000000 items):",
+            "2026-09-29T14:46:58.0103899Z \torg.apache.ignite.FakeTest",
+            "2026-09-29T14:46:58.0213330Z [ERROR] List of non-suited classes (1 items):",
+            "2026-09-29T14:46:58.0213447Z [ERROR] \torg.apache.ignite.ssl.SslContextReloadTest");
+
+        assertThat(AbandonedTestsCheck.nonSuited(lines)).hasValueSatisfying(classes -> assertThat(classes)
+            .containsExactly("org.apache.ignite.ssl.SslContextReloadTest"));
+    }
 }

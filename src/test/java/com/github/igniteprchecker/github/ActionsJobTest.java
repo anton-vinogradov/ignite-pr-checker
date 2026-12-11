@@ -14,15 +14,18 @@ import com.github.igniteprchecker.config.OutboundHttp;
 import com.github.igniteprchecker.metrics.Metrics;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.ObjectMapper;
@@ -105,6 +108,62 @@ class ActionsJobTest {
             new Metrics(mapper), http.build());
 
         assertThat(anonymous.jobLog(51234567890L, lines -> lines.toList())).isEmpty();
+        server.verify();
+    }
+
+    @Test
+    void anOverlongLogLineIsCutInPlaceAndTheNextLineIsRead() {
+        String overlong = "x".repeat(GithubClient.MAX_LOG_LINE_CHARS + 5_000) + "\r\nsecond\n";
+        server.expect(requestTo("https://api.github.com/repos/apache/ignite/actions/jobs/51234567890/logs"))
+            .andRespond(withStatus(HttpStatus.FOUND).location(URI.create(LOG_URL)));
+        server.expect(requestTo(LOG_URL))
+            .andRespond(withSuccess(overlong, MediaType.TEXT_PLAIN));
+
+        assertThat(github.jobLog(51234567890L, lines -> lines.toList())).hasValueSatisfying(read -> {
+            assertThat(read).hasSize(2);
+            assertThat(read.get(0)).hasSize(GithubClient.MAX_LOG_LINE_CHARS).isEqualTo("x".repeat(
+                GithubClient.MAX_LOG_LINE_CHARS));
+            assertThat(read.get(1)).isEqualTo("second");
+        });
+        server.verify();
+    }
+
+    @Test
+    void aLogPastTheByteLimitIsReadNoFurther() {
+        long total = GithubClient.MAX_JOB_LOG_BYTES + (1L << 20);
+        long[] served = new long[1];
+        InputStream huge = new InputStream() {
+            @Override
+            public int read() {
+                byte[] one = new byte[1];
+
+                return read(one, 0, 1) == -1 ? -1 : one[0] & 0xFF;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (served[0] >= total)
+                    return -1;
+
+                int n = (int) Math.min(len, total - served[0]);
+                Arrays.fill(b, off, off + n, (byte) 'x');
+                for (int i = 0; i < n; i++) {
+                    if (((served[0] + i + 1) & 4095) == 0)
+                        b[off + i] = '\n';
+                }
+                served[0] += n;
+
+                return n;
+            }
+        };
+        server.expect(requestTo("https://api.github.com/repos/apache/ignite/actions/jobs/51234567890/logs"))
+            .andRespond(withStatus(HttpStatus.FOUND).location(URI.create(LOG_URL)));
+        server.expect(requestTo(LOG_URL))
+            .andRespond(request -> new MockClientHttpResponse(huge, HttpStatus.OK));
+
+        assertThat(github.jobLog(51234567890L, lines -> lines.count()))
+            .hasValue(GithubClient.MAX_JOB_LOG_BYTES / 4096);
+        assertThat(served[0]).isEqualTo(GithubClient.MAX_JOB_LOG_BYTES);
         server.verify();
     }
 

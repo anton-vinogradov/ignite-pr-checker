@@ -13,6 +13,8 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.Reader;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -21,10 +23,14 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Spliterator;
+import java.util.Spliterators;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -32,6 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -830,6 +837,14 @@ public class GithubClient implements SnapshotCache {
             .exchange((request, response) -> readLog(response, reader, jobId)), false));
     }
 
+    /**
+     * Most bytes read from a GitHub Actions job log, and most characters kept of one line. A workflow log can run to
+     * hundreds of megabytes or carry a multi-megabyte line without a newline, in a service with a 512 MB heap.
+     */
+    static final long MAX_JOB_LOG_BYTES = 64L * 1024 * 1024;
+
+    static final int MAX_LOG_LINE_CHARS = 16_384;
+
     private static <T> T readLog(ClientHttpResponse response, Function<Stream<String>, T> reader, long jobId)
         throws IOException {
         if (!response.getStatusCode().is2xxSuccessful())
@@ -837,9 +852,110 @@ public class GithubClient implements SnapshotCache {
                 + " for the log of job " + jobId, response.getStatusCode(), response.getStatusText(),
                 response.getHeaders(), null, null);
 
-        try (BufferedReader lines = new BufferedReader(new InputStreamReader(response.getBody(),
-            StandardCharsets.UTF_8))) {
-            return reader.apply(lines.lines());
+        try (Reader in = new BufferedReader(
+            new InputStreamReader(bounded(response.getBody(), MAX_JOB_LOG_BYTES), StandardCharsets.UTF_8))) {
+            return reader.apply(StreamSupport.stream(Spliterators.spliteratorUnknownSize(
+                new BoundedLines(in, MAX_LOG_LINE_CHARS), Spliterator.ORDERED | Spliterator.NONNULL), false));
+        }
+    }
+
+    private static InputStream bounded(InputStream body, long maxBytes) {
+        return new InputStream() {
+            private long left = maxBytes;
+
+            @Override
+            public int read() throws IOException {
+                if (left <= 0)
+                    return -1;
+
+                int b = body.read();
+                if (b != -1)
+                    left--;
+
+                return b;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (len == 0)
+                    return 0;
+                if (left <= 0)
+                    return -1;
+
+                int n = body.read(b, off, (int) Math.min(len, left));
+                if (n > 0)
+                    left -= n;
+
+                return n;
+            }
+
+            @Override
+            public void close() throws IOException {
+                body.close();
+            }
+        };
+    }
+
+    /** Lines from {@code in}, each cut at {@code maxChars} while the rest of an overlong line is discarded in place. */
+    private static final class BoundedLines implements Iterator<String> {
+        private final Reader in;
+
+        private final int maxChars;
+
+        private boolean skipLf;
+
+        private String next;
+
+        BoundedLines(Reader in, int maxChars) {
+            this.in = in;
+            this.maxChars = maxChars;
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (next != null)
+                return true;
+
+            next = readLine();
+
+            return next != null;
+        }
+
+        @Override
+        public String next() {
+            if (!hasNext())
+                throw new NoSuchElementException();
+
+            String line = next;
+            next = null;
+
+            return line;
+        }
+
+        private String readLine() {
+            try {
+                int ch = in.read();
+                if (skipLf && ch == '\n')
+                    ch = in.read();
+                skipLf = false;
+                if (ch == -1)
+                    return null;
+
+                StringBuilder line = new StringBuilder();
+                while (ch != -1 && ch != '\n' && ch != '\r') {
+                    if (line.length() < maxChars
+                        && !(line.length() == maxChars - 1 && Character.isHighSurrogate((char) ch)))
+                        line.append((char) ch);
+                    ch = in.read();
+                }
+                if (ch == '\r')
+                    skipLf = true;
+
+                return line.toString();
+            }
+            catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
         }
     }
 

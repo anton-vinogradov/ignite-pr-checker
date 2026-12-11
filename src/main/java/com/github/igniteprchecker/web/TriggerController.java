@@ -1,5 +1,6 @@
 package com.github.igniteprchecker.web;
 
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.IgnitePrRuns;
@@ -10,6 +11,7 @@ import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcDates;
 import com.github.igniteprchecker.tc.TcResponseException;
 import com.github.igniteprchecker.tc.dto.TcModel;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -36,21 +38,31 @@ public class TriggerController {
     private final PrHeads heads;
     private final com.github.igniteprchecker.analysis.SuiteBaseline baseline;
     private final String runAllBuildType;
+    private final PublicVerdicts published;
+    private final AuthInterceptor auth;
 
     public TriggerController(TcClient tc, RerunTracker reruns, PrHeads heads,
         com.github.igniteprchecker.analysis.SuiteBaseline baseline, AnalysisProperties cfg) {
         this(tc, reruns, heads, baseline, cfg, IgnitePrRuns.unpinned(tc));
     }
 
-    @Autowired
     public TriggerController(TcClient tc, RerunTracker reruns, PrHeads heads,
         com.github.igniteprchecker.analysis.SuiteBaseline baseline, AnalysisProperties cfg, IgnitePrRuns ignite) {
+        this(tc, reruns, heads, baseline, cfg, ignite, null, null);
+    }
+
+    @Autowired
+    public TriggerController(TcClient tc, RerunTracker reruns, PrHeads heads,
+        com.github.igniteprchecker.analysis.SuiteBaseline baseline, AnalysisProperties cfg, IgnitePrRuns ignite,
+        PublicVerdicts published, AuthInterceptor auth) {
         this.tc = tc;
         this.ignite = ignite;
         this.reruns = reruns;
         this.heads = heads;
         this.baseline = baseline;
         this.runAllBuildType = cfg.runAllBuildType();
+        this.published = published;
+        this.auth = auth;
     }
 
     /**
@@ -128,9 +140,13 @@ public class TriggerController {
             List.of(queued(pr, () -> ignite.queueOwnReplacingQueued(token, username, prepared, suite, top)))));
     }
 
-    /** Tool-triggered builds that are still queued/running (public; feeds the live suite chips). */
+    /** Tool-triggered builds that are still queued/running (public on open instances; feeds the live suite chips). */
     @GetMapping("/reruns")
-    public List<RerunTracker.ActiveRerun> reruns() {
+    public List<RerunTracker.ActiveRerun> reruns(HttpServletRequest req) {
+        if (published != null && auth != null && !published.supports("ignite")
+            && (req == null || auth.signedIn(req).isEmpty()))
+            return List.of();
+
         return reruns.active();
     }
 
