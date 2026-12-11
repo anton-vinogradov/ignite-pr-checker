@@ -1063,6 +1063,8 @@ public class GithubClient implements SnapshotCache {
      */
     public String commitFiles(String pat, String repo, String branch, String parentSha,
         java.util.Map<String, String> files, String message) {
+        URI ref = URI.create(props.apiUrl() + "/repos/" + repo + "/git/refs/heads/"
+            + UriUtils.encodePath(branch, StandardCharsets.UTF_8));
         java.util.Map<?, ?> parent = recordedAsUser("commit", () -> patGet(pat,
             props.apiUrl() + "/repos/" + repo + "/git/commits/" + parentSha).body(java.util.Map.class));
         String baseTree = (String)((java.util.Map<?, ?>)parent.get("tree")).get("sha");
@@ -1087,7 +1089,7 @@ public class GithubClient implements SnapshotCache {
 
         String sha = (String)commit.get("sha");
         recordedAsUser("commit", () -> http.patch()
-            .uri(URI.create(props.apiUrl() + "/repos/" + repo + "/git/refs/heads/" + branch))
+            .uri(ref)
             .header("Authorization", "Bearer " + pat)
             .header("Accept", "application/vnd.github+json")
             .body(java.util.Map.of("sha", sha, "force", false))

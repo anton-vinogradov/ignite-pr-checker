@@ -1,10 +1,12 @@
 package com.github.igniteprchecker.web;
 
+import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.ThinClients;
 import com.github.igniteprchecker.jira.SettingsJournal;
 import com.github.igniteprchecker.jira.StandingVisas;
 import com.github.igniteprchecker.session.SessionCodec;
+import com.github.igniteprchecker.tc.TcClient;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +17,7 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
@@ -53,25 +56,41 @@ public class GithubLinkController {
 
     private final ThinClients projects;
 
+    private final TcClient tc;
+
+    private final Warmer warmer;
+
     private final LongSupplier clock;
 
-    /** The links under way by their state, at most one per session. */
+    /** The links under way by their state, at most one per login. */
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
 
     private final SecureRandom random = new SecureRandom();
 
     @Autowired
     public GithubLinkController(GithubClient github, StandingVisas standing, AuthInterceptor auth,
+        ThinClients projects, TcClient tc, Warmer warmer) {
+        this(github, standing, auth, projects, tc, warmer, System::currentTimeMillis);
+    }
+
+    public GithubLinkController(GithubClient github, StandingVisas standing, AuthInterceptor auth,
         ThinClients projects) {
-        this(github, standing, auth, projects, System::currentTimeMillis);
+        this(github, standing, auth, projects, null, null, System::currentTimeMillis);
     }
 
     GithubLinkController(GithubClient github, StandingVisas standing, AuthInterceptor auth, ThinClients projects,
         LongSupplier clock) {
+        this(github, standing, auth, projects, null, null, clock);
+    }
+
+    GithubLinkController(GithubClient github, StandingVisas standing, AuthInterceptor auth, ThinClients projects,
+        TcClient tc, Warmer warmer, LongSupplier clock) {
         this.github = github;
         this.standing = standing;
         this.auth = auth;
         this.projects = projects;
+        this.tc = tc;
+        this.warmer = warmer;
         this.clock = clock;
     }
 
@@ -86,7 +105,8 @@ public class GithubLinkController {
         @RequestParam(required = false) Integer pr,
         @RequestParam String repo,
         @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String tcToken,
-        @RequestAttribute(AuthInterceptor.USER_ATTR) String username) {
+        @RequestAttribute(AuthInterceptor.USER_ATTR) String username,
+        @RequestAttribute(name = AuthInterceptor.LOGIN_ATTR, required = false) String login) {
         String project = "ignite".equals(repo) ? "ignite" : projects.require(repo).key();
         if (!github.writes())
             return ResponseEntity.status(409).body(Map.of("error", "PR commands are "
@@ -96,12 +116,16 @@ public class GithubLinkController {
 
         long now = clock.getAsLong();
         String session = sessionKey(username, tcToken);
-        pending.values().removeIf(p -> p.session().equals(session) || p.expired(now));
+        pending.values().removeIf(p -> p.replaces(session, login) || p.expired(now));
         String state = newState();
         boolean shown = pr != null && pr > 0;
-        pending.put(state, new Pending(session, tz, shown ? pr : null, project, now));
+        pending.put(state, new Pending(session, login, tz, shown ? pr : null, project, now));
 
         return ResponseEntity.ok(Map.of("url", github.authorizeUri(state).toString()));
+    }
+
+    ResponseEntity<?> link(String tz, Integer pr, String repo, String tcToken, String username) {
+        return link(tz, pr, repo, tcToken, username, null);
     }
 
     /**
@@ -118,8 +142,9 @@ public class GithubLinkController {
         Optional<SessionCodec.Session> session = auth.signedIn(req);
         if (session.isEmpty())
             return back("signin", null);
+        String login = auth.loginId(session.get());
         if (asked == null || asked.expired(clock.getAsLong())
-            || !asked.session().equals(sessionKey(session.get().username(), session.get().token())))
+            || !asked.matches(sessionKey(session.get().username(), session.get().token()), login))
             return back("expired", null);
         if ("access_denied".equals(error))
             return back("denied", asked);
@@ -129,6 +154,8 @@ public class GithubLinkController {
 
             return back("failed", asked);
         }
+        if (tc != null && warmer != null && LiveTokenGuard.refusedNow(tc, warmer, session.get().token()))
+            return back("signin", null);
 
         Optional<GithubClient.GhUser> who;
         try {
@@ -143,7 +170,7 @@ public class GithubLinkController {
             return back("failed", asked);
 
         String linked = standing.linkGhLogin(session.get().username(), session.get().token(), who.get(), asked.tz(),
-            SettingsJournal.By.of(session.get().login(), AuthInterceptor.browser(req)));
+            SettingsJournal.By.of(login, AuthInterceptor.browser(req)));
 
         return back("ok".equals(linked) ? "linked" : linked, asked);
     }
@@ -189,11 +216,20 @@ public class GithubLinkController {
     }
 
     /**
-     * A link under way: whose session began it, the browser's time zone, the project and PR the page showed, and when.
+     * A link under way: whose session and browser login began it, the browser's time zone, the project and PR the page
+     * showed, and when.
      */
-    private record Pending(String session, String tz, Integer pr, String project, long at) {
+    private record Pending(String session, String login, String tz, Integer pr, String project, long at) {
         boolean expired(long now) {
             return now - at > STATE_TTL.toMillis();
+        }
+
+        boolean matches(String callbackSession, String callbackLogin) {
+            return session.equals(callbackSession) && (login == null || login.equals(callbackLogin));
+        }
+
+        boolean replaces(String nextSession, String nextLogin) {
+            return session.equals(nextSession) && Objects.equals(login, nextLogin);
         }
     }
 }

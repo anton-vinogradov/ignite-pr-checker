@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -25,6 +26,7 @@ import com.github.igniteprchecker.config.OutboundHttp;
 import com.github.igniteprchecker.config.PythonClientProperties;
 import com.github.igniteprchecker.config.SessionProperties;
 import com.github.igniteprchecker.config.ThinClientProperties;
+import com.github.igniteprchecker.config.WarmProperties;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.StubbedGithub;
 import com.github.igniteprchecker.github.ThinClients;
@@ -43,6 +45,7 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -92,15 +95,21 @@ class GithubLinkTest {
 
     private final SessionCodec codec = new SessionCodec(new SessionProperties(false, "test-secret"), mapper);
 
-    private final StandingVisas standing = new StandingVisas(mapper, codec, mock(TcClient.class), github,
+    private final TcClient tc = mock(TcClient.class);
+
+    private final Warmer warmer = new Warmer(mock(BlockerAnalyzer.class), github,
+        new WarmProperties(false, null, null, null), mock(ExecutorService.class));
+
+    private final Logins logins = new Logins(mapper, mock(UserDirectory.class));
+
+    private final StandingVisas standing = new StandingVisas(mapper, codec, tc, github,
         mock(BlockerAnalyzer.class), mock(JiraClient.class), mock(VisaService.class), mock(RerunTracker.class),
-        mock(Warmer.class), mock(PendingCommits.class));
+        warmer, mock(PendingCommits.class));
 
     private final AtomicLong now = new AtomicLong(1_760_000_000_000L);
 
     private final GithubLinkController links = new GithubLinkController(github, standing,
-        new AuthInterceptor(codec, mock(Warmer.class), mock(UserDirectory.class),
-            new Logins(mapper, mock(UserDirectory.class)), standing), PROJECTS, now::get);
+        new AuthInterceptor(codec, warmer, mock(UserDirectory.class), logins, standing), PROJECTS, tc, warmer, now::get);
 
     /**
      * Given settings opened from a project's home or PR, when its Link GitHub request reaches the real controller
@@ -218,6 +227,57 @@ class GithubLinkTest {
         ResponseEntity<Void> back = links.callback("code-1", state, null, browserOf("alice", "tc-alice-2"));
 
         assertThat(back.getHeaders().getLocation()).hasToString("/settings?repo=ignite&github=expired");
+        assertThat(standing.ghLoginOf("alice")).isNull();
+    }
+
+    /** Two browser logins of the same user on the same TeamCity token are distinct logins for OAuth callback too. */
+    @Test
+    void anotherBrowserLoginOnTheSameTeamCityTokenLinksNothing() {
+        String laptop = logins.start("alice", "Firefox on Linux").id();
+        String desktop = logins.start("alice", "Chrome on macOS").id();
+        ResponseEntity<?> asked = links.link("Europe/Moscow", null, "ignite", "tc-alice", "alice", laptop);
+        String laptopState = state(URI.create(String.valueOf(((Map<?, ?>)asked.getBody()).get("url"))));
+
+        MockHttpServletRequest desktopBrowser = new MockHttpServletRequest();
+        desktopBrowser.setCookies(new Cookie(AuthInterceptor.COOKIE,
+            codec.encode(new SessionCodec.Session("alice", "tc-alice").withLogin(desktop))));
+
+        assertThat(links.callback("code-1", laptopState, null, desktopBrowser).getHeaders().getLocation())
+            .hasToString("/settings?repo=ignite&github=expired");
+        assertThat(standing.ghLoginOf("alice")).isNull();
+    }
+
+    /** Starting a link in another browser login on the same TeamCity token leaves the first browser's link alive. */
+    @Test
+    void aLinkInAnotherBrowserLoginKeepsThisLoginsLinkAlive() {
+        String laptop = logins.start("alice", "Firefox on Linux").id();
+        String desktop = logins.start("alice", "Chrome on macOS").id();
+        ResponseEntity<?> asked = links.link("Europe/Moscow", null, "ignite", "tc-alice", "alice", laptop);
+        String laptopState = state(URI.create(String.valueOf(((Map<?, ?>)asked.getBody()).get("url"))));
+        links.link("Europe/Moscow", null, "ignite", "tc-alice", "alice", desktop);
+        expectAccount("code-1", "Alice-V", 4242);
+
+        MockHttpServletRequest laptopBrowser = new MockHttpServletRequest();
+        laptopBrowser.setCookies(new Cookie(AuthInterceptor.COOKIE,
+            codec.encode(new SessionCodec.Session("alice", "tc-alice").withLogin(laptop))));
+
+        assertThat(links.callback("code-1", laptopState, null, laptopBrowser).getHeaders().getLocation())
+            .hasToString("/settings?repo=ignite&github=linked");
+        gh.verify();
+        assertThat(standing.ghLoginOf("alice")).isEqualTo("Alice-V");
+    }
+
+    /** A token revoked in TeamCity after Link GitHub started cannot finish linking on the callback. */
+    @Test
+    void aCallbackOnARevokedTeamCityTokenLinksNothing() {
+        String state = state(start("alice", "tc-revoked", 13575));
+        when(tc.tokenRejected("tc-revoked")).thenReturn(true);
+
+        ResponseEntity<Void> back = links.callback("code-1", state, null, browserOf("alice", "tc-revoked"));
+
+        gh.verify();
+        assertThat(back.getHeaders().getLocation()).hasToString("/settings?repo=ignite&github=signin");
+        assertThat(warmer.tokenRevoked("tc-revoked")).isTrue();
         assertThat(standing.ghLoginOf("alice")).isNull();
     }
 

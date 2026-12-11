@@ -31,6 +31,8 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        live.guard(auth);
+        registry.addInterceptor(live).addPathPatterns(LIVE_TOKEN_ACTIONS);
         registry.addInterceptor(auth)
             .addPathPatterns("/api/analyze", "/api/linked-run", "/api/refresh", "/api/trigger",
                 "/api/rerun-suite", "/api/rerun-suites", "/api/runs", "/api/cancel-all", "/api/update", "/api/restart", "/api/users", "/api/github-token", "/api/github/link", "/api/github/unlink", "/api/visa", "/api/auto-visa-all", "/api/test-details",
@@ -48,6 +50,5 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addInterceptor(auth).addPathPatterns("/api/client/your-prs", "/api/client/analyze",
             "/api/client/refresh", "/api/client/runs", "/api/client/trigger", "/api/client/cancel-all",
             "/api/client/settling", "/api/client/visa", "/api/client/pr-title", "/api/client/pr-comment");
-        registry.addInterceptor(live).addPathPatterns(LIVE_TOKEN_ACTIONS);
     }
 }

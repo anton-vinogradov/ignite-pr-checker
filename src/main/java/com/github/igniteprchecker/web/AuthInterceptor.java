@@ -121,6 +121,11 @@ public class AuthInterceptor implements HandlerInterceptor {
             .filter(s -> !warmer.tokenRevoked(s.token()) && logins.live(s));
     }
 
+    /** The id of the login {@code session} belongs to, an earlier version's cookie included; null when it has none. */
+    String loginId(SessionCodec.Session session) {
+        return logins.of(session).map(Logins.Login::id).orElse(session.login());
+    }
+
     /**
      * Issues the session's cookie again, in its {@code login}, when it is old enough, names no login or came under the
      * name earlier versions gave it, and removes a cookie under that name; see {@link SessionCookies}.
