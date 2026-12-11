@@ -36,7 +36,7 @@ final class PageScript {
                 watch: [], filtered: [], brokenSuites: [], shrunkSuites: [], suitesRan: 10, suitesReused: 2,
                 interrupted: false, canceledSuites: 0, live: false, liveBuildId: 0,
                 queuedAt: RUN_FINISHED - 7200, startedAt: RUN_FINISHED - 6000, finishedAt: RUN_FINISHED,
-                branchWatermarkAt: 0 }, over);
+                branchWatermarkAt: 0, targetBranch: 'master' }, over);
         }
         page.route('/api/config', { body: { teamcityUrl: 'https://ci2.example/', githubRepo: 'apache/ignite',
             starCount: 1, refreshAfterSeconds: 120, clients: [

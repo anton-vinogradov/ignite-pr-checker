@@ -318,7 +318,8 @@ function linkedRunPath(saved) {
 
 function matchesLinkedRun(run, saved) {
     return run?.prNumber === saved.pr && run.buildId === saved.buildId && !run.live && run.finishedAt === saved.finishedAt
-        && run.revision?.toLowerCase() === saved.revision.toLowerCase() && run.targetBranch === saved.targetBranch
+        && run.revision?.toLowerCase() === saved.revision.toLowerCase()
+        && (run.targetBranch || 'master') === (saved.targetBranch || 'master')
         && run.computedAt === saved.computedAt;
 }
 
@@ -573,10 +574,11 @@ function publicGroup(label, count, content, open = false) {
 }
 
 function publicFiltered(rows, base, target) {
+    const branch = customTarget(target);
     const reasons = new Map([
-        ['MASTER_FLAKY', target ? T('Flaky on {0}', target) : T('Flaky on master')],
-        ['MASTER_FAILING', target ? T('Failed consistently on {0}', target) : T('Failed consistently on master')],
-        ['MASTER_FAILURE', target ? T('Also failed on {0}', target) : T('Also failed on master')],
+        ['MASTER_FLAKY', branch ? T('Flaky on {0}', branch) : T('Flaky on master')],
+        ['MASTER_FAILING', branch ? T('Failed consistently on {0}', branch) : T('Failed consistently on master')],
+        ['MASTER_FAILURE', branch ? T('Also failed on {0}', branch) : T('Also failed on master')],
         ['BRANCH_FLAKY', T('Flaky on this PR branch')],
         ['OTHER_PRS', T('Also failed in other PRs')],
         ['PASSED_LATER', T('Passed on a later run')]
@@ -587,7 +589,7 @@ function publicFiltered(rows, base, target) {
         html = '<p class="muted">' + T('This report has no saved reasons for these failures.') + '</p>'
             + publicSuites(rows, base, true);
     } else {
-        html = '<p class="muted">' + esc(target ? T('These reasons use the history of {0} at the time of analysis.', target)
+        html = '<p class="muted">' + esc(branch ? T('These reasons use the history of {0} at the time of analysis.', branch)
             : T('These reasons reflect the history available at the time of analysis. '
                 + 'Some failures may have been fixed on master since then.')) + '</p>';
         for (const [label, tests] of groups)
@@ -637,6 +639,10 @@ let shownPrState = ''; // the Merged or Closed tag setPrTitle last drew beside t
 // An IGNITE ticket key in a PR title, in any case: the rule the server finds the ticket of a visa by.
 const ISSUE_KEY = /\bIGNITE-\d{4,}\b/i;
 
+function customTarget(branch) {
+    return branch && branch !== 'master' ? branch : null;
+}
+
 function targetLabel(branch, repo) {
     if (repo || !branch) return '';
     const label = esc(T('Target branch: {0}', branch));
@@ -650,11 +656,13 @@ function comparisonLabel(branch, repo, buildId, base) {
 }
 
 function matchingSuiteHeading(branch) {
-    return branch ? T('Suites with the same problem on {0}', branch) : T('Suites with the same problem on master');
+    const custom = customTarget(branch);
+    return custom ? T('Suites with the same problem on {0}', custom) : T('Suites with the same problem on master');
 }
 
 function shrunkHeading(branch) {
-    return branch ? T('Fewer tests than {0}', branch) : T('Fewer tests than master');
+    const custom = customTarget(branch);
+    return custom ? T('Fewer tests than {0}', custom) : T('Fewer tests than master');
 }
 
 // `title` is null while the page does not know it: then the PR's ticket is not known either (lastIssueKey null), which
@@ -1829,8 +1837,9 @@ function verdictStep(name, res) {
     const n = res.blockers.length, standing = standingOf(res);
     if (n) return { state: 'bad', name, detail: T`${n} blocker${n === 1 ? '' : 's'}` };
     if (standing === 'CLEAN') return { state: 'ok', name, detail: T('no blockers') };
-    if (masterOnlyVerdict(res)) return { state: 'done', name, detail: res.targetBranch
-        ? T('same problem on {0}', res.targetBranch) : T('same problem on master') };
+    const target = customTarget(res.targetBranch);
+    if (masterOnlyVerdict(res)) return { state: 'done', name, detail: target
+        ? T('same problem on {0}', target) : T('same problem on master') };
     return { state: 'warn', name, detail: standing === 'WATCH' ? T('started failing') : T('not proven clean') };
 }
 
@@ -2264,8 +2273,8 @@ function brokenRow(s, rerun = true, above = []) {
     // "tests disappeared" and hides the timeout that emptied the suite. When the count was all
     // TeamCity reported, the server makes it the suite's one problem, and it is not said twice.
     const ran = s.tests && s.baseline && s.tests < s.baseline ? `ran ${s.tests} of master's ${s.baseline} tests` : '';
-    const target = lastResult?.targetBranch;
-    const count = target && target !== 'master' ? T('ran {0} tests ({1} on {2})', s.tests, s.baseline, target)
+    const target = customTarget(lastResult?.targetBranch);
+    const count = target ? T('ran {0} tests ({1} on {2})', s.tests, s.baseline, target)
         : T`ran ${s.tests} of master's ${s.baseline} tests`;
     const problems = (s.problems || []).map(p => ran && p === ran ? count : tr(p));
     const short = ran && !(s.problems || []).includes(ran) ? ' — ' + count : '';
@@ -2286,7 +2295,7 @@ function sameMasterProblems(s, master) {
 }
 
 function masterSuiteHtml(s) {
-    const target = brokenMaster.result.targetBranch;
+    const target = customTarget(brokenMaster.result.targetBranch);
     if (!brokenMaster.results.has(s.suite)) return esc(target ? T('{0}: checking…', target) : T('Master: checking…'));
     const master = brokenMaster.results.get(s.suite);
     if (!master) return esc(target ? T('{0}: could not be checked', target) : T('Master: could not be checked'));
@@ -2309,14 +2318,15 @@ function masterGroupText(g) {
     const suites = g.suites || [];
     const same = suites.filter(s => sameMasterProblems(s, brokenMaster.results.get(s.suite))).length;
     if (!same) return '';
-    const target = brokenMaster.result.targetBranch;
+    const target = customTarget(brokenMaster.result.targetBranch);
     return target ? T('Same reported problems on {0}: {1} of {2} suites.', target, same, suites.length)
         : T('Same reported problems on master: {0} of {1} suites.', same, suites.length);
 }
 
 function comparisonQuery(res) {
     const finishedBy = res.baselineAt || res.mergedAt;
-    return (res.targetBranch ? '&targetBranch=' + encodeURIComponent(res.targetBranch) : '')
+    const branch = customTarget(res.targetBranch);
+    return (branch ? '&targetBranch=' + encodeURIComponent(branch) : '')
         + (finishedBy ? '&finishedBy=' + encodeURIComponent(finishedBy) : '');
 }
 
@@ -2389,8 +2399,9 @@ function brokenGroupHtml(g, i, kept, sectionRerun) {
     const why = g.kind === 'ARTIFACTS'
         ? `<div class="reason">${T('ci2 could not hand these suites the artifacts of a run they need, though that run passed: a re-run usually gets them.')}</div>`
         : '';
-    const title = g.title === 'ran fewer tests than on master' && lastResult?.targetBranch && lastResult.targetBranch !== 'master'
-        ? T('Fewer tests than {0}', lastResult.targetBranch) : tr(g.title);
+    const target = customTarget(lastResult?.targetBranch);
+    const title = g.title === 'ran fewer tests than on master' && target
+        ? T('Fewer tests than {0}', target) : tr(g.title);
     return `<li class="broken-group"><div class="suite-head"><span class="suite-name">${esc(title)}</span>${btns}</div>${why}`
         + `<div class="reason master-problem" id="master-group-${i}">${esc(masterGroupText(g))}</div>`
         + fold(T`${suites.length} suites`, `<ul class="tests">${suites.map(s => brokenRow(s, rerun(s), above)).join('')}</ul>`) + '</li>';
@@ -2399,8 +2410,9 @@ function brokenGroupHtml(g, i, kept, sectionRerun) {
 // What the Broken suites card asks for. A suite that failed to compile (compileError from the server) has no Rerun.
 function brokenAdvice(groups, target) {
     const compile = groups.some(g => [g.root, ...(g.suites || [])].some(s => s && s.compileError));
-    return (rerunOfGroups(groups).length ? (target
-        ? T('The verdict above can\'t see their tests. Check {0} before rerunning.', target)
+    const branch = customTarget(target);
+    return (rerunOfGroups(groups).length ? (branch
+        ? T('The verdict above can\'t see their tests. Check {0} before rerunning.', branch)
         : T('The verdict above can\'t see their tests. Check master before rerunning.'))
         : T('The verdict above can\'t see their tests.'))
         + (compile ? ' ' + T('A suite that failed to compile has no “Rerun”: it needs a code fix.') : '');
@@ -2456,10 +2468,11 @@ function renderShrunk(el, suites) {
         const head = esc(s.suiteName || s.suite)
             + (url ? `<a class="ext" href="${url}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '');
         const btns = suiteRowActs(s.suite, above);
+        const target = customTarget(lastResult?.targetBranch);
         return `<li><div class="suite-head"><span class="suite-name">${head}${suiteAiBtn(s, 'shrunk')}`
             + `<span class="suite-live" data-btid="${esc(s.suite)}"></span></span>${btns}</div>`
-            + '<div class="reason">' + (lastResult?.targetBranch
-                ? T('ran <b>{0}</b> tests vs. <b>{1}</b> on {2} (<b>−{3}%</b>)', esc(s.tests), esc(s.baseline), esc(lastResult.targetBranch), esc(s.dropPct))
+            + '<div class="reason">' + (target
+                ? T('ran <b>{0}</b> tests vs. <b>{1}</b> on {2} (<b>−{3}%</b>)', esc(s.tests), esc(s.baseline), esc(target), esc(s.dropPct))
                 : T`ran <b>${s.tests}</b> of master's <b>${s.baseline}</b> tests (<b>−${s.dropPct}%</b>)`) + '</div></li>';
     }).join('');
     for (const b of el.querySelectorAll('.suite-rerun'))
@@ -2471,9 +2484,10 @@ function renderShrunk(el, suites) {
 // fewer tests than master. These never reach a single test's stacktrace, so the prompt points
 // at the run, what TeamCity said about it, and how to tell a PR breakage from a master one.
 function suiteAiBtn(s, kind) {
+    const target = customTarget(lastResult?.targetBranch);
     const title = kind === 'broken'
         ? T('Copies a prompt for an AI coding assistant to find why this suite has no reliable result.')
-        : lastResult?.targetBranch ? T('Copies a prompt to investigate why this suite ran fewer tests than on {0}.', lastResult.targetBranch)
+        : target ? T('Copies a prompt to investigate why this suite ran fewer tests than on {0}.', target)
         : T('Copies a prompt for an AI coding assistant to find why this suite ran fewer tests than on master.');
     return ` <button class="why ai-suite" data-kind="${kind}" data-suite="${esc(s.suite || '')}"`
         + ` data-suitename="${esc(s.suiteName || s.suite || '')}" data-buildid="${s.suiteBuildId || 0}"`
@@ -2796,9 +2810,10 @@ function runWhen(res) {
     if (!at) return '';
     const when = text => res.finishedAt ? T`finished ${text}` : T`started ${text}`;
     const old = Date.now() - at > OLD_RUN_DAYS * 86400000;
+    const target = customTarget(res.targetBranch);
     const tip = [runCost(res), when(new Date(at).toLocaleString(LANG === 'ru' ? 'ru-RU' : undefined)),
         !old ? '' : res.repo ? T('Over a week old: Ignite master and this PR have likely changed. A new run tells more.')
-            : res.targetBranch ? T('Over a week old. A new RunAll can compare the current PR with {0}.', res.targetBranch)
+            : target ? T('Over a week old. A new RunAll can compare the current PR with {0}.', target)
             : T('Over a week old: master and this PR have likely changed. A new RunAll tells more.')]
         .filter(Boolean).join(' · ');
     return ` · <span class="hint${old ? ' old-run' : ''}" title="${esc(tip)}">${when(`${fmtDay(at)} (${ago(at)})`)}</span>`;
@@ -2831,11 +2846,12 @@ function renderFreshness(res) {
             ? `<a class="live-tag" href="${tcBase}build/${res.liveBuildId}" target="_self" rel="noopener" title="${T('Includes results from a RunAll that is still running — click to open that run in TeamCity')}">${T('● includes an unfinished run')}</a>`
             : `<span class="live-tag" title="${T('Includes results from a RunAll that is still running — failures from the suites that did finish are folded in')}">${T('● includes an unfinished run')}</span>`)
         : '';
-    const computed = res.targetBranch ? T('When the checker compared this run with {0}.', esc(res.targetBranch))
+    const target = customTarget(res.targetBranch);
+    const computed = target ? T('When the checker compared this run with {0}.', esc(target))
         : T('When the checker last computed this verdict from the run and master\'s history.');
     $('freshText').innerHTML = buildLabel + runWhen(res) + ` · <span class="hint" title="${computed}">`
         + T`updated ${esc(ago(res.computedAt))}` + '</span>';
-    $('freshMore').innerHTML = comparisonLabel(res.targetBranch, res.repo, res.baselineBuildId, tcBase) + suitesRanLabel(res) + liveTag;
+    $('freshMore').innerHTML = comparisonLabel(res.baselineBuildId ? res.targetBranch : target, res.repo, res.baselineBuildId, tcBase) + suitesRanLabel(res) + liveTag;
     $('refreshBtn').classList.toggle('hidden', !!res.mergedAt || !res.repo && !res.live && !res.incompleteSince);
 }
 
@@ -3064,8 +3080,9 @@ function changedTarget(res) {
 }
 
 function masterFailureDetails(n, target) {
-    const cause = target ? (n === 1 ? T('1 suite gave no result. It failed the same way on {0}.', target)
-        : T('{0} suites gave no result. Each failed the same way on {1}.', n, target))
+    const branch = customTarget(target);
+    const cause = branch ? (n === 1 ? T('1 suite gave no result. It failed the same way on {0}.', branch)
+        : T('{0} suites gave no result. Each failed the same way on {1}.', n, branch))
         : n === 1 ? T('1 suite gave no result. Its latest analysed run on master had the same kind of failure.')
         : T('{0} suites gave no result. Their latest analysed runs on master had the same kinds of failures.', n);
     return `<p>${esc(cause)}</p><p><strong>${esc(T('Nothing to fix or re-run for this PR.'))}</strong></p>`;
@@ -3100,9 +3117,10 @@ function renderVerdictHead(res) {
     $('brokenHead').textContent = master ? matchingSuiteHeading(res.targetBranch) : T('Broken suites');
     $('brokenAdvice').classList.toggle('hidden', master);
     if (master) {
+        const target = customTarget(res.targetBranch);
         $('verdictText').textContent = T('No blockers found');
-        $('verdictHelp').title = res.targetBranch
-            ? T('The same kinds of failures occurred on {0}. This run did not verify the affected suites.', res.targetBranch)
+        $('verdictHelp').title = target
+            ? T('The same kinds of failures occurred on {0}. This run did not verify the affected suites.', target)
             : T('Master had the same kinds of failures. This run did not verify the affected suites.');
         $('verdictLines').innerHTML = masterFailureDetails(res.brokenSuites.length, res.targetBranch);
         return;
@@ -3607,10 +3625,11 @@ function prTestRow(r, verdicts, res) {
     const time = r.status === 'UNKNOWN' ? ''
         : `<span class="${slow ? 'tag-doubt' : 'test-time'}">${esc(fmtTestTime(r.durationMs))}</span>`;
     const failed = r.status === 'FAILURE';
+    const target = customTarget(lastPrTests?.targetBranch);
     return `<li class="test-row"><span class="tname">${name}</span><span class="tacts">`
         + `<span class="tag-doubt">${esc(PR_TEST_STATUS[r.status] ? T(PR_TEST_STATUS[r.status]) : String(r.status).toLowerCase())}</span>${time}`
-        + (failed && r.masterRuns === 0 ? `<span class="tag-doubt">${esc(lastPrTests?.targetBranch
-            ? T('no history on {0}', lastPrTests.targetBranch) : T('no master history'))}</span>` : '')
+        + (failed && r.masterRuns === 0 ? `<span class="tag-doubt">${esc(target
+            ? T('no history on {0}', target) : T('no master history'))}</span>` : '')
         + '</span>' + (failed && res ? `<div class="reason">${verdictLine(r, verdicts, res)}</div>` : '') + '</li>';
 }
 
@@ -4199,10 +4218,9 @@ const DOUBTS = {
 function doubtTags(t, said) {
     return (t.doubts || []).filter(d => DOUBTS[d] && d !== said)
         .map(d => {
-            if (d === 'NO_MASTER_HISTORY' && lastResult?.targetBranch) {
-                const branch = lastResult.targetBranch;
+            const branch = d === 'NO_MASTER_HISTORY' ? customTarget(lastResult?.targetBranch) : null;
+            if (branch)
                 return `<span class="tag-doubt" title="${esc(T('No runs of this test on {0} with this JDK.', branch))}">${esc(T('no history on {0}', branch))}</span>`;
-            }
             return `<span class="tag-doubt" title="${esc(T(DOUBTS[d][1]))}">${esc(T(DOUBTS[d][0]))}</span>`;
         }).join('');
 }

@@ -168,12 +168,41 @@ class TargetBranchPageTest {
             page.route('/api/me', { status: 401, body: {} });
             page.route('/api/prs', { body: [{ number: 13575, title: 'Release version', headSha: sha, targetBranch: 'ignite-2.19' }] });
             page.route('/api/public/verdict', { body: verdict({ project: 'ignite', pr: 13575, revision: sha, standing: 'CLEAN',
-                ...(legacy ? {} : { targetBranch: 'master' }), blockers: [], tcBase: 'https://ci2.example/' }) });
+                ...(legacy ? { targetBranch: undefined } : { targetBranch: 'master' }), blockers: [], tcBase: 'https://ci2.example/' }) });
             await page.load('/ignite?pr=13575&build=9001');
             report({ verdict: page.el('publicVerdict').innerHTML });
             """);
 
         assertThat(out.get("verdict").asText()).contains("Target branch: ignite-2.19", "Compared with master",
             "The PR now targets ignite-2.19.", "No blockers found in this run").doesNotContain("✓ No blockers");
+    }
+
+    @Test
+    void masterTargetBranchKeepsMasterLabelsAndNewTestTag() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            const b = Object.assign(blocker('NewTest.testCreate', 'occ-1'), { doubts: ['NO_MASTER_HISTORY'] });
+            const node = { suite: 'Node', suiteBuildId: 9010, suiteName: 'Node', problems: ['execution timeout'],
+                tests: 10, baseline: 20, problemTypes: ['TC_EXECUTION_TIMEOUT'] };
+            page.route('/api/analyze', { body: verdict({ targetBranch: 'master', blockers: [b],
+                brokenSuites: [node],
+                brokenGroups: [{ kind: 'PROBLEM', title: 'execution timeout', suites: [node], cancelled: [], rerun: ['Node'] }],
+                shrunkSuites: [{ suite: 'Cache', suiteBuildId: 9011, suiteName: 'Cache', tests: 8, baseline: 20,
+                    dropPct: 60 }] }) });
+            let finishMaster;
+            page.route('/api/master-suite', () => new Promise(done => { finishMaster = done; }));
+            await page.load('?pr=13575');
+            const checking = page.text('brokenSuites');
+            finishMaster({ body: { buildId: 0 } });
+            await page.settle();
+            report({ blockers: page.el('blockers').innerHTML, shrunkHead: page.text('shrunkHead'),
+                shrunk: page.text('shrunkSuites'), checking, after: page.text('master-suite-Node') });
+            """);
+
+        assertThat(out.get("blockers").asText()).contains("new test / no master history")
+            .doesNotContain("no history on master");
+        assertThat(out.get("shrunkHead").asText()).isEqualTo("Fewer tests than master");
+        assertThat(out.get("shrunk").asText()).contains("ran 8 of master's 20 tests (−60%)");
+        assertThat(out.get("checking").asText()).contains("Master: checking…").doesNotContain("master: checking…");
+        assertThat(out.get("after").asText()).isEqualTo("Master: no completed run found");
     }
 }

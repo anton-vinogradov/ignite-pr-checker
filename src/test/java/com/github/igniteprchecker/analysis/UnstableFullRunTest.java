@@ -189,6 +189,33 @@ class UnstableFullRunTest {
         assertThat(r.unstableSuites()).isEmpty();
     }
 
+    @Test
+    void aGreenFullRerunDropsTheCrashNote() {
+        chainWith(snapshots6(233, "TC_JVM_CRASH"), 233);
+        testFails();
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6, FINISHED_AT)).thenReturn(master(12, 100));
+        when(tc.latestSuiteRun(TOK, PR, SNAPSHOTS6)).thenReturn(Optional.of(greenSnapshots6(RERUN, 233)));
+
+        AnalysisResult r = analyze();
+
+        assertThat(r.unstableSuites()).isEmpty();
+        assertThat(r.brokenSuites()).isEmpty();
+        assertThat(r.shrunkSuites()).isEmpty();
+    }
+
+    @Test
+    void aGreenShortRerunKeepsTheCrashNoteWithoutMakingAShrunkSuite() {
+        chainWith(snapshots6(233, "TC_JVM_CRASH"), 233);
+        testFails();
+        when(tc.getBaseBranchHistory(TOK, TEST, SNAPSHOTS6, FINISHED_AT)).thenReturn(master(12, 100));
+        when(tc.latestSuiteRun(TOK, PR, SNAPSHOTS6)).thenReturn(Optional.of(greenSnapshots6(RERUN, 10)));
+
+        AnalysisResult r = analyze();
+
+        assertThat(r.unstableSuites()).extracting(BrokenSuite::suite).containsExactly(SNAPSHOTS6);
+        assertThat(r.shrunkSuites()).isEmpty();
+    }
+
     private ChainCollector.Chain collect() {
         return collector.collectForBuild(TOK, PR, CHAIN, Executors.newSingleThreadExecutor());
     }
@@ -245,5 +272,11 @@ class UnstableFullRunTest {
             null, null, null, null, new TcModel.BuildType(SNAPSHOTS6, "Snapshots 6"), null, null, null,
             new TcModel.ProblemOccurrences(List.of(new TcModel.ProblemOccurrence(problem, null))), null,
             new TcModel.TestOccurrences(tests, List.of()));
+    }
+
+    private static TcModel.Build greenSnapshots6(long id, int tests) {
+        return new TcModel.Build(id, "SUCCESS", "finished", "pull/" + PR + "/head", SNAPSHOTS6, null, null,
+            null, null, null, null, new TcModel.BuildType(SNAPSHOTS6, "Snapshots 6"), null, null, null,
+            null, null, new TcModel.TestOccurrences(tests, List.of()));
     }
 }

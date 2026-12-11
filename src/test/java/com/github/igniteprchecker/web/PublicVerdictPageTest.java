@@ -469,4 +469,30 @@ class PublicVerdictPageTest {
             "на момент анализа");
         assertThat(out.get("list").asText()).contains("/ignite?pr=13461&amp;lang=ru");
     }
+
+    @Test
+    void russianGuestsSeePluralHeadingsAndTranslatedCausesOnAReleaseBranch() throws Exception {
+        String catalog = Files.readString(Path.of("src/main/resources/static/ru.json"));
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT
+            + "page.route('/ru.json', { body: " + catalog + " });\n" + """
+            saved.targetBranch = 'ignite-2.19';
+            saved.brokenSuites = [{ suiteName: 'Snapshots 6', suiteBuildId: 9004, reason: 'JVM crash / out of memory' }];
+            saved.shrunkSuites = [{ suiteName: 'Tiny', suiteBuildId: 9005, reason: 'ran 8 of 20 tests on ignite-2.19' }];
+            saved.filtered = [
+                { name: 'Test A', reason: 'MASTER_FLAKY' },
+                { name: 'Test B', reason: 'MASTER_FAILING' },
+                { name: 'Test C', reason: 'MASTER_FAILURE' }
+            ];
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/ignite?pr=13575&lang=ru');
+            report({ text: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("text").asText()).contains(
+            "падение JVM / нехватка памяти",
+            "прогнала 8 тестов из 20 на ignite-2.19",
+            "Нестабильны на ignite-2.19 (1)",
+            "Стабильно падали на ignite-2.19 (1)",
+            "Тоже падали на ignite-2.19 (1)");
+    }
 }

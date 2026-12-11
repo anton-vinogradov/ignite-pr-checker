@@ -186,6 +186,7 @@ public class MergedVerdicts {
         merged(pr).ifPresent(m -> {
             write(new Merged(m.pr(), m.title(), m.mergedAt(), m.mergeCommit(), m.head(), m.keptAt(), TestVerdict.RULES,
                 verdict, false, false));
+            cache.publish(verdict);
             log.info("PR {}: completed its verdict at the merge with {} run(s) queued before it ({} blocker(s), "
                 + "{} to watch, {} filtered)", pr, verdict.runsAtMerge().size(), verdict.blockers().size(),
                 verdict.watch().size(), verdict.filtered().size());
@@ -281,8 +282,11 @@ public class MergedVerdicts {
     }
 
     private void keep(AnalysisResult r, GithubClient.PrOutcome outcome, boolean needsRecalculation) {
+        AnalysisResult archived = mergedAt(r, outcome.mergedAt());
         write(new Merged(r.prNumber(), outcome.title(), outcome.mergedAt(), outcome.mergeCommitSha(),
-            outcome.headSha(), System.currentTimeMillis(), TestVerdict.RULES, mergedAt(r, outcome.mergedAt()), true, needsRecalculation));
+            outcome.headSha(), System.currentTimeMillis(), TestVerdict.RULES, archived, true, needsRecalculation));
+        if (!needsRecalculation)
+            cache.publish(archived);
         kept.add(r.prNumber());
         runsDue.add(r.prNumber());
 

@@ -855,12 +855,13 @@ public class BlockerAnalyzer {
 
         List<ShrunkSuite> shortReruns = new ArrayList<>();
         List<BrokenSuite> broken = withoutHealed(suites, chainBroken, shortReruns, failedLookups, subject.read());
+        List<BrokenSuite> stillUnstable = withoutFullPass(suites, unstable, failedLookups, subject.read());
         List<CancelledSuite> cancelled = notRunSince(suites, chain, broken, shortReruns, failedLookups, subject.read());
         List<ShrunkSuite> shrunk = newestPerSuite(
             withFullRunsDropped(suites, chain.shrunkSuites(), failedLookups, subject.read()), shortReruns);
 
-        return new Judged(blockers, watch, filtered, unverified, broken, unstable, cancelled, shrunk, subject.read(),
-            failedLookups);
+        return new Judged(blockers, watch, filtered, unverified, broken, stillUnstable, cancelled, shrunk,
+            subject.read(), failedLookups);
     }
 
     /**
@@ -1086,6 +1087,36 @@ public class BlockerAnalyzer {
             }
             catch (RuntimeException e) {
                 // TC hiccup — better a possibly stale broken-suite entry than a silently healed one
+                failedLookups.add("latest run of " + s.suite(), e);
+            }
+            out.add(s);
+        }
+
+        return out;
+    }
+
+    /**
+     * An unstable suite already ran nearly all its tests with no blamed failure; a newer green full run drops the crash
+     * note, while a short debug run leaves the note in place rather than turning it into a shrunk-suite blocker.
+     */
+    private List<BrokenSuite> withoutFullPass(SuiteRuns suites, List<BrokenSuite> unstable,
+        FailedLookups failedLookups, RunsRead read) {
+        if (unstable.isEmpty())
+            return unstable;
+
+        List<BrokenSuite> out = new ArrayList<>();
+        for (BrokenSuite s : unstable) {
+            try {
+                Optional<TcModel.Build> last = suites.latest().apply(s.suite());
+                if (last.isPresent() && last.get().id() > s.suiteBuildId() && "SUCCESS".equals(last.get().status())) {
+                    int tests = last.get().testOccurrences() == null ? 0 : last.get().testOccurrences().count();
+                    if (ChainCollector.isFullRun(tests, s.baseline())) {
+                        read.note(s.suite(), s.suiteName(), last.get());
+                        continue;
+                    }
+                }
+            }
+            catch (RuntimeException e) {
                 failedLookups.add("latest run of " + s.suite(), e);
             }
             out.add(s);
