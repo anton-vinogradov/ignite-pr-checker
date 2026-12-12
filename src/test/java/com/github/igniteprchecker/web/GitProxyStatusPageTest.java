@@ -2,8 +2,10 @@ package com.github.igniteprchecker.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.igniteprchecker.Jackson2Defaults;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
@@ -102,5 +104,16 @@ class GitProxyStatusPageTest {
         assertThat(out.get("repos").asText()).contains("<svg onload=alert(2)>");
         assertThat(out.get("html").asText()).contains("&lt;img src=x onerror=alert(1)&gt;",
             "&lt;svg onload=alert(2)&gt;").doesNotContain("<img", "<svg");
+    }
+
+    @Test
+    void controllerRepositoryRecordSerializesTheSlugObjectExpectedByStatusPage() throws Exception {
+        String json = Jackson2Defaults.mapper().writeValueAsString(
+            new GitProxyStatusController.ProxyStatus(true, "caddy",
+                List.of(new GitProxyStatusController.Repository("ignite"))));
+
+        assertThat(json).contains("\"repositories\":[{\"slug\":\"ignite\"}]");
+        assertThat(new GitProxyStatusController().status())
+            .isEqualTo(new GitProxyStatusController.ProxyStatus(false, "none", List.of()));
     }
 }

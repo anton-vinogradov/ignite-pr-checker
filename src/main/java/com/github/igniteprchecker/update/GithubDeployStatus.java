@@ -89,8 +89,9 @@ public class GithubDeployStatus {
         JsonNode value = data.get(key);
         if (value == null || value.isNull())
             return null;
-        if (!value.isTextual())
+        if (!value.isString())
             throw new IllegalArgumentException("deployment field is not text");
-        return value.asText().isBlank() ? null : value.asText();
+        String text = value.stringValue();
+        return text.isBlank() ? null : text;
     }
 }

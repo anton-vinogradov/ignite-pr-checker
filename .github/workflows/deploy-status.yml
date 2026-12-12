@@ -85,7 +85,8 @@ jobs:
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
               run = json.load(event_file)["workflow_run"]
           if os.environ["GITHUB_REPOSITORY"] != REPO or not trusted(run):
-              raise SystemExit("Ignoring a workflow outside the production deployment boundary.")
+              print("Ignoring a workflow outside the production deployment boundary.")
+              raise SystemExit(0)
           run_id = run["id"]
           if type(run_id) is not int or run_id <= 0:
               raise ValueError("invalid workflow run ID")
@@ -108,7 +109,8 @@ jobs:
                      and pr.get("base", {}).get("ref") == "main"
                      and pr.get("base", {}).get("repo", {}).get("full_name") == REPO]
           if len(matches) != 1:
-              raise SystemExit("No unique merged PR for this commit; no PR status was written.")
+              print("No unique merged PR for this commit; no PR status was written.")
+              raise SystemExit(0)
           pr_number = matches[0]["number"]
           if type(pr_number) is not int or pr_number <= 0:
               raise ValueError("invalid merged PR number")

@@ -132,7 +132,14 @@ public class UpdateService {
 
     private static int numeric(String part) {
         String digits = part.replaceAll("\\D.*$", "");
-        return digits.isEmpty() ? 0 : Integer.parseInt(digits);
+        if (digits.isEmpty())
+            return 0;
+        try {
+            return Integer.parseInt(digits);
+        }
+        catch (NumberFormatException e) {
+            return Integer.MAX_VALUE;
+        }
     }
 
     /**
@@ -159,7 +166,7 @@ public class UpdateService {
     }
 
     private String baseVersion() {
-        return currentVersion.replace("-SNAPSHOT", "");
+        return currentVersion.replaceFirst("-.*$", "");
     }
 
     private void scheduleRestart() {

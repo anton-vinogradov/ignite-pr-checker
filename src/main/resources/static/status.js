@@ -305,8 +305,10 @@ function renderGitProxy(proxy) {
     const names = { ignite: 'Ignite', 'ignite-python-thin-client': 'Python', 'ignite-php-thin-client': 'PHP',
         'ignite-nodejs-thin-client': 'Node.js', 'ignite-release': T('Ignite release'),
         'ignite-extensions': T('Ignite extensions') };
-    $('proxyRepos').innerHTML = proxy.repositories.map(repo =>
-        `<div class="proxy-repo"><strong>${esc(names[repo.slug] || repo.slug)}</strong></div>`).join('');
+    $('proxyRepos').innerHTML = proxy.repositories.map(repo => {
+        const slug = typeof repo === 'string' ? repo : repo.slug;
+        return `<div class="proxy-repo"><strong>${esc(names[slug] || slug)}</strong></div>`;
+    }).join('');
 }
 
 async function tickGitProxy() {

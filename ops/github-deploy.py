@@ -9,9 +9,10 @@ import re
 import subprocess
 import tempfile
 import time
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 REPO = "anton-vinogradov/ignite-pr-checker"
@@ -20,6 +21,8 @@ BUILD_JOB = "Publish deploy candidate"
 ASSET = "ignite-pr-checker.jar"
 SERVICE = "ignite-pr-checker.service"
 MAX_JAR = 128 * 1024 * 1024
+MAX_JSON = 1024 * 1024
+BUILD_INFO_PATHS = ("META-INF/build-info.properties", "BOOT-INF/classes/META-INF/build-info.properties")
 IN_PROGRESS = {"downloading", "starting"}
 
 
@@ -60,14 +63,59 @@ def write_json(path, value):
         Path(name).unlink(missing_ok=True)
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, url):
+        return None
+
+
+JSON_OPENER = build_opener(NoRedirect)
+
+
 def get_json(url, timeout=15):
     request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "ignite-pr-checker-deploy"})
-    with urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read(1024 * 1024))
+    with JSON_OPENER.open(request, timeout=timeout) as response:
+        raw = response.read(MAX_JSON + 1)
+    if len(raw) > MAX_JSON:
+        raise ValueError("JSON response exceeds size limit")
+    return json.loads(raw)
 
 
 def identity(status):
+    if not isinstance(status, dict):
+        return {}
     return {key: status.get(key) for key in ("version", "commit", "dirty")}
+
+
+def jar_identity(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_uid != os.geteuid():
+        return {}
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = set(archive.namelist())
+            entry = next((candidate for candidate in BUILD_INFO_PATHS if candidate in names), None)
+            if entry is None or archive.getinfo(entry).file_size > 64 * 1024:
+                return {}
+            raw = archive.read(entry)
+    except (OSError, zipfile.BadZipFile):
+        return {}
+    if len(raw) > 64 * 1024:
+        return {}
+    props = {}
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "!")):
+            continue
+        key, sep, value = stripped.partition("=")
+        if sep:
+            props[key.strip()] = value.strip()
+    version = props.get("build.version")
+    if not version:
+        return {}
+    return {
+        "version": version,
+        "commit": props.get("build.commit") or None,
+        "dirty": props.get("build.dirty", "").lower() == "true",
+    }
 
 
 class Deployer:
@@ -211,7 +259,13 @@ class Deployer:
             return
         if not self.state:
             self.report("idle")
-        run = self.latest()
+        try:
+            run = self.latest()
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"Could not read the latest Deploy run: {error}", flush=True)
+            if not self.state.get("runNumber"):
+                self.finish("failed", "download-failed")
+            return
         if run is None:
             return
         order = (run["run_number"], run["run_attempt"])
@@ -240,8 +294,8 @@ class Deployer:
             if self.state["state"] == "failed":
                 self.downloaded.unlink(missing_ok=True)
 
-        previous = self.live()
-        if not previous.get("version") or not self.jar.is_file() or self.jar.is_symlink():
+        previous = jar_identity(self.jar)
+        if not previous.get("version"):
             self.downloaded.unlink(missing_ok=True)
             self.finish("failed", "service-unavailable")
             return

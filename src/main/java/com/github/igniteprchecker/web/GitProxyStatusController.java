@@ -12,5 +12,7 @@ public class GitProxyStatusController {
         return new ProxyStatus(false, "none", List.of());
     }
 
-    public record ProxyStatus(boolean enabled, String engine, List<String> repositories) { }
+    public record ProxyStatus(boolean enabled, String engine, List<Repository> repositories) { }
+
+    public record Repository(String slug) { }
 }

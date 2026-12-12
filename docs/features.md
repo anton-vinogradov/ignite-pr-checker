@@ -835,7 +835,7 @@ There `/run-all` runs the client suite listed below.
   `/run-all` again once the Ignite change is in master.
 - A new `/run-all` cancels your run of the suite in this PR that is queued or running, and its auto re-run. **Run**
   on the page does the same once you confirm. When TeamCity has no such suite or refuses the run, the reply says so.
-- The **PR commands** card on the status page names Ignite and all three client repositories.
+- The **PR commands** card on the status page names Ignite, all three client repositories and Ignite Extensions.
 
 ## The master board (`/master.html`)
 

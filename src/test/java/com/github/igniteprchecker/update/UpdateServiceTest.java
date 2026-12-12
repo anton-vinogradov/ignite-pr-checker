@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 
 import com.github.igniteprchecker.config.UpdateProperties;
 import com.github.igniteprchecker.github.GithubClient;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
 import java.util.concurrent.BlockingQueue;
@@ -31,6 +32,30 @@ class UpdateServiceTest {
         assertFalse(UpdateService.isNewer("0.1.1", "0.1.1"));
         assertFalse(UpdateService.isNewer("0.1.0", "0.1.0"));
         assertFalse(UpdateService.isNewer("0.1.1", "0.1.2")); // dev build already ahead of the last release
+    }
+
+    @Test
+    void oversizedVersionSegmentsDoNotFailComparison() {
+        assertTrue(UpdateService.isNewer("999999999999.0.0", "2.0.0"));
+        assertFalse(UpdateService.isNewer("2.0.0", "999999999999.0.0"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deploySuffixClearsAStaleFailureForTheSameBaseRelease(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("update-failed"),
+            "2.0.0\t2026-12-12T00:00:00Z\tGitHub did not describe release v2.0.0\n");
+        GithubClient github = mock(GithubClient.class);
+        when(github.latestReleaseTag()).thenReturn("2.0.0");
+        ObjectProvider<BuildProperties> build = mock(ObjectProvider.class);
+        Properties info = new Properties();
+        info.setProperty("version", "2.0.0-deploy.26");
+        when(build.getIfAvailable()).thenReturn(new BuildProperties(info));
+        UpdateService update = new UpdateService(new UpdateProperties(true, dir.resolve("app.jar").toString()),
+            github, build, code -> { });
+
+        assertThat(update.status().updateAvailable()).isFalse();
+        assertThat(update.status().updateFailed()).isNull();
     }
 
     /**

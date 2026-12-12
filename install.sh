@@ -54,6 +54,11 @@ install -d -o root -g root -m 755 "$APP_DIR"
 for dir in cache update dumps logs; do
     if [ -L "$APP_DIR/$dir" ]; then rm -f "$APP_DIR/$dir"; fi
 done
+if [ -L "$APP_DIR/.deploy.lock" ]; then rm -f "$APP_DIR/.deploy.lock"; fi
+exec 9>>"$APP_DIR/.deploy.lock"
+flock -n 9 || die "another deployment is in progress"
+{ [ ! -e "$APP_DIR/.github-deploy.pending.json" ] && [ ! -L "$APP_DIR/.github-deploy.pending.json" ]; } \
+    || die "GitHub Deploy has an unfinished update"
 rm -f "$APP_DIR/app.jar.new" "$APP_DIR/update-failed" "$APP_DIR/.update-requested"
 install -d -o prc  -g prc  -m 700 "$APP_DIR/cache"
 # Where the service asks for an update; update.sh reads it as root.
@@ -235,13 +240,20 @@ UPDATE
 chown root:root "$APP_DIR/update.sh"
 chmod 755 "$APP_DIR/update.sh"
 
-# 5. the latest release, through update.sh
-LATEST="$(curl -fsSL -m 30 -H 'Accept: application/vnd.github+json' \
-    "https://api.github.com/repos/${REPO}/releases/latest" \
-    | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)"
-[ -n "$LATEST" ] || die "could not find the latest release of $REPO"
-log "installing v$LATEST ..."
-"$APP_DIR/update.sh" "$LATEST" || die "v$LATEST was not installed"
+# 5. the latest release, through update.sh (unless GitHub Deploy manages app.jar)
+GITHUB_DEPLOY_CONF="${GITHUB_DEPLOY_CONF:-/etc/systemd/system/${SERVICE}.service.d/github-deploy.conf}"
+LATEST=""
+if [ -f "$GITHUB_DEPLOY_CONF" ] && [ -f "$APP_DIR/app.jar" ] && [ ! -L "$APP_DIR/app.jar" ]; then
+    log "GitHub Deploy manages $APP_DIR/app.jar; keeping the deployed JAR"
+else
+    LATEST="$(curl -fsSL -m 30 -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/${REPO}/releases/latest" \
+        | grep -oE '"tag_name": *"[^"]*"' | head -n 1 \
+        | sed -n 's/^"tag_name": *"v\{0,1\}\([^"]*\)"$/\1/p')"
+    [ -n "$LATEST" ] || die "could not find the latest release of $REPO"
+    log "installing v$LATEST ..."
+    "$APP_DIR/update.sh" "$LATEST" || die "v$LATEST was not installed"
+fi
 
 # 6. run.sh: starts the service as its user, after update.sh.
 rm -f "$APP_DIR/run.sh"
@@ -311,23 +323,31 @@ systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null 2>&1 || true
 systemctl restart "$SERVICE"
 
-setting() { sed -n "s/^$1=//p" "$ETC_DIR/env" | tail -n 1; }
+setting() {
+    sed -n "s/^$1=//p" "$ETC_DIR/env" | tail -n 1 \
+        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
 ADDR="$(setting SERVER_ADDRESS)"
-case "$ADDR" in ''|0.0.0.0|::) ADDR=127.0.0.1 ;; esac
+case "$ADDR" in ''|0.0.0.0|::|'[::]') ADDR=127.0.0.1 ;; esac
+case "$ADDR" in *:* ) case "$ADDR" in \[*\] ) ;; * ) ADDR="[$ADDR]" ;; esac ;; esac
 PORT="$(setting SERVER_PORT)"
 RUNNING=""
 for _ in $(seq 1 30); do
     sleep 2
-    RUNNING="$(curl -fsS -m 5 "http://$ADDR:${PORT:-8080}/api/status" 2>/dev/null \
+    RUNNING="$(curl -gfsS -m 5 "http://$ADDR:${PORT:-8080}/api/status" 2>/dev/null \
         | sed -n 's/^{"version":"\([^"]*\)".*/\1/p')" || true
-    [ "$RUNNING" = "$LATEST" ] && break
+    if [ -n "$LATEST" ]; then
+        [ "$RUNNING" = "$LATEST" ] && break
+    else
+        [ -n "$RUNNING" ] && break
+    fi
 done
-if [ "$RUNNING" != "$LATEST" ]; then
+if { [ -n "$LATEST" ] && [ "$RUNNING" != "$LATEST" ]; } || [ -z "$RUNNING" ]; then
     systemctl --no-pager --lines=20 status "$SERVICE" || true
-    die "v$LATEST did not answer on http://$ADDR:${PORT:-8080} within 60 s (answering: ${RUNNING:-nothing});" \
+    die "${LATEST:+v$LATEST }${LATEST:-$SERVICE }did not answer on http://$ADDR:${PORT:-8080} within 60 s (answering: ${RUNNING:-nothing});" \
         "see journalctl -u $SERVICE"
 fi
-log "v$RUNNING answers on http://$ADDR:${PORT:-8080}"
+log "${LATEST:+v}$RUNNING answers on http://$ADDR:${PORT:-8080}"
 
 if [ -z "$(setting APP_PUBLIC_URL)" ]; then
     cat <<NEXT

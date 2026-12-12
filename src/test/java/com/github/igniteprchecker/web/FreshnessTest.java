@@ -126,4 +126,27 @@ class FreshnessTest {
 
         assertThat(config.config()).containsEntry("refreshAfterSeconds", 300);
     }
+
+    @Test
+    void nonHttpTeamcityUrlProducesNoBuildLink() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/config', { body: { teamcityUrl: 'javascript:alert(1)' } });
+            await page.load('?pr=13575');
+            report({ html: page.el('freshText').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).doesNotContain("javascript:", "<a ");
+    }
+
+    @Test
+    void quotesInTeamcityUrlAreEscapedInBuildHref() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/config', { body: { teamcityUrl: 'https://ci2.example/" onclick="alert(1)/' } });
+            await page.load('?pr=13575');
+            report({ html: page.el('freshText').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).contains("&quot; onclick=&quot;alert(1)/build/")
+            .doesNotContain("\" onclick=\"");
+    }
 }

@@ -734,11 +734,13 @@ async function loadConfig() {
         if (cfg.refreshAfterSeconds >= 0) refreshAfterMs = cfg.refreshAfterSeconds * 1000;
         if (cfg.runAllSuites > 0) runAllSuites = cfg.runAllSuites;
         paintRunRow();
-        const base = cfg.teamcityUrl.endsWith('/') ? cfg.teamcityUrl : cfg.teamcityUrl + '/';
-        tcBase = base;
-        paintBaselineNotice();
-        $('tokenLink').href = base + 'profile.html?item=accessTokens';
-        $('registerLink').href = base;
+        if (typeof cfg.teamcityUrl === 'string' && /^https?:\/\//i.test(cfg.teamcityUrl)) {
+            const base = cfg.teamcityUrl.endsWith('/') ? cfg.teamcityUrl : cfg.teamcityUrl + '/';
+            tcBase = base;
+            paintBaselineNotice();
+            $('tokenLink').href = base + 'profile.html?item=accessTokens';
+            $('registerLink').href = base;
+        }
         if (!$('loginView').classList.contains('hidden')) paintLoginPr();
         if (typeof cfg.starCount === 'number' && cfg.starCount >= 0)
             $('starCount').textContent = cfg.starCount; // always show the project's star count, incl. 0
@@ -2466,7 +2468,7 @@ function renderShrunk(el, suites) {
     el.innerHTML = suites.map(s => {
         const url = tcBase && s.suiteBuildId ? `${tcBase}buildConfiguration/${encodeURIComponent(s.suite)}/${s.suiteBuildId}` : '';
         const head = esc(s.suiteName || s.suite)
-            + (url ? `<a class="ext" href="${url}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '');
+            + (url ? `<a class="ext" href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '');
         const btns = suiteRowActs(s.suite, above);
         const target = customTarget(lastResult?.targetBranch);
         return `<li><div class="suite-head"><span class="suite-name">${head}${suiteAiBtn(s, 'shrunk')}`
@@ -2574,7 +2576,7 @@ function renderTrend(history) {
         const tip = T`RunAll ${h.buildId}${day}: ${h.blockers} blocker${h.blockers === 1 ? '' : 's'}`
             + (h.brokenSuites ? T`, ${h.brokenSuites} broken suite${h.brokenSuites === 1 ? '' : 's'}` : '');
         const href = tcBase ? `${tcBase}build/${h.buildId}` : '#';
-        return `<a class="${clean ? 'clean' : ''}" style="--h:${hpx}px" href="${href}" target="_self" rel="noopener" title="${esc(tip)}"></a>`;
+        return `<a class="${clean ? 'clean' : ''}" style="--h:${hpx}px" href="${esc(href)}" target="_self" rel="noopener" title="${esc(tip)}"></a>`;
     }).join('');
     return true;
 }
@@ -2593,7 +2595,7 @@ function deltaText(d) {
     if (d.persisting) parts.push(T`${d.persisting} still blocking`);
     if (!parts.length) return '';
     const prev = tcBase
-        ? `<a href="${tcBase}build/${d.prevBuildId}" target="_self" rel="noopener" title="${T('Open the previous RunAll build in TeamCity')}">${T('previous RunAll')}</a>`
+        ? `<a href="${esc(tcBase + 'build/' + d.prevBuildId)}" target="_self" rel="noopener" title="${T('Open the previous RunAll build in TeamCity')}">${T('previous RunAll')}</a>`
         : T('previous RunAll');
     return T`Blockers since the ${prev}: ${parts.join(' · ')}`;
 }
@@ -2840,10 +2842,10 @@ function suitesRanLabel(res) {
 function renderFreshness(res) {
     const build = T`RunAll build ${esc(res.buildId)}`;
     const buildLabel = res.repo ? clientRunLabel(res) : tcBase
-        ? `<a href="${tcBase}build/${res.buildId}" target="_self" rel="noopener" title="${T('Open this RunAll build in TeamCity')}">${build}</a>` : build;
+        ? `<a href="${esc(tcBase + 'build/' + res.buildId)}" target="_self" rel="noopener" title="${T('Open this RunAll build in TeamCity')}">${build}</a>` : build;
     const liveTag = res.live
         ? ' · ' + (res.liveBuildId && tcBase
-            ? `<a class="live-tag" href="${tcBase}build/${res.liveBuildId}" target="_self" rel="noopener" title="${T('Includes results from a RunAll that is still running — click to open that run in TeamCity')}">${T('● includes an unfinished run')}</a>`
+            ? `<a class="live-tag" href="${esc(tcBase + 'build/' + res.liveBuildId)}" target="_self" rel="noopener" title="${T('Includes results from a RunAll that is still running — click to open that run in TeamCity')}">${T('● includes an unfinished run')}</a>`
             : `<span class="live-tag" title="${T('Includes results from a RunAll that is still running — failures from the suites that did finish are folded in')}">${T('● includes an unfinished run')}</span>`)
         : '';
     const target = customTarget(res.targetBranch);
@@ -4273,7 +4275,7 @@ function renderList(el, tests, withReason, above, oneRunSaid = false) {
     el.innerHTML = [...groups.values()].map(g => {
         const newest = runUrlOf(g.btId, g.buildId);
         const head = esc(g.name)
-            + (newest ? `<a class="ext" href="${newest}" target="_self" rel="noopener" title="${T('Open the newest run of this suite in TeamCity.')}">TC</a>` : '');
+            + (newest ? `<a class="ext" href="${esc(newest)}" target="_self" rel="noopener" title="${T('Open the newest run of this suite in TeamCity.')}">TC</a>` : '');
         const byReason = withReason ? reasonGroups(g.items, oneRunSaid) : [['', g.items]];
         const shared = byReason.length === 1 && byReason[0][0] ? `<li class="reason-head">${esc(tr(byReason[0][0]))}</li>` : '';
         const rows = byReason.map(([reason, items]) => {
@@ -4312,7 +4314,7 @@ function shownReason(t, oneRunSaid) {
 }
 
 function runUrlOf(btId, buildId) {
-    return btId && buildId ? `${tcBase}buildConfiguration/${encodeURIComponent(btId)}/${buildId}` : '';
+    return tcBase && btId && buildId ? `${tcBase}buildConfiguration/${encodeURIComponent(btId)}/${buildId}` : '';
 }
 
 // A test's run in its suite's build, opened at the test on the Tests tab; '' when the build is not known.
@@ -4334,7 +4336,7 @@ function testRunUrl(btId, t) {
 function testRow(t, btId, withReason, own, oneRunSaid, grouped = false) {
     const testUrl = testRunUrl(btId, t);
     const tc = testUrl
-        ? `<a class="ext" href="${testUrl}" target="_self" rel="noopener" title="${T('Open this test in TeamCity.')}">TC</a>` : '';
+        ? `<a class="ext" href="${esc(testUrl)}" target="_self" rel="noopener" title="${T('Open this test in TeamCity.')}">TC</a>` : '';
     const verdict = t.blocker ? (t.reason ? 'BLOCKER — ' + t.reason : 'BLOCKER')
         : t.watch ? 'RECENTLY STARTED FAILING — too few runs of this code to tell a break from a flake'
         : (t.reason ? 'FILTERED (' + t.reason + ')' : 'failing test');
@@ -4372,7 +4374,7 @@ async function aiFixPrompt(btn) {
     const kind = failure.details ? inEnglish(() => kindLabel(failure.kind, failedEveryCodeRun(btn.dataset.samecode)))
         : null;
     const platform = platformOf(btn.dataset.suite, btn.dataset.name);
-    const runUrl = btn.dataset.buildid > 0
+    const runUrl = tcBase && btn.dataset.buildid > 0
         ? `${tcBase}buildConfiguration/${encodeURIComponent(btn.dataset.suite)}/${btn.dataset.buildid}` : '';
     const prompt = aiPromptText({
         title: `Fix a failing test in Apache Ignite (${LANGUAGE[platform]}).`,
