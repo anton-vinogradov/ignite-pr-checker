@@ -508,9 +508,28 @@ class SuiteFixServiceTest {
         verify(standing, never()).dropGhToken(anyString());
     }
 
+    /** A fine-grained token lacking write access to the author's own fork gets specific fork permission advice. */
+    @Test
+    void aTokenThatMayNotPushToOwnForkTellsWhichPermissionIsMissing() {
+        when(github.commitFiles(any(), any(), any(), any(), anyMap(), any()))
+            .thenThrow(HttpClientErrorException.create(HttpStatus.FORBIDDEN, "Resource not accessible by personal"
+                + " access token", null, null, null));
+
+        service.sweep();
+
+        verify(standing, never()).dropGhToken(anyString());
+        assertThat(comment()).contains("Suites were picked, but the commit failed: your fine-grained GitHub token may"
+            + " not push to `alice/ignite` (403): give it access to `alice/ignite` under Only select repositories and"
+            + " set Repository permissions → Contents to Read and write. Nothing was pushed:");
+    }
+
     /** A fine-grained token given only the author's own fork cannot push to a PR of another repo's branch. */
     @Test
-    void aTokenThatMayNotPushThereIsSaidSo() {
+    void aTokenThatMayNotPushToAnotherRepoIsSaidSo() {
+        when(github.prHead(PR)).thenReturn(new GithubClient.PrHead("alice", "other/ignite", "IGNITE-29000", HEAD));
+        when(github.filesUnder("other/ignite", HEAD, ROOT)).thenReturn(new GithubClient.Tree(List.of(
+            new GithubClient.Tree.File(UTIL, 400)), false));
+        when(github.rawFileUpTo(eq("other/ignite"), eq(HEAD), eq(UTIL), anyInt())).thenReturn(Optional.of(UTIL_SUITE));
         when(github.commitFiles(any(), any(), any(), any(), anyMap(), any()))
             .thenThrow(HttpClientErrorException.create(HttpStatus.FORBIDDEN, "Resource not accessible by personal"
                 + " access token", null, null, null));
@@ -519,7 +538,8 @@ class SuiteFixServiceTest {
 
         verify(standing, never()).dropGhToken(anyString());
         assertThat(comment()).contains("Suites were picked, but the commit failed: your GitHub token may not push to"
-            + " `alice/ignite` (403): a fine-grained token reaches only the repositories it was given. Nothing was"
+            + " `other/ignite` (403): a fine-grained token reaches only the repositories it was given; a PR from a"
+            + " branch of the repo itself or of someone else's fork needs a classic one with public_repo. Nothing was"
             + " pushed:");
     }
 
@@ -603,6 +623,24 @@ class SuiteFixServiceTest {
 
         verify(github, never()).appEdit(anyInt(), any(), eq(4242L), anyString());
         verify(github, never()).appComment(anyInt(), any(), anyString());
+    }
+
+    /** A restart mid-attempt must not keep an unfinished report==null placeholder that blocks retrying the commit. */
+    @Test
+    void anUnfinishedAttemptPlaceholderIsRetriedAfterRestart(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve(service.fileName());
+        Files.writeString(file, """
+            {"attempts": [{"pr": %d, "head": "%s", "at": %d, "user": "alice", "added": [], "followed": false,
+              "app": true}], "pushed": 0}
+            """.formatted(PR, HEAD, now.get() - MINUTE));
+        service.loadFrom(file);
+
+        assertThat(service.stats()).containsEntry("attempts", 0);
+        service.sweep();
+
+        verify(github).commitFiles(eq("gh-pat"), eq("alice/ignite"), eq("IGNITE-29000"), eq(HEAD), anyMap(),
+            anyString());
+        assertThat(service.stats()).containsEntry("pushed", 1).containsEntry("attempts", 1);
     }
 
     private void sweepEvery5MinutesFor(long ms) {

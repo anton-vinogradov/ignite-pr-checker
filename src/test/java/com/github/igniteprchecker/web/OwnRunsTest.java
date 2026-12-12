@@ -69,6 +69,11 @@ class OwnRunsTest {
 
     private volatile String queuedBody = "{\"id\":1,\"state\":\"queued\",\"buildTypeId\":\"RunAll\"}";
 
+    private volatile String build201Rev;
+
+    private final java.util.concurrent.atomic.AtomicInteger build201RevReads =
+        new java.util.concurrent.atomic.AtomicInteger();
+
     private HttpServer server;
 
     private MockMvc mvc;
@@ -299,6 +304,28 @@ class OwnRunsTest {
         verify(github, times(2)).prHeadSha(13575);
     }
 
+    /** A freshly started build whose revision TeamCity has not resolved yet is asked again on the next poll, then cached. */
+    @Test
+    void runningBuildWithoutInitialRevisionIsRequeriedAndThenCached() throws Exception {
+        when(github.prHeadSha(13575)).thenReturn(HEAD);
+
+        as("alice", get("/api/runs"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].buildId").value(201))
+            .andExpect(jsonPath("$[0].rev").doesNotExist());
+        assertThat(build201RevReads.get()).isEqualTo(1);
+
+        build201Rev = HEAD;
+        as("alice", get("/api/runs"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].rev").value(HEAD.substring(0, 7)))
+            .andExpect(jsonPath("$[0].onHead").value(true));
+        as("alice", get("/api/runs"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].rev").value(HEAD.substring(0, 7)));
+        assertThat(build201RevReads.get()).isEqualTo(2);
+    }
+
     private void proxied() {
         configureProxy(true);
         when(github.prHeadSha(13575)).thenReturn(HEAD);
@@ -337,6 +364,11 @@ class OwnRunsTest {
                 + build(305, "queued", "Cache", "bob") + "]}";
         else if (path.equals("/app/rest/users/current"))
             body = "{\"username\":\"alice\"}";
+        else if (path.equals("/app/rest/builds/id:201") && query.contains("revisions(revision(version))")) {
+            build201RevReads.incrementAndGet();
+            body = build201Rev == null ? "{}"
+                : "{\"revisions\":{\"revision\":[{\"version\":\"" + build201Rev + "\"}]}}";
+        }
         else
             body = "{}";
 

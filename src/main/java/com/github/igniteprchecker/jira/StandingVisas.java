@@ -419,8 +419,11 @@ public class StandingVisas implements SnapshotCache {
                 return Optional.of(new Refusal("github", "this token is of @" + login.login() + ", the checker's own"
                     + " GitHub account — paste a token of your own account"));
             }
+            List<String> repos = owner != null && login != null
+                && CommitTokens.isFineGrained(offeredGh, owner.scopes())
+                ? github.tokenRepos(offeredGh).orElse(null) : null;
             Optional<String> tooMuch = owner == null ? Optional.empty()
-                : CommitTokens.refusal(offeredGh, owner.scopes());
+                : CommitTokens.refusal(offeredGh, owner.scopes(), repos);
             if (tooMuch.isPresent()) {
                 log.info("GitHub token offered for {} not kept: {}", username, tooMuch.get());
 
@@ -428,7 +431,7 @@ public class StandingVisas implements SnapshotCache {
             }
             if (login != null)
                 ghCred = new Credential(codec.encryptString(offeredGh), 0,
-                    CommitTokens.note(offeredGh, owner.scopes()));
+                    CommitTokens.note(offeredGh, owner.scopes(), repos));
             else if (fresh || stored == null) {
                 if (unchecked)
                     return Optional.of(Refusal.unchecked("GitHub"));
@@ -1549,9 +1552,12 @@ public class StandingVisas implements SnapshotCache {
         if (e == null)
             return 0;
 
-        PendingCommits.Ahead ahead = head.equals(res.revision()) ? null
+        String sha = res.revision() != null ? res.revision()
+            : tc.prBuildRevision(actor.tcToken(), pr, buildId).orElse(null);
+        PendingCommits.Ahead ahead = sha == null || head.equals(sha) ? null
             : pending.movedSince(actor.tcToken(), pr, buildId, n -> head, () -> true);
-        String sha = ahead == null ? head : ahead.builtRevision();
+        if (ahead != null)
+            sha = ahead.builtRevision();
         if (res.revision() != null && !res.revision().equals(sha))
             return 0;
 

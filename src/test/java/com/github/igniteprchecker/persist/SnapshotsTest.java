@@ -32,9 +32,10 @@ class SnapshotsTest {
     }
 
     @Test
-    void aValueThatCannotBeWrittenIsAnIoException(@TempDir Path dir) {
+    void aValueThatCannotBeWrittenIsAnIoExceptionAndLeavesNoTempFile(@TempDir Path dir) {
         assertThatThrownBy(() -> Snapshots.writeAtomic(Jackson2Defaults.mapper(), dir.resolve("state.json"),
             new Broken("x"))).isInstanceOf(IOException.class).hasMessageContaining("cannot say");
         assertThat(dir.resolve("state.json")).doesNotExist();
+        assertThat(dir.resolve("state.json.tmp")).doesNotExist();
     }
 }

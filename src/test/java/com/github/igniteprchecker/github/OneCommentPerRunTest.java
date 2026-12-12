@@ -115,7 +115,7 @@ class OneCommentPerRunTest {
     void theAutofixNoteGoesIntoTheVerdictCommentAndTheStoryGoes() {
         standing.change("author", "tc-a", null, "gh-pat", new StandingVisas.OptionChange(null, null, true, true,
             null));
-        when(styleFix.fixForCommand(eq(PR), any(), eq("Author"))).thenReturn(NOTE);
+        when(styleFix.fixCommand(eq(PR), any(), eq("Author"))).thenReturn(StyleFixService.CommandFix.noteOnly(NOTE));
         command();
         settled(this::verdictLanded);
         ArgumentCaptor<String> comments = ArgumentCaptor.forClass(String.class);

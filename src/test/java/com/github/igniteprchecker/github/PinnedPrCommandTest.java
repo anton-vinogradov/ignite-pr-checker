@@ -95,7 +95,7 @@ class PinnedPrCommandTest {
         commands.poll();
 
         verify(github).appComment(eq(PR), eq("author"), contains("https://ci2.example/viewLog.html?buildId=123"));
-        verify(style, never()).fixForCommand(anyInt(), any(), anyString());
+        verify(style, never()).fixCommand(anyInt(), any(), anyString());
         verify(tc, never()).cancelOwnRunAllChains(anyString(), anyInt(), anyString());
         verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
         verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
@@ -110,12 +110,29 @@ class PinnedPrCommandTest {
 
         InOrder order = inOrder(style, github, tc);
         order.verify(github).prTarget(PR);
-        order.verify(style).fixForCommand(eq(PR), any(), eq("Author"));
+        order.verify(style).fixCommand(eq(PR), any(), eq("Author"));
         order.verify(github).prTarget(PR);
         verify(tc, times(1)).pendingBaseline("tc", "master");
         order.verify(tc).cancelOwnRunAllChains("tc", PR, "author");
         order.verify(tc).queuePinned("tc", new PinnedRun("RunAll", "pull/13800/head",
             List.of(PinnedRun.Pin.forRoot("GitHubApacheIgnite", "refs/pull/13800/head", HEAD)), Map.of()), false,
+            "Triggered by Ignite PR Checker");
+    }
+
+    /** GitHub updates pulls/{pr}.head.sha asynchronously after git/refs/heads/{branch}: pin the commit just pushed. */
+    @Test
+    void autofixCommitIsPinnedEvenBeforeGithubUpdatesThePullRequestHead() {
+        commands = commands(true);
+        String fixed = "b".repeat(40);
+        when(style.fixCommand(eq(PR), any(), eq("Author")))
+            .thenReturn(new StyleFixService.CommandFix("🎨 _Checkstyle autofix_", HEAD, fixed));
+        when(github.prTarget(PR)).thenReturn(new GithubClient.PrTarget("master", HEAD),
+            new GithubClient.PrTarget("master", HEAD));
+
+        commands.poll();
+
+        verify(tc).queuePinned("tc", new PinnedRun("RunAll", "pull/13800/head",
+            List.of(PinnedRun.Pin.forRoot("GitHubApacheIgnite", "refs/pull/13800/head", fixed)), Map.of()), false,
             "Triggered by Ignite PR Checker");
     }
 
@@ -130,7 +147,7 @@ class PinnedPrCommandTest {
 
         commands.poll();
 
-        verify(style).fixForCommand(eq(PR), any(), eq("Author"));
+        verify(style).fixCommand(eq(PR), any(), eq("Author"));
         verify(github).appComment(eq(PR), eq("author"), contains("ignite-2.19"));
         verify(tc, never()).cancelOwnRunAllChains(anyString(), anyInt(), anyString());
         verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
@@ -146,7 +163,7 @@ class PinnedPrCommandTest {
 
         commands.poll();
 
-        verify(style).fixForCommand(eq(PR), any(), eq("Author"));
+        verify(style).fixCommand(eq(PR), any(), eq("Author"));
         verify(tc, never()).cancelOwnRunAllChains(anyString(), anyInt(), anyString());
         verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
     }
@@ -157,7 +174,7 @@ class PinnedPrCommandTest {
         commands.poll();
 
         InOrder order = inOrder(style, tc);
-        order.verify(style).fixForCommand(eq(PR), any(), eq("Author"));
+        order.verify(style).fixCommand(eq(PR), any(), eq("Author"));
         order.verify(tc).cancelOwnRunAllChains("tc", PR, "author");
         order.verify(tc).triggerRunAll("tc", PR, false);
         verify(github, never()).prHeadSha(anyInt());

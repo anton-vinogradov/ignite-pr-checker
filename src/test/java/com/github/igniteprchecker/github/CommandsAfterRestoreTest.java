@@ -97,7 +97,7 @@ class CommandsAfterRestoreTest {
         runAll(1L);
 
         verify(tc).triggerRunAll(eq("tc-2"), eq(PR), anyBoolean());
-        verify(styleFix, never()).fixForCommand(anyInt(), any(), anyString());
+        verify(styleFix, never()).fixCommand(anyInt(), any(), anyString());
         verify(github).appComment(eq(PR), eq("author"), contains("🎨 _Fix checkstyle before my commanded runs waits"
             + " for your GitHub token for commits: the checker's state was restored from a backup older than 2 days,"
             + " which keeps no tokens. Save the token in ⚙ at https://checker.example again._"));

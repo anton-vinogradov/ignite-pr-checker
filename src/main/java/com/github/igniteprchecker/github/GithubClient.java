@@ -121,6 +121,43 @@ public class GithubClient implements SnapshotCache {
     }
 
     /**
+     * The repositories a fine-grained token was given access to (up to 100), by {@code owner/name}; an empty list when
+     * GitHub says the token has no repository access (such as GitHub's default "Public Repositories" mode, which has
+     * no repository permissions at all and answers 403 to {@code GET /user/repos}); {@link Optional#empty()} when
+     * GitHub could not say (outage, rate limit).
+     */
+    public Optional<List<String>> tokenRepos(String pat) {
+        try {
+            List<?> list = recordedAsUser("repos", () -> {
+                try {
+                    return patGet(pat, props.apiUrl() + "/user/repos?per_page=100").body(List.class);
+                }
+                catch (RestClientResponseException e) {
+                    if (e.getStatusCode().value() == 403 && !rateLimited(e))
+                        return List.of();
+
+                    throw e;
+                }
+            });
+            if (list == null)
+                return Optional.empty();
+
+            List<String> names = new java.util.ArrayList<>();
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> m && m.get("full_name") instanceof String name && !name.isBlank())
+                    names.add(name);
+            }
+
+            return Optional.of(List.copyOf(names));
+        }
+        catch (RuntimeException e) {
+            log.warn("GitHub could not list the repositories of a fine-grained token: {}", e.toString());
+
+            return Optional.empty();
+        }
+    }
+
+    /**
      * Whether users can link their GitHub accounts through the checker's OAuth App: its client id and secret are set,
      * and the checker has a public address for GitHub to send the user back to.
      */

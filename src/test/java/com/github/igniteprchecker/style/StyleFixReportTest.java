@@ -91,9 +91,11 @@ class StyleFixReportTest {
         changed(Map.of(PATH, FIXABLE.replace("    /** F. */", "    /** M. */\n    public void Bad_name() {\n    }\n\n"
             + "    /** F. */")));
 
-        String note = service().fixForCommand(PR, author, "Author");
+        StyleFixService.CommandFix fix = service().fixCommand(PR, author, "Author");
 
-        assertThat(note).isEqualTo("🎨 _Checkstyle autofix: fixed 1 of 2 violations in 1 file and pushed `41b0d3a`"
+        assertThat(fix.parentSha()).isEqualTo("f195e0c");
+        assertThat(fix.pushedSha()).isEqualTo("41b0d3a5c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4");
+        assertThat(fix.note()).isEqualTo("🎨 _Checkstyle autofix: fixed 1 of 2 violations in 1 file and pushed `41b0d3a`"
             + " to your branch `ignite-28867` — `git pull` before your next push. 1 remains, which needs a human"
             + " (javadoc, naming, wrapping): the [**Check java code**](https://github.com/apache/ignite/pull/13800/"
             + "checks) check of this PR may still fail on it._\n\n<details><summary>1 violation left</summary>\n\n"

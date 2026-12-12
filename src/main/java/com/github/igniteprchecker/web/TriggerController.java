@@ -150,8 +150,16 @@ public class TriggerController {
         return reruns.active();
     }
 
-    /** A started build's revision never changes — cached forever, so the 15s runs-poll stays cheap. */
-    private final java.util.concurrent.ConcurrentMap<Long, String> buildRevs = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int MAX_BUILD_REVS = 2_000;
+
+    /** A started build's revision never changes — cached once TeamCity names it, bounded for long uptime. */
+    private final Map<Long, String> buildRevs = java.util.Collections.synchronizedMap(
+        new java.util.LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, String> eldest) {
+                return size() > MAX_BUILD_REVS;
+            }
+        });
 
     /**
      * Builds people launched (RunAll and re-run suites) currently queued or running for the PR, each with
@@ -186,8 +194,12 @@ public class TriggerController {
                     m.put("leftSec", depBased);
             }
             if (headSha != null && "running".equalsIgnoreCase(b.state())) {
-                String rev = buildRevs.computeIfAbsent(b.id(),
-                    id -> tc.buildRevision(token, id).orElse(""));
+                String rev = buildRevs.get(b.id());
+                if (rev == null) {
+                    rev = tc.buildRevision(token, b.id()).orElse("");
+                    if (!rev.isEmpty())
+                        buildRevs.put(b.id(), rev);
+                }
                 if (!rev.isEmpty()) {
                     m.put("rev", rev.substring(0, Math.min(7, rev.length())));
                     m.put("onHead", rev.equals(headSha));

@@ -195,10 +195,15 @@ class ServerTextsInRussianTest {
         out.add(StandingVisas.Refusal.UNAVAILABLE.error());
         out.add("PR commands are " + StandingVisas.Refusal.UNAVAILABLE.error());
         String classic = "ghp_" + "a".repeat(36);
+        String fine = "github_pat_11ABC";
         out.add(CommitTokens.note(classic, List.of("public_repo")));
         out.add(CommitTokens.note(classic, List.of("repo")));
+        out.add(CommitTokens.note(fine, null, List.of("alice/ignite")));
+        out.add(CommitTokens.note(fine, null, List.of("alice/ignite", "alice/other")));
+        out.add(CommitTokens.note(fine, null, List.of("alice/ignite", "alice/a", "alice/b")));
         out.add(CommitTokens.refusal(classic, List.of("repo", "delete_repo", "workflow")).orElseThrow());
         out.add(CommitTokens.refusal(classic, List.of("gist")).orElseThrow());
+        out.add(CommitTokens.refusal(fine, null, List.of()).orElseThrow());
         out.addAll(List.of("TeamCity could not check the token (HTTP 503) — try again in a moment",
             "no RunAll build found for PR 13575", "JIRA could not check the token right now — try again in a minute",
             "this token is of @ignite-pr-checker, the checker's own GitHub account — paste a token of your own account",
