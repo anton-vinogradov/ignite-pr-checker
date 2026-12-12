@@ -63,7 +63,9 @@ public class CheckstyleRunner {
                     skipped.add(e.getKey());
                     continue;
                 }
-                Path f = root.resolve(e.getKey());
+                Path f = root.resolve(e.getKey()).normalize();
+                if (!f.startsWith(root) || f.equals(root))
+                    throw new IllegalArgumentException("Checkstyle target escapes temp directory: " + e.getKey());
                 Files.createDirectories(f.getParent());
                 Files.writeString(f, e.getValue(), StandardCharsets.UTF_8);
                 targets.add(f.toFile());

@@ -87,16 +87,20 @@ class InstallScriptTest {
         Path elsewhere = Files.createDirectories(dir.resolve("elsewhere"));
         Files.writeString(cache.resolve("u.sh"), "held by prc");
         Files.writeString(cache.resolve("r.sh"), "held by prc");
+        Files.writeString(cache.resolve("l.lock"), "held by prc");
         Files.createSymbolicLink(app.resolve("update.sh"), cache.resolve("u.sh"));
         Files.createSymbolicLink(app.resolve("run.sh"), cache.resolve("r.sh"));
+        Files.createSymbolicLink(app.resolve(".deploy.lock"), cache.resolve("l.lock"));
         Files.createSymbolicLink(app.resolve("update"), elsewhere);
         Files.writeString(app.resolve("app.jar.new"), "left by the old run.sh");
 
         Path bin = Files.createDirectories(dir.resolve("bin"));
         stub(bin, "id", "exit 0");
         stub(bin, "chown", "exit 0");
+        stub(bin, "flock", "exit 0");
         stub(bin, "install", "for last; do :; done; mkdir -p \"$last\"");
-        String steps = "set -euo pipefail\nAPP_DIR=" + app + "\nETC_DIR=" + dir.resolve("etc") + "\nlog() { :; }\n"
+        String steps = "set -euo pipefail\nAPP_DIR=" + app + "\nETC_DIR=" + dir.resolve("etc")
+            + "\ndie() { echo \"$*\" >&2; exit 1; }\nlog() { :; }\n"
             + InstallScript.lines("# 2. ", "# 5. ") + InstallScript.lines("# 6. ", "# 7. ");
         ProcessBuilder pb = new ProcessBuilder("bash", "-c", steps).redirectErrorStream(true);
         pb.environment().put("PATH", bin + ":" + pb.environment().get("PATH"));
@@ -110,9 +114,50 @@ class InstallScriptTest {
         assertThat(app.resolve("run.sh")).content().contains("exec \"${PRC_JAVA:-java}\"");
         assertThat(cache.resolve("u.sh")).hasContent("held by prc");
         assertThat(cache.resolve("r.sh")).hasContent("held by prc");
+        assertThat(cache.resolve("l.lock")).hasContent("held by prc");
+        assertThat(Files.isSymbolicLink(app.resolve(".deploy.lock"))).isFalse();
         assertThat(Files.isSymbolicLink(app.resolve("update"))).isFalse();
         assertThat(app.resolve("update")).isDirectory();
         assertThat(app.resolve("app.jar.new")).doesNotExist();
+    }
+
+    @Test
+    void aPendingGithubDeployBlocksReinstalling(@TempDir Path dir) throws Exception {
+        Path app = Files.createDirectories(dir.resolve("app"));
+        Files.writeString(app.resolve(".github-deploy.pending.json"), "{}");
+        Path bin = Files.createDirectories(dir.resolve("bin"));
+        stub(bin, "id", "exit 0");
+        stub(bin, "flock", "exit 0");
+        stub(bin, "install", "for last; do :; done; mkdir -p \"$last\"");
+        String steps = "set -euo pipefail\nAPP_DIR=" + app + "\nETC_DIR=" + dir.resolve("etc")
+            + "\ndie() { echo \"$*\" >&2; exit 1; }\n" + InstallScript.lines("# 2. ", "# 3. ");
+        ProcessBuilder pb = new ProcessBuilder("bash", "-c", steps).redirectErrorStream(true);
+        pb.environment().put("PATH", bin + ":" + pb.environment().get("PATH"));
+        Process p = pb.start();
+        String out = new String(p.getInputStream().readAllBytes(), UTF_8);
+
+        assertThat(p.waitFor()).isNotZero();
+        assertThat(out).contains("GitHub Deploy has an unfinished update");
+    }
+
+    @Test
+    void githubDeployManagedHostKeepsItsDeployedJar(@TempDir Path dir) throws Exception {
+        Path app = Files.createDirectories(dir.resolve("app"));
+        Files.writeString(app.resolve("app.jar"), "deployed jar");
+        Path conf = Files.writeString(dir.resolve("github-deploy.conf"), "[Service]\n");
+        Path bin = Files.createDirectories(dir.resolve("bin"));
+        stub(bin, "curl", "echo unexpected-curl >&2; exit 99");
+        String steps = "set -euo pipefail\nREPO=anton-vinogradov/ignite-pr-checker\nSERVICE=ignite-pr-checker\nAPP_DIR="
+            + app + "\nGITHUB_DEPLOY_CONF=" + conf + "\nlog() { echo \"$*\"; }\ndie() { echo \"$*\" >&2; exit 1; }\n"
+            + InstallScript.lines("# 5. ", "# 6. ");
+        ProcessBuilder pb = new ProcessBuilder("bash", "-c", steps).redirectErrorStream(true);
+        pb.environment().put("PATH", bin + ":" + pb.environment().get("PATH"));
+        Process p = pb.start();
+        String out = new String(p.getInputStream().readAllBytes(), UTF_8);
+
+        assertThat(p.waitFor()).as(out).isZero();
+        assertThat(out).contains("keeping the deployed JAR").doesNotContain("unexpected-curl");
+        assertThat(app.resolve("app.jar")).hasContent("deployed jar");
     }
 
     private static void stub(Path bin, String name, String body) throws IOException {

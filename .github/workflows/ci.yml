@@ -45,6 +45,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       # Names the file and line of a syntax error, also in a script no page test loads.
       - name: Check the page scripts

@@ -42,21 +42,31 @@ echo ">> building and testing ..."
 "$HERE/gradlew" -p "$HERE" build
 VERSION="$(sed -n 's/^build\.version=//p' "$INFO")"
 
+UPLOAD=".app.jar.new.$$"
 echo ">> shipping $VERSION to $SSH_HOST ..."
-scp "$JAR" "$SSH_HOST:/opt/ignite-pr-checker/app.jar.new"
-ssh "$SSH_HOST" bash -s -- "$VERSION" <<'REMOTE'
+scp "$JAR" "$SSH_HOST:/opt/ignite-pr-checker/$UPLOAD"
+ssh "$SSH_HOST" bash -s -- "$VERSION" "$UPLOAD" <<'REMOTE'
 set -euo pipefail
 version="$1"
+upload="$2"
 cd /opt/ignite-pr-checker
-exec 9>.deploy.lock
+trap 'rm -f "$upload"' EXIT
+exec 9>>.deploy.lock
 flock -n 9 || { echo "Another deployment is in progress." >&2; exit 1; }
-test ! -e .github-deploy.pending.json || { echo "GitHub Deploy has an unfinished update." >&2; exit 1; }
+{ test ! -e .github-deploy.pending.json && test ! -L .github-deploy.pending.json; } \
+    || { echo "GitHub Deploy has an unfinished update." >&2; exit 1; }
+mv -f "$upload" app.jar.new
 env=/etc/ignite-pr-checker/env
-addr="$(sed -n 's/^SERVER_ADDRESS=//p' "$env" | tail -n 1)"
-case "$addr" in ''|0.0.0.0|::) addr=127.0.0.1 ;; esac
-port="$(sed -n 's/^SERVER_PORT=//p' "$env" | tail -n 1)"
+setting() {
+    sed -n "s/^$1=//p" "$env" | tail -n 1 \
+        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+addr="$(setting SERVER_ADDRESS)"
+case "$addr" in ''|0.0.0.0|::|'[::]') addr=127.0.0.1 ;; esac
+case "$addr" in *:* ) case "$addr" in \[*\] ) ;; * ) addr="[$addr]" ;; esac ;; esac
+port="$(setting SERVER_PORT)"
 answering() {
-    curl -fsS -m 5 "http://$addr:${port:-8080}/api/status" 2>/dev/null | sed -n 's/^{"version":"\([^"]*\)".*/\1/p'
+    curl -gfsS -m 5 "http://$addr:${port:-8080}/api/status" 2>/dev/null | sed -n 's/^{"version":"\([^"]*\)".*/\1/p'
 }
 
 # app.jar.prev is the jar to roll back to, so only a jar that answers replaces it: not one that never came up (the

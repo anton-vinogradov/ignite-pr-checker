@@ -2,6 +2,7 @@ package com.github.igniteprchecker.style;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -84,6 +85,14 @@ class IgniteCheckstyleConfigTest {
         assertThat(res.violations()).extracting(CheckstyleRunner.Violation::rule)
             .containsExactlyInAnyOrder("CustomImportOrder", "JavadocVariable");
         assertThat(res.skipped()).isEmpty();
+    }
+
+    @Test
+    void pathEscapingTempDirectoryIsRejected() {
+        assertThatThrownBy(() -> runner.check(Map.of("../Outside.java", CLEAN)))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> runner.check(Map.of(".", CLEAN)))
+            .isInstanceOf(IllegalArgumentException.class);
     }
 
     private static String resource(String name) throws IOException {

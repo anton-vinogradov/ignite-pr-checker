@@ -10,7 +10,7 @@ command -v python3 >/dev/null
 systemctl is-active --quiet ignite-pr-checker.service
 test -f "$app/app.jar" && test ! -L "$app/app.jar"
 
-exec 9>"$app/.deploy.lock"
+exec 9>>"$app/.deploy.lock"
 flock -n 9 || { echo "Another deployment is in progress." >&2; exit 1; }
 install -o root -g root -m 755 github-deploy.py "$app/github-deploy.py"
 install -d -m 755 "$units/ignite-pr-checker.service.d"
@@ -45,6 +45,8 @@ OnUnitInactiveSec=3min
 WantedBy=timers.target
 UNIT
 
+rm -f "$app/update/requested" "$app/.update-requested"
 systemctl daemon-reload
+systemctl restart ignite-pr-checker.service
 flock -u 9
 systemctl enable --now ignite-pr-checker-deploy.timer

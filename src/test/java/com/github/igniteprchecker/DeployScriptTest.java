@@ -135,13 +135,37 @@ class DeployScriptTest {
     @Test
     void aPendingGithubDeployBlocksALocalDeployment() throws Exception {
         Files.writeString(server.resolve(".github-deploy.pending.json"), "{}");
+        Files.writeString(server.resolve("app.jar.new"), "concurrent jar");
 
         Result refused = deploy();
 
         assertThat(refused.exit()).isNotZero();
         assertThat(refused.out()).contains("GitHub Deploy has an unfinished update.");
         assertThat(server.resolve("app.jar")).hasContent("old jar");
+        assertThat(server.resolve("app.jar.new")).hasContent("concurrent jar");
+        try (var files = Files.list(server)) {
+            assertThat(files.map(p -> p.getFileName().toString())).noneMatch(n -> n.startsWith(".app.jar.new."));
+        }
         assertThat(server.resolve("systemctl")).doesNotExist();
+    }
+
+    @Test
+    void quotedIpv6ServerAddressIsBracketedForStatusCheck() throws Exception {
+        Files.writeString(server.resolve("env"), "SERVER_ADDRESS=\"::1\"\nSERVER_PORT='9090'\n");
+        Files.deleteIfExists(server.resolve("restarted"));
+        stub("curl", "for last; do :; done; echo \"$last\" >> \"" + server + "/curl-urls\"\n"
+            + "v='" + before + "'; [ -f \"" + server + "/restarted\" ] && v='" + answering + "'\n"
+            + "printf '{\"version\":\"%s\",\"uptimeSeconds\":3}' \"$v\"");
+        ProcessBuilder pb = new ProcessBuilder("bash", repo.resolve("deploy.sh").toString()).redirectErrorStream(true);
+        pb.environment().put("PATH", bin + ":" + pb.environment().get("PATH"));
+        pb.environment().put("JAVA_HOME", "/nonexistent");
+        Process p = pb.start();
+        String out = new String(p.getInputStream().readAllBytes(), UTF_8);
+
+        assertThat(p.waitFor()).as(out).isZero();
+        assertThat(Files.readAllLines(server.resolve("curl-urls")))
+            .isNotEmpty()
+            .allMatch("http://[::1]:9090/api/status"::equals);
     }
 
     @Test

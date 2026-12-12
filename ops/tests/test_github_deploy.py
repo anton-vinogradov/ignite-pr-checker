@@ -57,13 +57,17 @@ class LocalDeployer(deploy.Deployer):
         self.actions = []
         self.health_checks = []
         self.running = True
+        self.old_live = None
         self.new_live = NEW.copy()
+        self.latest_error = None
         self.interrupt_on_start = False
         self.old_restart_fails = False
         self.starts = 0
 
     def api(self, path):
         self.api_calls.append(path)
+        if self.latest_error and path.startswith("actions/workflows/deploy.yml/runs"):
+            raise self.latest_error
         digest = hashlib.sha256(self.new_jar).hexdigest()
         if path == "actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=1":
             return {"workflow_runs": [self.run]}
@@ -91,7 +95,9 @@ class LocalDeployer(deploy.Deployer):
             return {}
         content = self.jar.read_bytes()
         if content == self.old_jar:
-            return {} if self.old_restart_fails and self.starts else OLD.copy()
+            if self.old_restart_fails and self.starts:
+                return {}
+            return self.old_live.copy() if self.old_live and not self.starts else OLD.copy()
         if content == self.new_jar:
             return self.new_live.copy()
         return {}
@@ -241,6 +247,84 @@ class GithubDeployTest(unittest.TestCase):
         state = deploy.read_json(updater.status)
         self.assertEqual("failed", state["state"])
         self.assertEqual("rollback-failed", state["detail"])
+
+    def test_a_stopped_service_still_receives_the_candidate_from_its_installed_jar(self):
+        """Given a stopped service with a valid root JAR on disk, deployment installs and starts the fix."""
+        updater = self.updater()
+        updater.running = False
+
+        updater.deploy()
+
+        self.assertEqual(self.new_jar, updater.jar.read_bytes())
+        self.assertEqual(self.old_jar, (self.app / "app.jar.prev").read_bytes())
+        self.assertEqual("succeeded", deploy.read_json(updater.status)["state"])
+
+    def test_rollback_verifies_the_previous_jar_on_disk_instead_of_a_spoofed_live_status(self):
+        """Given a spoofed /api/status before the swap, rollback still restores and matches the real JAR on disk."""
+        updater = self.updater()
+        updater.old_live = {"version": "9.9.9-spoofed", "commit": "f" * 40, "dirty": False}
+        updater.new_live["commit"] = "3" * 40
+
+        updater.deploy()
+
+        self.assertEqual(self.old_jar, updater.jar.read_bytes())
+        self.assertEqual([NEW, OLD], updater.health_checks)
+        state = deploy.read_json(updater.status)
+        self.assertEqual("rolled_back", state["state"])
+        self.assertEqual("health-check-failed", state["detail"])
+
+    def test_get_json_rejects_redirects(self):
+        """Given an HTTP redirect on a JSON endpoint, get_json refuses to follow it."""
+        from email.message import Message
+        from urllib.error import HTTPError
+        from urllib.request import HTTPHandler
+        from urllib.response import addinfourl
+
+        headers = Message()
+        headers["Location"] = "http://127.0.0.1:8080/unexpected"
+        redirect = addinfourl(io.BytesIO(b"{}"), headers, "http://127.0.0.1:8080/api/status", 302)
+        redirect.msg = "Found"
+
+        with patch.object(HTTPHandler, "http_open", side_effect=[redirect, AssertionError("followed redirect")]):
+            with self.assertRaises(HTTPError) as raised:
+                deploy.get_json("http://127.0.0.1:8080/api/status")
+        self.assertEqual(302, raised.exception.code)
+
+    def test_get_json_rejects_oversized_responses(self):
+        """Given a JSON payload over MAX_JSON bytes, get_json raises ValueError instead of truncating."""
+        oversized = io.BytesIO(b'"' + b"a" * deploy.MAX_JSON + b'"')
+        oversized.__enter__ = lambda: oversized
+        oversized.__exit__ = lambda *args: False
+
+        with patch.object(deploy.JSON_OPENER, "open", return_value=oversized):
+            with self.assertRaisesRegex(ValueError, "exceeds size limit"):
+                deploy.get_json("http://127.0.0.1:8080/api/status")
+
+    def test_transient_error_listing_runs_records_initial_failure_without_raising(self):
+        """Given an initial GitHub API failure before any deployment, deploy records download-failed and exits cleanly."""
+        updater = self.updater()
+        updater.latest_error = OSError("502 Bad Gateway")
+
+        updater.deploy()
+
+        state = deploy.read_json(updater.status)
+        self.assertEqual("failed", state["state"])
+        self.assertEqual("download-failed", state["detail"])
+        self.assertEqual([], updater.actions)
+
+    def test_transient_error_listing_runs_after_success_keeps_the_deployed_status(self):
+        """Given a live deployment, a transient GitHub API blip neither marks it failed nor restarts it next poll."""
+        first = self.updater()
+        first.deploy()
+
+        blip = self.updater()
+        blip.latest_error = OSError("502 Bad Gateway")
+        blip.deploy()
+        self.assertEqual("succeeded", deploy.read_json(blip.status)["state"])
+
+        next_poll = self.updater()
+        next_poll.deploy()
+        self.assertEqual([], next_poll.actions)
 
 
 if __name__ == "__main__":

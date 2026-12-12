@@ -285,4 +285,15 @@ class EffectiveConfigTest {
         assertThat(config.problems()).isEmpty();
         assertThat(config.line()).doesNotContain("sk-ant-n0tReallyAKey");
     }
+
+    @Test
+    void surroundingWhitespaceOnGithubTokenIsStripped() throws IOException {
+        GithubProperties padded = Binder.get(env(Map.of("GITHUB_TOKEN", "  ghp_n0tReallyAToken \n")))
+            .bindOrCreate("github", GithubProperties.class);
+        GithubProperties blank = Binder.get(env(Map.of("GITHUB_TOKEN", "   ")))
+            .bindOrCreate("github", GithubProperties.class);
+
+        assertThat(padded.token()).isEqualTo("ghp_n0tReallyAToken");
+        assertThat(blank.token()).isNull();
+    }
 }

@@ -27,6 +27,7 @@ public record GithubProperties(String repo, String token, Integer cacheSeconds, 
             readTimeout = OutboundHttp.READ_TIMEOUT;
         apiUrl = baseUrl(apiUrl, "https://api.github.com");
         webUrl = baseUrl(webUrl, "https://github.com");
+        token = token == null || token.isBlank() ? null : token.strip();
         oauthClientId = oauthClientId == null || oauthClientId.isBlank() ? null : oauthClientId.strip();
         oauthClientSecret = oauthClientSecret == null || oauthClientSecret.isBlank() ? null : oauthClientSecret.strip();
     }
