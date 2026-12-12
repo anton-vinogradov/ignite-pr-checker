@@ -162,7 +162,7 @@ class MissingAccessTest {
      */
     @Test
     void aGithub403BeforeQueuingBlamesNoCi2Account() {
-        when(styleFix.fixForCommand(eq(PR), any(), eq("alice-v"))).thenThrow(
+        when(styleFix.fixCommand(eq(PR), any(), eq("alice-v"))).thenThrow(
             HttpClientErrorException.create(HttpStatus.FORBIDDEN, "Forbidden", null, null, null));
 
         command("alice-v", "/run-all");

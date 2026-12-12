@@ -111,8 +111,8 @@ class VerdictMentionTest {
             null)));
         standing.linkGhLogin("author", "tc", GhUsers.of("Author"));
         standing.change("author", "tc", null, "gh-pat", new StandingVisas.OptionChange(null, null, null, true, null));
-        when(styleFix.fixForCommand(eq(PR), any(), eq("Author"))).thenReturn("🎨 _Checkstyle autofix: pushed"
-            + " `abc1234` to your branch `x` — `git pull` before your next push._");
+        when(styleFix.fixCommand(eq(PR), any(), eq("Author"))).thenReturn(StyleFixService.CommandFix.noteOnly(
+            "🎨 _Checkstyle autofix: pushed `abc1234` to your branch `x` — `git pull` before your next push._"));
         when(github.appComment(eq(PR), any(), anyString()))
             .thenReturn(new GithubClient.PostedComment(77L, "https://github.com/apache/ignite/pull/13800#c77"));
         command("Author");

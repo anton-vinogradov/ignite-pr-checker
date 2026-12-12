@@ -94,7 +94,7 @@ class CommandsAfterKeyChangeTest {
         runAll(1L);
 
         verify(tc).triggerRunAll(eq("tc-2"), eq(PR), anyBoolean());
-        verify(styleFix, never()).fixForCommand(anyInt(), any(), anyString());
+        verify(styleFix, never()).fixCommand(anyInt(), any(), anyString());
         verify(github).appComment(eq(PR), eq("author"), contains("🎨 _Fix checkstyle before my commanded runs waits"
             + " for a new GitHub token for commits: the server key was changed, so the checker could no longer read"
             + " the stored one. Save a new token in ⚙ at https://checker.example._"));

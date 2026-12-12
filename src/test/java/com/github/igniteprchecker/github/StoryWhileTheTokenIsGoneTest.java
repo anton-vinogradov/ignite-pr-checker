@@ -178,6 +178,24 @@ class StoryWhileTheTokenIsGoneTest {
         verify(github).appEdit(eq(PR), eq("author"), eq(77L), contains("This story waits for a new one"));
     }
 
+    @Test
+    void anAbandonedStoryWhileTheTokenIsGoneEndsAfterSevenDays() throws IOException {
+        StandingVisas after = standing("new-secret");
+        after.loadFrom(standingFile);
+        PrCommands commands = restarted(after);
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1_000_000L);
+        commands.clock(now::get);
+
+        commands.updateEtas();
+        now.addAndGet(7 * 24 * 3600_000L);
+        commands.updateEtas();
+        commands.updateEtas();
+
+        verify(github).appEdit(eq(PR), eq("author"), eq(77L), contains("This story waits for a new one"));
+        verify(github).appEdit(eq(PR), eq("author"), eq(77L),
+            contains("🛑 _No longer followed: waited 7 days for a TeamCity token._"));
+    }
+
     private StandingVisas restoredFromAnOldCopy() throws IOException {
         Path copy = Files.copy(standingFile, dir.resolve("standing-visas.json.before-1.37.0-built-20261016-120000"));
         TokenScrub.removeFrom(copy, System.currentTimeMillis());

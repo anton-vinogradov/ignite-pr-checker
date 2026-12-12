@@ -96,6 +96,24 @@ class StoryOnARefusedTokenTest {
         assertThat(bodies.getAllValues().get(2)).contains("Running — expected to finish **≈ ");
     }
 
+    @Test
+    void anAbandonedStoryOnARefusedTokenEndsAfterSevenDays() {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1_000_000L);
+        commands.clock(now::get);
+        standing.markTcRejected("newcomer");
+
+        commands.updateEtas();
+        now.addAndGet(7 * 24 * 3600_000L);
+        commands.updateEtas();
+        commands.updateEtas();
+
+        ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
+        verify(github, times(2)).appEdit(anyInt(), any(), eq(NARRATION), bodies.capture());
+        assertThat(bodies.getAllValues().get(0)).contains("TeamCity no longer accepts the token");
+        assertThat(bodies.getAllValues().get(1))
+            .contains("🛑 _No longer followed: waited 7 days for a TeamCity token._");
+    }
+
     private static TcModel.Build build(String state) {
         return new TcModel.Build(CHAIN, null, state, "pull/13800/head", "IgniteTests24Java8_RunAll", null, null,
             null, null, null, null, null, null, null, null, null, null, null);

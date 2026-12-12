@@ -304,6 +304,28 @@ class RunStoryEndsTest {
         verify(github).appDelete(PR, "author", 77L);
     }
 
+    /** A finished composite RunAll for which TeamCity names no VCS revision still delivers its verdict once. */
+    @Test
+    void aFinishedRunWithoutATeamCityRevisionPostsItsVerdictOnce() {
+        command(1L, "Author");
+        TcModel.Build done = finished(CHAIN, "author");
+        AnalysisResult revisionless = new AnalysisResult(PR, CHAIN, "pull/" + PR + "/head", 1, List.of(), List.of(),
+            List.of(), List.of(), List.of(), 140, 1, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(),
+            0, null, 0);
+        when(tc.getBuildState("tc-a", CHAIN)).thenReturn(done);
+        when(tc.findRunAllBuildForPr("tc-a", PR)).thenReturn(Optional.of(done));
+        when(analyzer.analyzeAfterNow("tc-a", PR, CHAIN)).thenReturn(revisionless);
+        when(tc.prBuildRevision("tc-a", PR, CHAIN)).thenReturn(Optional.empty());
+        when(github.pullState(PR))
+            .thenReturn(Optional.of(new GithubClient.PullState("PR", true, false, 0, CommandVerdicts.SHA)));
+
+        commands.updateEtas();
+        commands.updateEtas();
+
+        verify(github, times(1)).appComment(eq(PR), eq("author"), startsWith("@Author ✅ **No blockers**"));
+        verify(github).appDelete(PR, "author", 77L);
+    }
+
     /** The author's /run-all finished red, and the settle the story asked for queued the run's wave. */
     private void aWaveGoesForTheFirstRun() {
         autoRerun();

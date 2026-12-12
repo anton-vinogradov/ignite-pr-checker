@@ -398,17 +398,22 @@ public class CacheStore {
         }
     }
 
-    private void save(SnapshotCache c) {
-        Path f = dir.resolve(c.fileName());
+    /** Serializes saves so a periodic snapshot, the durable flusher and shutdown never share a temp file. */
+    private final Object saveLock = new Object();
 
-        try {
-            c.saveTo(f);
-            if (failing.remove(c.fileName()) != null)
-                log.info("saving {} works again", f);
-        }
-        catch (Exception e) {
-            if (failing.put(c.fileName(), e.toString()) == null)
-                log.warn("could not save {}: {}", f, e.toString());
+    private void save(SnapshotCache c) {
+        synchronized (saveLock) {
+            Path f = dir.resolve(c.fileName());
+
+            try {
+                c.saveTo(f);
+                if (failing.remove(c.fileName()) != null)
+                    log.info("saving {} works again", f);
+            }
+            catch (Exception e) {
+                if (failing.put(c.fileName(), e.toString()) == null)
+                    log.warn("could not save {}: {}", f, e.toString());
+            }
         }
     }
 

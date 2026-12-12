@@ -1,5 +1,6 @@
 package com.github.igniteprchecker.style;
 
+import com.github.igniteprchecker.github.CommitTokens;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.jira.StandingVisas;
 import com.github.igniteprchecker.style.CheckstyleRunner.Violation;
@@ -13,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClientResponseException;
 
 /**
  * Checkstyle autofix at command time: fetch the PR's changed .java files, run the repo's own
@@ -54,10 +56,27 @@ public class StyleFixService {
     }
 
     /**
+     * What a commanded style check produced: {@code note} for the PR comment (null when nothing is worth saying), and
+     * {@code pushedSha} on top of {@code parentSha} when a fix commit was pushed to the PR branch.
+     */
+    public record CommandFix(String note, String parentSha, String pushedSha) {
+        public static CommandFix noteOnly(String note) {
+            return note == null ? null : new CommandFix(note, null, null);
+        }
+    }
+
+    /**
      * The whole flow for an accepted command; the returned markdown line goes into the command
      * comment (null = nothing worth saying: clean PR, foreign PR, or too many files).
      */
     public String fixForCommand(int pr, StandingVisas.GhActor actor, String commanderLogin) {
+        CommandFix fix = fixCommand(pr, actor, commanderLogin);
+
+        return fix == null ? null : fix.note();
+    }
+
+    /** The same as {@link #fixForCommand}, together with the pushed commit SHA when a fix was committed. */
+    public CommandFix fixCommand(int pr, StandingVisas.GhActor actor, String commanderLogin) {
         GithubClient.PrHead head = github.prHead(pr);
         if (head.headRepo() == null)
             return null;
@@ -97,7 +116,7 @@ public class StyleFixService {
                     + " too large for the checker and not checked ("
                     + notChecked.get(0) + (notChecked.size() > 1 ? ", …" : "") + ").";
             if (before.isEmpty())
-                return skippedNote.isEmpty() ? null : "🎨 _Checkstyle:" + skippedNote + "_";
+                return skippedNote.isEmpty() ? null : CommandFix.noteOnly("🎨 _Checkstyle:" + skippedNote + "_");
 
             // Fix -> re-check -> fix once more: import removals shift lines, so one extra pass
             // catches what the first one unblocked.
@@ -124,10 +143,12 @@ public class StyleFixService {
 
             String check = "[**Check java code**](" + github.checksUrl(pr) + ") check of this PR";
             boolean one = before.size() == 1;
-            if (remaining.size() >= before.size())
-                return "🎨 _Checkstyle: " + count(before.size(), "violation") + " in the changed files, "
+            if (remaining.size() >= before.size()) {
+                return CommandFix.noteOnly("🎨 _Checkstyle: " + count(before.size(), "violation")
+                    + " in the changed files, "
                     + (one ? "not" : "none of them") + " mechanically fixable (javadoc, naming, wrapping need a human):"
-                    + " the " + check + " may fail on " + (one ? "it." : "them.") + skippedNote + "_" + listed(before);
+                    + " the " + check + " may fail on " + (one ? "it." : "them.") + skippedNote + "_" + listed(before));
+            }
 
             Map<String, String> changed = new LinkedHashMap<>();
             for (var e : fixed.entrySet()) {
@@ -145,10 +166,8 @@ public class StyleFixService {
                     log.warn("style autofix for PR {}: the token of {} may not push to {}: {}", pr, actor.username(),
                         head.headRepo(), e.toString());
 
-                    return "🎨 _Checkstyle autofix: your GitHub token may not push to `" + head.headRepo() + "`, so the"
-                        + " fix was not pushed — running as-is. A fine-grained token reaches only the repositories it"
-                        + " was given; a PR from a branch of the repo itself or of someone else's fork needs a classic"
-                        + " one with public_repo._";
+                    return CommandFix.noteOnly(CommitTokens.styleCannotPush(actor.ghToken(),
+                        (RestClientResponseException)e, head.authorLogin(), head.headRepo(), head.headRef()));
                 }
                 if (!GithubClient.refusesToken(e))
                     throw e;
@@ -159,23 +178,27 @@ public class StyleFixService {
                     standing.dropGhToken(actor.username());
                 log.warn("style autofix for PR {}: GitHub refused the token of {}", pr, actor.username());
 
-                return "🎨 _Checkstyle autofix: GitHub refused your token, so the fix was not pushed — running as-is._";
+                return CommandFix.noteOnly("🎨 _Checkstyle autofix: GitHub refused your token, so the fix was not"
+                    + " pushed — running as-is._");
             }
 
             log.info("style autofix for PR {}: {} -> {} violation(s), {} file(s), commit {}",
                 pr, before.size(), remaining.size(), changed.size(), sha.substring(0, 8));
 
-            return "🎨 _Checkstyle autofix: fixed " + (before.size() - remaining.size()) + " of " + before.size()
+            String note = "🎨 _Checkstyle autofix: fixed " + (before.size() - remaining.size()) + " of " + before.size()
                 + (one ? " violation" : " violations") + " in " + count(changed.size(), "file") + " and pushed `"
                 + sha.substring(0, 7) + "` to your branch `" + head.headRef() + "` — `git pull` before your next"
                 + " push." + left(remaining.size(), check) + skippedNote + "_" + listed(remaining);
+
+            return new CommandFix(note, head.headSha(), sha);
         }
         catch (Throwable e) {
             // Throwable, not Exception: checkstyle wraps OOM into java.lang.Error, and a style
             // failure must never cost the user their run — the trigger proceeds regardless.
             log.warn("style autofix for PR {} failed: {}", pr, e.toString());
 
-            return "🎨 _Checkstyle autofix failed (" + e.getClass().getSimpleName() + ") — running as-is._";
+            return CommandFix.noteOnly("🎨 _Checkstyle autofix failed (" + e.getClass().getSimpleName()
+                + ") — running as-is._");
         }
     }
 

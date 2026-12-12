@@ -116,6 +116,35 @@ class CommitTokenTest {
         assertThat(standing.actor(USER)).hasValueSatisfying(a -> assertThat(a.ghToken()).isEqualTo("github_pat_fork"));
     }
 
+    @Test
+    void aFineGrainedTokenWithoutRepositoryAccessIsRefused() {
+        owner("github_pat_empty", (String[])null);
+        when(github.tokenRepos("github_pat_empty")).thenReturn(Optional.of(List.of()));
+
+        ResponseEntity<?> refused = controller.standingVisa(null, null, null, null, null, true, "tc", USER, null,
+            "github_pat_empty");
+
+        assertThat(refused.getStatusCode().value()).isEqualTo(412);
+        assertThat(((Map<?, ?>)refused.getBody()).get("error"))
+            .isEqualTo("this fine-grained token has no repository access: select your fork and give it read and write"
+                + " access to Contents");
+        assertThat(standing.settings(USER).ghStored()).isFalse();
+    }
+
+    @Test
+    void aFineGrainedTokenWithRepositoryAccessNamesItsRepo() {
+        owner("github_pat_fork", (String[])null);
+        when(github.tokenRepos("github_pat_fork")).thenReturn(Optional.of(List.of("anton-vinogradov/ignite")));
+
+        ResponseEntity<?> saved = controller.standingVisa(null, null, null, null, null, true, "tc", USER, null,
+            "github_pat_fork");
+
+        assertThat(saved.getStatusCode().value()).isEqualTo(200);
+        assertThat(standing.settings(USER).ghStored()).isTrue();
+        assertThat(standing.settings(USER).ghTokenNote())
+            .isEqualTo("Reaches anton-vinogradov/ignite — Contents must allow writes.");
+    }
+
     /**
      * A token saved before the checker kept notes on tokens has no note, and ⚙ said only "saved" of it, fine-grained
      * or classic: its prefix tells which.

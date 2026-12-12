@@ -3,10 +3,12 @@ package com.github.igniteprchecker.suitefix;
 import com.github.igniteprchecker.analysis.AbandonedTestsCheck;
 import com.github.igniteprchecker.analysis.PrTestRuns;
 import com.github.igniteprchecker.analysis.model.PrTests.SuiteCheck.State;
+import com.github.igniteprchecker.github.CommitTokens;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.jira.StandingVisas;
 import com.github.igniteprchecker.persist.SnapshotCache;
 import com.github.igniteprchecker.persist.Snapshots;
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,6 +26,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -151,6 +154,12 @@ public class SuiteFixService implements SnapshotCache {
         this.mapper = mapper;
         this.pool = pool;
         this.clock = clock;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        if (pool instanceof ExecutorService service)
+            service.shutdownNow();
     }
 
     /**
@@ -284,7 +293,12 @@ public class SuiteFixService implements SnapshotCache {
 
         log.info("PR {}: Ignite's check of {} finds {} of its test classes in no suite, adding them", pr,
             sha.substring(0, Math.min(8, sha.length())), ours.size());
-        attempts.put(sha, attempt(started, head, check, ours, actor));
+        try {
+            attempts.put(sha, attempt(started, head, check, ours, actor));
+        }
+        finally {
+            attempts.remove(sha, started);
+        }
     }
 
     private Attempt attempt(Attempt a, GithubClient.PrHead head, AbandonedTestsCheck.Outcome check,
@@ -305,7 +319,7 @@ public class SuiteFixService implements SnapshotCache {
                     pushed);
             }
             catch (RuntimeException e) {
-                commitFailure = why(e, actor, head.headRepo());
+                commitFailure = why(e, actor, head);
                 log.warn("PR {}: the commit adding tests to suites failed: {}", a.pr(), e.toString());
             }
         }
@@ -465,7 +479,7 @@ public class SuiteFixService implements SnapshotCache {
      * fine-grained token reaches only the repositories it was given: the branch of a PR from a branch of the repo
      * itself, or from someone else's fork, is out of its reach.
      */
-    private String why(RuntimeException e, StandingVisas.GhActor actor, String repo) {
+    private String why(RuntimeException e, StandingVisas.GhActor actor, GithubClient.PrHead head) {
         if (!(e instanceof RestClientResponseException rest))
             return "GitHub could not be reached";
 
@@ -475,9 +489,10 @@ public class SuiteFixService implements SnapshotCache {
 
             return "GitHub refused your token";
         }
-        if (code == 403 && !GithubClient.rateLimited(e) || code == 404)
-            return "your GitHub token may not push to `" + repo + "` (" + code + "): a fine-grained token reaches only"
-                + " the repositories it was given";
+        if (code == 403 && !GithubClient.rateLimited(e) || code == 404) {
+            return CommitTokens.suiteCannotPush(actor.ghToken(), rest, head.authorLogin(), head.headRepo(),
+                head.headRef(), code);
+        }
 
         return code == 422 ? "the branch moved on meanwhile, or GitHub refused the commit (422)"
             : "GitHub answered " + code;
@@ -581,6 +596,7 @@ public class SuiteFixService implements SnapshotCache {
     @Override
     public void saveTo(Path file) throws IOException {
         List<Attempt> all = attempts.values().stream()
+            .filter(a -> a.report() != null)
             .sorted(Comparator.comparingLong(Attempt::at).thenComparing(Attempt::head)).toList();
         Snapshots.writeAtomic(mapper, file, new Snapshot(all, pushes.get()));
     }
@@ -591,8 +607,12 @@ public class SuiteFixService implements SnapshotCache {
             return;
 
         Snapshot s = mapper.readValue(file.toFile(), Snapshot.class);
-        if (s.attempts() != null)
-            s.attempts().forEach(a -> attempts.put(a.head(), ownReport(a)));
+        if (s.attempts() != null) {
+            for (Attempt a : s.attempts()) {
+                if (a.report() != null)
+                    attempts.put(a.head(), ownReport(a));
+            }
+        }
         pushes.set(s.pushed());
     }
 

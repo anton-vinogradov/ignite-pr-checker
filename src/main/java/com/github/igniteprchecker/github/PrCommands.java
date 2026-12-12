@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -366,12 +367,18 @@ public class PrCommands implements SnapshotCache {
         int number = pr.number();
         TcModel.Build build = null;
         try {
-            GithubClient.PrTarget target = checkedTarget(actor.get(), number, null);
+            GithubClient.PrTarget before = checkedTarget(actor.get(), number, null);
+            GithubClient.PrTarget target = before;
             String styleNote = null;
             if (standing.styleFixOn(user)) {
                 if (actor.get().ghToken() != null) {
-                    styleNote = styleFix.fixForCommand(number, actor.get(), c.user().login());
-                    target = checkedTarget(actor.get(), number, target.branch());
+                    StyleFixService.CommandFix fix = styleFix.fixCommand(number, actor.get(), c.user().login());
+                    styleNote = fix == null ? null : fix.note();
+                    target = checkedTarget(actor.get(), number, before.branch());
+                    if (fix != null && fix.pushedSha() != null
+                        && (Objects.equals(target.headSha(), before.headSha())
+                            || Objects.equals(target.headSha(), fix.parentSha())))
+                        target = new GithubClient.PrTarget(target.branch(), fix.pushedSha());
                 }
                 else
                     styleNote = styleFixWaits(user);
@@ -1191,6 +1198,9 @@ public class PrCommands implements SnapshotCache {
     /** Since when the visa of each run of the thin client's suite fails, by command comment. */
     private final ConcurrentMap<Long, Long> visaTries = new ConcurrentHashMap<>();
 
+    /** Since when a story waits for a missing or refused TeamCity token, by command comment. */
+    private final ConcurrentMap<Long, Long> tokenWaits = new ConcurrentHashMap<>();
+
     /**
      * How long after it was queued a run on the checker's page waits for an option of its starter while none is on.
      * It only keeps the runs of people who never switch an option on from piling up: an option switched on later
@@ -1264,6 +1274,7 @@ public class PrCommands implements SnapshotCache {
 
             return;
         }
+        tokenWaits.remove(run.commentId());
         if (run.repo() != null) {
             lookClient(run, actor.get());
 
@@ -1757,19 +1768,21 @@ public class PrCommands implements SnapshotCache {
 
     /**
      * Says once that the story waits: TeamCity refused the token the checker stores for the commander, so it cannot
-     * see how the run goes. The next look with a working token tells the run again.
+     * see how the run goes. The next look with a working token tells the run again; {@link #OPTION_WAIT_MS} later an
+     * abandoned run ends.
      */
     private void waitForToken(CommandRun run) {
         if (worthEditing(run, TOKEN_REFUSED, -1) && narrate(run, run.baseBody() + "\n⏸ _TeamCity no longer accepts "
             + "the token the checker stores for you, so this story waits. The run itself goes on in TeamCity. Log in at "
             + publicUrl + " with a fresh TeamCity token to continue the story._"))
             shown.put(run.commentId(), new Shown(run.buildId(), TOKEN_REFUSED, -1));
+        expireTokenWait(run);
     }
 
     /**
      * Says once that the story waits for the commander's TeamCity token, which the checker no longer has: a restored
      * copy of the state lacked it, or the checker could not read it. The commander's options wait for it too, so the
-     * next look after a login tells the run again.
+     * next look after a login tells the run again; {@link #OPTION_WAIT_MS} later an abandoned run ends.
      */
     private void waitForTokenBack(CommandRun run, String why) {
         String stage = TOKEN_GONE + why;
@@ -1785,6 +1798,18 @@ public class PrCommands implements SnapshotCache {
                 + " again, and the story goes on.";
         if (worthEditing(run, stage, -1) && narrate(run, run.baseBody() + "\n⏸ _" + line + "_"))
             shown.put(run.commentId(), new Shown(run.buildId(), stage, -1));
+        expireTokenWait(run);
+    }
+
+    private void expireTokenWait(CommandRun run) {
+        long now = clock.getAsLong();
+        if (now - tokenWaits.computeIfAbsent(run.commentId(), k -> now) < OPTION_WAIT_MS)
+            return;
+
+        long days = OPTION_WAIT_MS / (24 * 3600_000L);
+        log.info("build {} on PR {} is no longer followed: waited {} days for a TeamCity token of {}",
+            run.buildId(), run.of(), days, run.username());
+        end(run, "\n🛑 _No longer followed: waited " + days + " days for a TeamCity token._");
     }
 
     /**
@@ -1962,6 +1987,7 @@ public class PrCommands implements SnapshotCache {
         shown.remove(run.commentId());
         verdictBodies.remove(run.commentId());
         visaTries.remove(run.commentId());
+        tokenWaits.remove(run.commentId());
         heldVerdicts.remove(run.commentId());
     }
 

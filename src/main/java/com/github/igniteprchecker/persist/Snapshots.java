@@ -22,27 +22,41 @@ public final class Snapshots {
      */
     public static void writeAtomic(ObjectMapper mapper, Path file, Object value) throws IOException {
         Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+        boolean done = false;
         try {
-            mapper.writeValue(tmp.toFile(), value);
-        }
-        catch (JacksonIOException e) {
-            throw e.getCause();
-        }
-        catch (JacksonException e) {
-            throw new IOException(e.getMessage(), e);
-        }
+            try {
+                mapper.writeValue(tmp.toFile(), value);
+            }
+            catch (JacksonIOException e) {
+                throw e.getCause();
+            }
+            catch (JacksonException e) {
+                throw new IOException(e.getMessage(), e);
+            }
 
-        if (Files.exists(file) && Files.mismatch(tmp, file) == -1L) {
-            Files.delete(tmp);
+            if (Files.exists(file) && Files.mismatch(tmp, file) == -1L) {
+                Files.delete(tmp);
+                done = true;
 
-            return;
-        }
+                return;
+            }
 
-        try {
-            Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            }
+            catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+            done = true;
         }
-        catch (AtomicMoveNotSupportedException e) {
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+        finally {
+            if (!done && Files.isRegularFile(tmp)) {
+                try {
+                    Files.deleteIfExists(tmp);
+                }
+                catch (IOException ignored) {
+                }
+            }
         }
     }
 }
