@@ -367,6 +367,18 @@ class StatusPageTest {
             .doesNotContain("finish = eager re-analysis");
     }
 
+    @Test
+    void staleWarmerCycleTurnsWarmerCardAmber() throws Exception {
+        JsonNode out = PageScript.run("status.html", STATUS + """
+            status.app.lastWarmCycleAt = page.now() - 45 * 60e3;
+            status.app.cyclesCompleted = 4;
+            await page.load('');
+            report({ html: page.el('warmerCards').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).contains("no recent warm cycle", "v warn");
+    }
+
     /** Runs {@code script} after the page's functions; whatever it passes to {@code out} comes back. */
     private static JsonNode run(String script) throws Exception {
         return PageFunctions.run("status.js", script, FUNCTIONS);

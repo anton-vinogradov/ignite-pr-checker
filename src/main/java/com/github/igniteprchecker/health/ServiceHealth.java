@@ -1,12 +1,16 @@
 package com.github.igniteprchecker.health;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.github.igniteprchecker.analysis.FlakyStats;
+import com.github.igniteprchecker.analysis.MasterSuites;
 import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.config.EffectiveConfig;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrCommands;
 import com.github.igniteprchecker.jira.StandingVisas;
+import com.github.igniteprchecker.metrics.Metrics;
 import com.github.igniteprchecker.persist.CacheStore;
+import com.github.igniteprchecker.tc.RerunTracker;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -35,8 +39,24 @@ public class ServiceHealth {
     /** A warm cycle running longer than this is taken for hung. */
     static final Duration WARM_STUCK = Duration.ofMinutes(15);
 
+    /** The warmer runs every 10 minutes; silence longer than this with pooled tokens means warming stopped. */
+    static final Duration WARM_LATE = Duration.ofMinutes(30);
+
+    /** The build watcher refreshes every 20 seconds. */
+    static final Duration REFRESH_LATE = Duration.ofMinutes(3);
+
+    /** Master suite and flaky stats scans run every 3 minutes. */
+    static final Duration MASTER_LATE = Duration.ofMinutes(15);
+
     /** A few PRs fail on their own; nine in ten failing means TeamCity is down or refuses the pooled tokens. */
     static final double WARM_FAILING = 0.9;
+
+    /** One in ten failing (and at least two PRs) matches the red warmer card on the status page. */
+    static final double WARM_DEGRADED = 0.1;
+
+    /** Below 95% over at least 20 calls in the last hour matches the red TeamCity card on the status page. */
+    static final long TC_MIN_CALLS = 20;
+    static final double TC_FAIL_WARN = 0.05;
 
     private final Warmer warmer;
     private final StandingVisas standing;
@@ -47,33 +67,54 @@ public class ServiceHealth {
     /** Whose GitHub account the checker writes as; null for a health that does not look at it. */
     private final GithubClient github;
 
+    private final RerunTracker tracker;
+    private final MasterSuites masterSuites;
+    private final FlakyStats flakyStats;
+    private final Metrics metrics;
+
     private final long startedAt = System.currentTimeMillis();
 
     /** A health that does not look at the GitHub app account. */
     public ServiceHealth(Warmer warmer, StandingVisas standing, PrCommands commands, CacheStore store,
         EffectiveConfig config) {
-        this(warmer, standing, commands, store, config, null);
+        this(warmer, standing, commands, store, config, null, null, null, null, null);
+    }
+
+    public ServiceHealth(Warmer warmer, StandingVisas standing, PrCommands commands, CacheStore store,
+        EffectiveConfig config, GithubClient github) {
+        this(warmer, standing, commands, store, config, github, null, null, null, null);
     }
 
     @Autowired
     public ServiceHealth(Warmer warmer, StandingVisas standing, PrCommands commands, CacheStore store,
-        EffectiveConfig config, GithubClient github) {
+        EffectiveConfig config, GithubClient github, RerunTracker tracker, MasterSuites masterSuites,
+        FlakyStats flakyStats, Metrics metrics) {
         this.warmer = warmer;
         this.standing = standing;
         this.commands = commands;
         this.store = store;
         this.config = config;
         this.github = github;
+        this.tracker = tracker;
+        this.masterSuites = masterSuites;
+        this.flakyStats = flakyStats;
+        this.metrics = metrics;
     }
 
     public Report report(LogTracker.Snapshot log, long now) {
         Clocks clocks = new Clocks(startedAt, standing.lastSweepAt(), commands.lastPollAt(), warmer.warming(),
             warmer.cycleStartedAt(), warmer.lastWarmed() + warmer.lastCached() + warmer.lastFailed(),
             warmer.lastFailed(), warmer.pooledTokens(), standing.enrolledCount());
+        Metrics.Stats tcHour = metrics == null ? null : metrics.teamcity().lastHour();
+        Background bg = new Background(warmer.warms(), warmer.lastCycleAt(),
+            tracker == null ? -1 : tracker.lastRefreshAt(),
+            masterSuites == null ? -1 : masterSuites.lastScanAt(),
+            flakyStats == null ? -1 : flakyStats.lastHarvestAt(),
+            tcHour == null ? 0 : tcHour.total(), tcHour == null ? 0 : tcHour.fail());
         GithubClient.AppAccount app = github == null ? null : github.appAccount();
         GithubClient.WriteState writes = github == null ? null : github.writeState();
 
-        return assess(log, clocks, store.status(), config.problems(), app, writes, now);
+        return assess(log, clocks, store.status(), config.problems(), app, writes, bg, now);
     }
 
     static Report assess(LogTracker.Snapshot log, Clocks clocks, CacheStore.Status persistence,
@@ -90,6 +131,12 @@ public class ServiceHealth {
     /** {@code writes}: how the writes of that account go, null when not known. */
     static Report assess(LogTracker.Snapshot log, Clocks clocks, CacheStore.Status persistence,
         List<String> configProblems, GithubClient.AppAccount app, GithubClient.WriteState writes, long now) {
+        return assess(log, clocks, persistence, configProblems, app, writes, null, now);
+    }
+
+    static Report assess(LogTracker.Snapshot log, Clocks clocks, CacheStore.Status persistence,
+        List<String> configProblems, GithubClient.AppAccount app, GithubClient.WriteState writes, Background bg,
+        long now) {
         List<Problem> problems = new ArrayList<>();
 
         long sweepAgo = now - (clocks.lastSweepAt() > 0 ? clocks.lastSweepAt() : clocks.startedAt());
@@ -113,6 +160,49 @@ public class ServiceHealth {
         if (clocks.warmFailed() > 0 && clocks.warmFailed() >= WARM_FAILING * clocks.warmTried()) {
             problems.add(Problem.error("the last warm cycle failed on " + clocks.warmFailed() + " of the "
                 + clocks.warmTried() + " PRs it tried"));
+        }
+        else if (clocks.warmFailed() >= 2 && clocks.warmFailed() >= WARM_DEGRADED * clocks.warmTried()) {
+            problems.add(Problem.warn("the last warm cycle failed on " + clocks.warmFailed() + " of the "
+                + clocks.warmTried() + " PRs it tried"));
+        }
+
+        if (bg != null) {
+            if (bg.warms() && clocks.pooledTokens() > 0 && !clocks.warming()) {
+                long warmAgo = now - (bg.lastWarmCycleAt() > 0 ? bg.lastWarmCycleAt() : clocks.startedAt());
+                if (warmAgo > WARM_LATE.toMillis()) {
+                    problems.add(Problem.warn(bg.lastWarmCycleAt() > 0
+                        ? "warmer last finished " + minutes(warmAgo) + " ago"
+                        : "warmer has not finished a cycle in the " + minutes(warmAgo) + " since the start"));
+                }
+            }
+            if (bg.lastRefreshAt() >= 0) {
+                long refreshAgo = now - (bg.lastRefreshAt() > 0 ? bg.lastRefreshAt() : clocks.startedAt());
+                if (refreshAgo > REFRESH_LATE.toMillis()) {
+                    problems.add(Problem.error(bg.lastRefreshAt() > 0
+                        ? "build watcher last refreshed " + minutes(refreshAgo) + " ago"
+                        : "build watcher has not refreshed in the " + minutes(refreshAgo) + " since the start"));
+                }
+            }
+            if (bg.lastMasterScanAt() >= 0) {
+                long masterAgo = now - (bg.lastMasterScanAt() > 0 ? bg.lastMasterScanAt() : clocks.startedAt());
+                if (masterAgo > MASTER_LATE.toMillis()) {
+                    problems.add(Problem.warn(bg.lastMasterScanAt() > 0
+                        ? "master suite scan last ran " + minutes(masterAgo) + " ago"
+                        : "master suite scan has not run in the " + minutes(masterAgo) + " since the start"));
+                }
+            }
+            if (bg.lastFlakyHarvestAt() >= 0) {
+                long flakyAgo = now - (bg.lastFlakyHarvestAt() > 0 ? bg.lastFlakyHarvestAt() : clocks.startedAt());
+                if (flakyAgo > MASTER_LATE.toMillis()) {
+                    problems.add(Problem.warn(bg.lastFlakyHarvestAt() > 0
+                        ? "flaky stats harvest last ran " + minutes(flakyAgo) + " ago"
+                        : "flaky stats harvest has not run in the " + minutes(flakyAgo) + " since the start"));
+                }
+            }
+            if (bg.tcTotalHour() >= TC_MIN_CALLS && bg.tcFailHour() > TC_FAIL_WARN * bg.tcTotalHour()) {
+                problems.add(Problem.warn("TeamCity failed " + bg.tcFailHour() + " of " + bg.tcTotalHour()
+                    + " calls in the last hour"));
+            }
         }
 
         if (clocks.pooledTokens() == 0 && clocks.enrolled() > 0) {
@@ -201,6 +291,11 @@ public class ServiceHealth {
      */
     record Clocks(long startedAt, long lastSweepAt, long lastPollAt, boolean warming, long warmStartedAt,
         int warmTried, int warmFailed, int pooledTokens, int enrolled) {
+    }
+
+    /** Background job timestamps (-1 when not wired, 0 when not run yet) and TeamCity's hourly call window. */
+    record Background(boolean warms, long lastWarmCycleAt, long lastRefreshAt, long lastMasterScanAt,
+        long lastFlakyHarvestAt, long tcTotalHour, long tcFailHour) {
     }
 
     /**

@@ -746,7 +746,8 @@ class FlakyBoardPageTest {
             + "target=\"_self\">#13655</a></p><p class=\"muted\">A PR run of this suite can end the same way: it then "
             + "shows as a broken suite, not as a blocker.</p><div class=\"acts\"><a class=\"ext\" href=\"https://ci2.example/"
             + "buildConfiguration/IgniteTests24Java8_PlatformCppWin/9000\" target=\"_self\" rel=\"noopener\" title=\"Open "
-            + "the latest problem run in TeamCity.\">latest problem run</a></div>"
+            + "the latest problem run in TeamCity.\">latest problem run</a><span class=\"lb-live\" "
+            + "data-suite=\"IgniteTests24Java8_PlatformCppWin\"></span></div>"
             + "<details data-history-key=\"suite@IgniteTests24Java8_PlatformCppWin\">"
             + "<summary data-history=\"suite@IgniteTests24Java8_PlatformCppWin\">Master runs, old → new</summary><ul>")
             .contains("aria-label=\"3 Oct 08:16 · reported its tests · click opens build #8901\"")
@@ -1393,6 +1394,34 @@ class FlakyBoardPageTest {
         assertThat(out.get("flashed").asText()).isEqualTo("copied");
         assertThat(panel(html, "105@IgniteTests24Java8_Cache")).contains("data-ai=\"105@IgniteTests24Java8_Cache\"")
             .doesNotContain("data-copy", "<pre>", "Failure message");
+    }
+
+    @Test
+    void freshnessLineIncludesProblemSuiteFinishTimesEvenWithoutFlakyTests() throws Exception {
+        JsonNode out = PageScript.run("master.html", BOARD + """
+            const art = suite('ControlUtility', 'Control Utility', 'PPPA');
+            board([], { suites: [art] });
+            await page.load('');
+            report({ what: page.el('what').textContent });
+            """);
+
+        assertThat(out.get("what").asText()).contains("Up to 100 master runs per test or suite", "latest finished");
+    }
+
+    @Test
+    void artifactProblemSuiteShowsArtifactsTagAndLiveRerunSlot() throws Exception {
+        JsonNode out = PageScript.run("master.html", BOARD + """
+            const art = suite('ControlUtility', 'Control Utility', 'PPPA');
+            board([], { suites: [art] });
+            await page.load('');
+            await press({ row: key(art) });
+            report({ html: page.el('flaky').innerHTML, text: page.el('flaky').textContent });
+            """);
+
+        assertThat(out.get("text").asText()).contains("Control Utility", "artifacts");
+        assertThat(out.get("html").asText())
+            .contains("title=\"Artifacts unavailable: 1 of 4 master runs.\"")
+            .contains("<span class=\"lb-live\" data-suite=\"IgniteTests24Java8_ControlUtility\"></span>");
     }
 
     /** The board's chip while PR 13655 re-runs the suite all its rows are in; {@code run} gives state and timings. */

@@ -61,6 +61,10 @@ public class RerunTracker implements SnapshotCache {
         this.events = events;
     }
 
+    public long lastRefreshAt() {
+        return lastRefreshAt;
+    }
+
     /** Whether any tracked build (chain or suite re-run) of this PR is still queued/running. */
     public boolean hasActive(int pr) {
         return tracked.values().stream().anyMatch(t -> t.pr == pr);

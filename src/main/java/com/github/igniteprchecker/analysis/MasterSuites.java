@@ -22,6 +22,8 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -41,6 +43,8 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Component
 public class MasterSuites implements SnapshotCache {
+    private static final Logger log = LoggerFactory.getLogger(MasterSuites.class);
+
     /** How many chains a cycle reads at most: an answer holds the runs of all ~150 suites. */
     static final int CHAINS_PER_CYCLE = 5;
 
@@ -63,6 +67,8 @@ public class MasterSuites implements SnapshotCache {
     /** Suite -> PR number -> when a run of the PR last left the suite broken. */
     private final Map<String, Map<Integer, Long>> prSeen = new HashMap<>();
 
+    private volatile long lastScanAt;
+
     public MasterSuites(AnalysisCache cache, ObjectMapper mapper, TcClient tc, Warmer warmer, SuiteBaseline baseline,
         FlakyStats flaky, AnalysisProperties analysis) {
         this.cache = cache;
@@ -74,6 +80,10 @@ public class MasterSuites implements SnapshotCache {
         this.depth = analysis.historyDepth();
     }
 
+    public long lastScanAt() {
+        return lastScanAt;
+    }
+
     /**
      * Notes the PRs whose cached verdicts have broken suites, and reads the master chains not read yet, with a pooled
      * token. A chain TeamCity failed to give is asked for again in a later cycle; when the list of chains fails, or
@@ -81,6 +91,7 @@ public class MasterSuites implements SnapshotCache {
      */
     @Scheduled(fixedDelay = 180_000, initialDelay = 40_000)
     void scan() {
+        lastScanAt = System.currentTimeMillis();
         recordPrs();
 
         String token = warmer.borrowToken();
@@ -98,6 +109,7 @@ public class MasterSuites implements SnapshotCache {
             }
         }
         catch (RuntimeException e) {
+            log.warn("master suite chain listing failed: {}", e.toString());
             return;
         }
         if (unread.isEmpty())
@@ -110,8 +122,11 @@ public class MasterSuites implements SnapshotCache {
                 add(chain, tc.chainSuiteRuns(token, chain), masterTests);
             }
             catch (RuntimeException e) {
-                if (++strikes >= 2)
+                if (++strikes >= 2) {
+                    log.warn("master suite scan stopped after {} failed chains (chain {}): {}", strikes, chain,
+                        e.toString());
                     return;
+                }
             }
         }
     }
@@ -218,7 +233,7 @@ public class MasterSuites implements SnapshotCache {
             return OnMaster.FINE;
 
         ProblemKind kind = types.stream().map(ProblemKind::of).min(ProblemKind::compareTo).orElseThrow();
-        if (kind == ProblemKind.COMPILATION || kind == ProblemKind.OTHER)
+        if (kind == ProblemKind.COMPILATION || kind == ProblemKind.ARTIFACTS || kind == ProblemKind.OTHER)
             return OnMaster.UNKNOWN;
         if (s.runs.get(s.runs.size() - 1).kind() != kind.letter())
             return OnMaster.UNKNOWN;
@@ -264,7 +279,7 @@ public class MasterSuites implements SnapshotCache {
         if (run == null || run.canceledInfo() != null || !excusableOnTarget(suite) || suite.problemTypes().isEmpty())
             return false;
         ProblemKind kind = suite.problemTypes().stream().map(ProblemKind::of).min(ProblemKind::compareTo).orElseThrow();
-        if (kind == ProblemKind.COMPILATION || kind == ProblemKind.OTHER)
+        if (kind == ProblemKind.COMPILATION || kind == ProblemKind.ARTIFACTS || kind == ProblemKind.OTHER)
             return false;
         Character actual = kindOf(run, suite.baseline());
         return actual != null && actual == kind.letter();

@@ -542,7 +542,7 @@ class PostVisaPageTest {
         assertThat(out.get("line").asText()).isEqualTo("пробует снова");
         assertThat(out.get("button").asText()).isEqualTo("Отправить");
         assertThat(out.get("why").asText()).isEqualTo("Виза: JIRA её не приняла, чекер пробует снова каждые десять"
-            + " минут. Кнопка «В JIRA» берёт токен JIRA, который ты сохраняешь в разделе «Настройки», а там его нет."
+            + " минут. Кнопка «Отправить» для JIRA берёт токен JIRA, который ты сохраняешь в разделе «Настройки», а там его нет."
             + " Когда ты сохранишь токен, заодно включится опция «Ставить визу моим прогонам в JIRA».");
         assertThat(out.get("label").asText()).isEqualTo("О вердикте в JIRA");
     }

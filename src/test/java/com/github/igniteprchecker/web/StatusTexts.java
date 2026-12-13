@@ -75,10 +75,18 @@ final class StatusTexts {
         GithubClient.WriteState writes = new GithubClient.WriteState(NOW + 20 * MINUTE, WRITE_REFUSED, NOW - MINUTE,
             List.of("PR 13575", "user alice"));
         List<ServiceHealth.Problem> out = new ArrayList<>(assess(clocks(NOW - 40 * MINUTE, NOW - 30 * MINUTE, 0, true,
-            NOW - 20 * MINUTE, 10, 9, 0, 3), persistence, CONFIG_PROBLEMS, account(checks()), writes).problems());
+            NOW - 20 * MINUTE, 10, 9, 0, 3), persistence, CONFIG_PROBLEMS, account(checks()), writes, null).problems());
         out.addAll(assess(clocks(NOW - 40 * MINUTE, 0, NOW - 6 * MINUTE, false, 0, 0, 0, 0, 1),
             new CacheStore.Status(true, false, SNAPSHOTS_OFF.get(0), List.of(), Map.of(), null), List.of(),
-            new GithubClient.AppAccount("refused", null, null), null).problems());
+            new GithubClient.AppAccount("refused", null, null), null, null).problems());
+        out.addAll(assess(clocks(NOW - 40 * MINUTE, NOW - MINUTE, NOW - MINUTE, false, 0, 0, 0, 1, 1),
+            new CacheStore.Status(false, false, SNAPSHOTS_OFF.get(0), List.of(), Map.of(), null), List.of(),
+            null, null,
+            background(true, NOW - 35 * MINUTE, NOW - 5 * MINUTE, NOW - 20 * MINUTE, NOW - 20 * MINUTE, 100, 12))
+            .problems());
+        out.addAll(assess(clocks(NOW - 40 * MINUTE, NOW - MINUTE, NOW - MINUTE, false, 0, 0, 0, 1, 1),
+            new CacheStore.Status(false, false, SNAPSHOTS_OFF.get(0), List.of(), Map.of(), null), List.of(),
+            null, null, background(true, 0, 0, 0, 0, 0, 0)).problems());
 
         return out;
     }
@@ -127,15 +135,26 @@ final class StatusTexts {
             pooledTokens, enrolled);
     }
 
+    private static Object background(boolean warms, long lastWarmCycleAt, long lastRefreshAt, long lastMasterScanAt,
+        long lastFlakyHarvestAt, long tcTotalHour, long tcFailHour) throws Exception {
+        Constructor<?> make = Class.forName("com.github.igniteprchecker.health.ServiceHealth$Background")
+            .getDeclaredConstructors()[0];
+        make.setAccessible(true);
+
+        return make.newInstance(warms, lastWarmCycleAt, lastRefreshAt, lastMasterScanAt, lastFlakyHarvestAt,
+            tcTotalHour, tcFailHour);
+    }
+
     private static ServiceHealth.Report assess(Object clocks, CacheStore.Status persistence, List<String> config,
-        GithubClient.AppAccount app, GithubClient.WriteState writes) throws Exception {
+        GithubClient.AppAccount app, GithubClient.WriteState writes, Object background) throws Exception {
+        Class<?> bgType = Class.forName("com.github.igniteprchecker.health.ServiceHealth$Background");
         Method assess = ServiceHealth.class.getDeclaredMethod("assess", LogTracker.Snapshot.class, clocks.getClass(),
             CacheStore.Status.class, List.class, GithubClient.AppAccount.class, GithubClient.WriteState.class,
-            long.class);
+            bgType, long.class);
         assess.setAccessible(true);
 
         return (ServiceHealth.Report)assess.invoke(null, new LogTracker.Snapshot(0, 0, 0, 0, 0, List.of()), clocks,
-            persistence, config, app, writes, NOW);
+            persistence, config, app, writes, background, NOW);
     }
 
     @SuppressWarnings("unchecked")

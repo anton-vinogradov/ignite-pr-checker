@@ -305,7 +305,7 @@ function numCell(html, label) {
 
 // The short word of a tag for each kind of problem, by the letter of the kind in a suite's history.
 const KIND_TAGS = { C: phrase('compilation'), T: phrase('timeout'), O: phrase('crash / out of memory'),
-    X: phrase('exit code'), D: phrase('dependency'), U: phrase('other') };
+    X: phrase('exit code'), D: phrase('dependency'), A: phrase('artifacts'), U: phrase('other') };
 
 // The kinds of problem among a suite's runs, each with how many runs it ended: [letter, runs], in the server's order.
 function problemKinds(b) {
@@ -422,7 +422,7 @@ function details(b) {
             + `rel="noopener" title="${isSuite ? T('Open the latest problem run in TeamCity.')
                 : T('Open the latest master failure in TeamCity.')}">`
             + `${isSuite ? T('latest problem run') : T('latest failed master run')}</a>` : '')
-        + (isSuite ? '' : `<span class="lb-live" data-suite="${esc(b.suite)}"></span>`) + '</div>'
+        + `<span class="lb-live" data-suite="${esc(b.suite)}"></span></div>`
         + (b.occurrenceId ? `<p class="muted">${T('Failure message, from its latest failure in a PR:')}</p>`
             + `<pre>${failureHtml(b)}</pre>` : '')
         + masterHistoryLinks(b) + '</div>';
@@ -603,10 +603,12 @@ function liveChip(rr) {
 // What changes as time goes by with the board as it is: how long ago the latest master run finished and each flaky
 // test last failed.
 function paintTimes() {
-    const tests = board.tests || [];
-    const latest = Math.max(0, ...tests.map(b => b.historyCheckedAt && b.history.finished[b.s.n - 1] || 0));
+    const tests = board.tests || [], suites = board.suites || [];
+    const latest = Math.max(0,
+        ...tests.map(b => b.historyCheckedAt && b.history.finished[b.s.n - 1] || 0),
+        ...suites.map(b => b.history.finished[b.s.n - 1] || 0));
     const unchecked = tests.filter(b => !b.historyCheckedAt).length;
-    $('what').textContent = !tests.length ? '' : T`Up to ${runsWindow} master runs per test or suite`
+    $('what').textContent = !tests.length && !suites.length ? '' : T`Up to ${runsWindow} master runs per test or suite`
         + (latest ? ' · ' + T`latest finished ${ago(latest * 1000)}` : '')
         + (unchecked ? ' · ' + T`history checked for ${tests.length - unchecked} of ${tests.length} tests` : '');
     for (const cell of $('flaky').querySelectorAll('[data-ago]')) cell.textContent = ago(+cell.dataset.ago);

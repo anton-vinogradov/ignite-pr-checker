@@ -13,6 +13,7 @@ public enum ProblemKind {
     CRASH('O', "JVM crash / out of memory", "TC_OOME", "TC_JVM_CRASH"),
     EXIT_CODE('X', "non-zero exit code", "TC_EXIT_CODE"),
     DEPENDENCY('D', "failed dependency", "SNAPSHOT_DEPENDENCY_ERROR", "SNAPSHOT_DEPENDENCY_ERROR_BUILD_PROCEEDS_TYPE"),
+    ARTIFACTS('A', "artifacts unavailable", "ARTIFACT_DEPENDENCY_ERROR"),
     /** A problem TeamCity types another way, or a run it named no problem of. */
     OTHER('U', "another problem");
 

@@ -66,9 +66,9 @@ class JournalInRussianTest {
         assertThat(SettingsJournal.text(entries.get(20), Lang.RU)).isEqualTo("Отправлена виза в IGNITE-29117 для PR"
             + " #69 в apache/ignite-python-thin-client, сборка 9424005.");
         assertThat(SettingsJournal.text(entries.get(22), Lang.RU)).as("the words that link to the comment are there")
-            .isEqualTo("Обновлён комментарий с вердиктом RunAll 9001 в PR #13575 кнопкой «В PR» на странице PR.");
+            .isEqualTo("Обновлён комментарий с вердиктом RunAll 9001 в PR #13575 кнопкой «Отправить» на странице PR.");
         assertThat(SettingsJournal.text(entries.get(24), Lang.RU)).isEqualTo("Обновлён комментарий с вердиктом сборки"
-            + " 9424005 в PR #69 в apache/ignite-python-thin-client кнопкой «В PR» на странице PR.");
+            + " 9424005 в PR #69 в apache/ignite-python-thin-client кнопкой «Отправить» на странице PR.");
         assertThat(SettingsJournal.text(entries.get(8), Lang.RU)).isEqualTo("Аккаунт GitHub @alice-gh отвязан. "
             + "Выключено: «Команды в PR», «Чинить checkstyle перед моими прогонами по команде» и «Добавлять в сьюты тесты "
             + "моего PR, которые не запускает ни одна сьюта». Чекер удалил и твой токен GitHub для коммитов.");

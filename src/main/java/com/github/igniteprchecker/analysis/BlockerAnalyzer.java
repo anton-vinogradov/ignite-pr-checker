@@ -1430,7 +1430,7 @@ public class BlockerAnalyzer {
         HistoryStats h = release ? master.under(env) : master.onJdkOf(env);
         String onJdk = env.jdk() != null && master.knowsJdk() ? " on " + env.jdkLabel() : "";
         if (release && env.scale() != null)
-            onJdk += " at " + TcModel.TEST_SCALE_FACTOR + "=" + env.scale();
+            onJdk += " at TEST_SCALE_FACTOR=" + env.scale();
 
         // A failure only stands if it still stands in the last finished run: if that run passed, it
         // clears the failure. The revision is not compared here — a pass on the same code makes the
