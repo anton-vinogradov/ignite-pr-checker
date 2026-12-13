@@ -568,7 +568,7 @@ public class BlockerAnalyzer {
      * incomplete, from 2 minutes to 30: a blip is gone within minutes, and an outage costs one
      * recompute per PR every half an hour.
      */
-    private static boolean retryDue(AnalysisResult r) {
+    public static boolean retryDue(AnalysisResult r) {
         if (r.incompleteSince() <= 0)
             return false;
 

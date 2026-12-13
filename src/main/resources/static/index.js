@@ -517,11 +517,13 @@ function publicVerdictHtml(response, info, query, repo, pr, preview = false) {
         return '<p class="notice">' + T('The verdict for this build and commit is unavailable.') + '</p>';
 
     const suite = repo ? clientSuiteFor(repo) : 'RunAll';
-    const build = publicBuildLink(v.tcBase, v.buildId, suite + ' #' + v.buildId);
+    const build = publicBuildLink(v.tcBase, v.buildId, suite + ' #' + v.buildId)
+        + (v.rerunId > 0 ? ' + ' + publicBuildLink(v.tcBase, v.rerunId, '#' + v.rerunId) : '');
     const commit = v.revision ? 'SHA <code>' + esc(v.revision) + '</code>' : T('Commit unknown');
+    const igniteCommit = repo && v.igniteSha ? ' · ' + T('Ignite master') + ' <code>' + esc(v.igniteSha.slice(0, 7)) + '</code>' : '';
     // Saved Ignite reports from before release-branch support always compared with master.
     const compared = v.targetBranch || 'master';
-    let html = '<p>' + build + ' · ' + commit + comparisonLabel(compared, repo, v.baselineBuildId, v.tcBase) + '</p>';
+    let html = '<p>' + build + ' · ' + commit + igniteCommit + comparisonLabel(compared, repo, v.baselineBuildId, v.tcBase) + '</p>';
     const timing = [];
     if (v.finishedAt) timing.push(T('Run finished {0}', fmtDay(v.finishedAt * 1000)));
     if (!preview && v.computedAt) timing.push(T('Verdict saved {0}', fmtDay(v.computedAt)));
@@ -532,6 +534,9 @@ function publicVerdictHtml(response, info, query, repo, pr, preview = false) {
         html += '<p class="notice">' + T('This verdict is for an older commit. The PR is now at {0}.', esc(info.headSha)) + '</p>';
     if (v.mixed) html += '<p class="notice">' + T('This run includes suites from different commits.') + '</p>';
     if (v.interrupted) html += '<p class="notice">' + T('The run was interrupted. Only partial results are available.') + '</p>';
+    if (v.recoveredBuild && v.skippedSuites?.length)
+        html += '<p class="notice">' + esc(T('{0} failed in this run and passed on a re-run since — {1} dependent suites never ran.',
+            v.recoveredBuild, v.skippedSuites.length)) + '</p>';
     if (v.incomplete === true)
         html += '<p class="notice">' + T('TeamCity returned only part of the data. This verdict is preliminary.') + '</p>';
     const retargeted = !repo && info?.targetBranch && info.targetBranch !== compared;
@@ -545,17 +550,52 @@ function publicVerdictHtml(response, info, query, repo, pr, preview = false) {
         && !unbased.length && !info.run && v.incomplete !== true;
     const master = repo === null && confirmed && v.onlyMasterFailures === true;
     html += publicHeading(v, confirmed, master);
-    html += '<p>' + T('Suites run: {0} · Reused: {1}', esc(v.suitesRan), esc(v.suitesReused)) + '</p>';
+    const nextLine = publicNextLine(v, info, confirmed, master, outdated, retargeted);
+    if (nextLine) html += '<p class="muted">' + esc(nextLine) + '</p>';
+    if (!repo || compositeProject(repo))
+        html += '<p>' + T('Suites run: {0} · Reused: {1}', esc(v.suitesRan), esc(v.suitesReused)) + '</p>';
     const broken = master ? matchingSuiteHeading(v.targetBranch) : T('Broken suites');
     for (const [key, label, open] of [['blockers', T('Blockers'), true], ['brokenSuites', broken, true],
         ['watch', T('Tests to watch'), true], ['unverified', T('Unverified failures'), true],
         ['shrunkSuites', shrunkHeading(v.targetBranch), true], ['cancelledSuites', T('Cancelled suites'), true],
-        ['skippedSuites', T('Did not run'), false]]) {
+        ['skippedSuites', T('Did not run'), false],
+        ['unstableSuites', T('Crashed near the end of the run'), false]]) {
         const rows = v[key];
-        if (rows?.length) html += publicGroup(label, rows.length, publicSuites(rows, v.tcBase), open);
+        if (!rows?.length) continue;
+        const body = key === 'brokenSuites' ? publicBrokenSuites(rows, v.tcBase)
+            : key === 'skippedSuites' ? publicSkippedSuites(rows, v.tcBase)
+            : publicSuites(rows, v.tcBase);
+        html += publicGroup(label, rows.length, body, open);
     }
     if (v.filtered?.length) html += publicFiltered(v.filtered, v.tcBase, v.targetBranch);
     return html;
+}
+
+function publicNextLine(v, info, confirmed, master, outdated, retargeted) {
+    if (master || v.mergedAt > 0 || info?.run || v.standing === 'CLEAN' && confirmed) return '';
+    if (outdated || retargeted || v.mixed || v.recoveredBuild)
+        return T('Next: start a new run on the current PR head.');
+    if (v.standing === 'BLOCKERS') {
+        return (v.blockers || []).some(b => String(b.reason || '').includes('1 run'))
+            ? T('Next: re-run suites with 1-run blockers to confirm, and fix confirmed blockers.')
+            : T('Next: fix the blockers, push, and start a new run.');
+    }
+    if (v.standing === 'WATCH') return T('Next: re-run the suites to watch on the same commit.');
+    if (v.failedBuild) {
+        return (v.brokenSuites || []).some(s => s.reason === 'compilation error')
+            ? T('Next: fix the build failure and start a new run.')
+            : T('Next: start a new run to cover the suites that did not run.');
+    }
+    if ((v.brokenSuites || []).length) {
+        return (v.brokenSuites || []).every(s => s.reason === 'compilation error')
+            ? T('Next: fix the compilation error, push, and start a new run.')
+            : T('Next: re-run the broken suites or start a new run.');
+    }
+    if ((v.cancelledSuites || []).length) return T('Next: start a new run to cover the cancelled suites.');
+    if ((v.shrunkSuites || []).length) return T('Next: check why fewer tests ran and re-run if unintentional.');
+    if (v.incomplete === true || (v.unverified || []).length)
+        return T('Next: recheck the verdict later after TeamCity recovers.');
+    return '';
 }
 
 function publicHeading(v, confirmed, master) {
@@ -620,6 +660,45 @@ function publicSuites(rows, base, filtered = false) {
         const items = entries.map(row => [row.name, filtered ? null : tr(row.reason)]
             .filter(Boolean).map(esc).join(' — ')).filter(Boolean);
         if (items.length) html += '<ul><li>' + items.join('</li><li>') + '</li></ul>';
+    }
+    return html;
+}
+
+function publicBrokenSuites(rows, base) {
+    const byCause = new Map();
+    for (const row of rows) {
+        const cause = tr(row.reason) || '';
+        const key = cause || JSON.stringify([row.suiteBuildId, row.suiteName]);
+        if (!byCause.has(key)) byCause.set(key, []);
+        byCause.get(key).push(row);
+    }
+    let html = '';
+    for (const entries of byCause.values()) {
+        const cause = tr(entries[0].reason) || '';
+        if (entries.length === 1 || !cause) {
+            const { suiteBuildId, suiteName } = entries[0];
+            html += '<p><b>' + publicBuildLink(base, suiteBuildId, suiteName || T('Unknown suite')) + '</b></p>';
+            if (cause) html += '<ul><li>' + esc(cause) + '</li></ul>';
+        } else {
+            const links = entries.map(r => publicBuildLink(base, r.suiteBuildId, r.suiteName || T('Unknown suite')));
+            html += '<p><b>' + esc(cause) + ' (' + entries.length + '):</b> ' + links.join(', ') + '</p>';
+        }
+    }
+    return html;
+}
+
+function publicSkippedSuites(rows, base) {
+    const byCause = new Map();
+    for (const row of rows) {
+        const cause = tr(row.reason) || '';
+        if (!byCause.has(cause)) byCause.set(cause, []);
+        byCause.get(cause).push(row);
+    }
+    let html = '';
+    for (const [cause, entries] of byCause) {
+        const links = entries.map(r => publicBuildLink(base, r.suiteBuildId, r.suiteName || T('Unknown suite')));
+        html += '<p>' + (cause ? '<b>' + esc(cause) + ' (' + entries.length + '):</b> ' : '')
+            + links.join(', ') + '</p>';
     }
     return html;
 }

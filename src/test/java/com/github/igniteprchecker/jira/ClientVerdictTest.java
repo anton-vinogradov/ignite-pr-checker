@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
+import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -292,10 +293,30 @@ class ClientVerdictTest {
         String markdown = ClientVerdict.markdown("https://ci2.example/", "Author", run, verdict);
 
         assertThat(wiki).contains("Extensions build chain", "The verdict covers its dependent suites.",
-            "AOP — compilation error", "ran the build chain again on the same commits")
+            "[Full verdict|https://checker.example/extensions?pr=370&build=9492239]",
+            "AOP — compilation error", "*Next:* fix the build or compilation failure",
+            "ran the build chain again on the same commits")
             .doesNotContain("one suite only", "No other suite ran");
-        assertThat(markdown).contains("apache/ignite-extensions/pull/370", "extensions?pr=370", "AOP — compilation error")
+        assertThat(markdown).contains("apache/ignite-extensions/pull/370", "extensions?pr=370",
+            "AOP — compilation error", "**Next:** fix the build or compilation failure")
             .doesNotContain("one suite only", "No other suite ran");
+    }
+
+    @Test
+    void extensionsVerdictGroupsBrokenSuitesAndListsCancelledSuites() {
+        ClientVerdict.Run run = new ClientVerdict.Run(9492239, "Extensions: All Tests", "apache/ignite", "1f2e3d4",
+            "apache/ignite-extensions", 370, "d3b836f", "https://checker.example/extensions?pr=370", true);
+        BrokenSuite a = new BrokenSuite("Ext_A", 9492211, "Ext A", List.of("Failed to resolve artifacts"), 0, 50);
+        BrokenSuite b = new BrokenSuite("Ext_B", 9492212, "Ext B", List.of("Failed to resolve artifacts"), 0, 50);
+        CancelledSuite c = new CancelledSuite("Ext_C", 9492213, "Ext C", null, null, true, 0);
+        AnalysisResult verdict = new AnalysisResult(370, 9492239L, "pull/370", 0, List.of(), List.of(), List.of(),
+            List.of(a, b), List.of(), 2, 0, true, 1, false, 0, 0, 0, 0, 0, List.of(), List.of(c), List.of(), 0);
+
+        String markdown = ClientVerdict.markdown("https://ci2.example/", "Author", run, verdict);
+
+        assertThat(markdown).contains("**2 suites have no reliable result:** ci2 glitch: artifacts unavailable (2 suites) — Ext A, Ext B.")
+            .contains("**1 suite never ran:** Ext C.")
+            .contains("**Next:** run `/run-all` again to cover the suites without a result.");
     }
 
     private static AnalysisResult result(List<BrokenSuite> broken, List<TestVerdict> filtered,

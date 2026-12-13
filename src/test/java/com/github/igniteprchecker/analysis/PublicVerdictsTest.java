@@ -429,6 +429,48 @@ class PublicVerdictsTest {
             .hasSize(8).containsOnly("failed dependency");
     }
 
+    @Test
+    void doubtTagsArePublishedInGuestReports() {
+        TestVerdict oneRun = new TestVerdict(1, "Example.one()", "cache", 44, "Cache", "occ", true, false,
+            "reason", "F", 1, List.of(TestVerdict.Doubt.ONE_RUN, TestVerdict.Doubt.NO_MASTER_HISTORY));
+        AnalysisResult run = new AnalysisResult(42, 105, "pull/42/head", 1, List.of(oneRun), List.of(), List.of(),
+            List.of(), List.of(), 10, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(),
+            0, SHA, 0);
+
+        PublicVerdicts.Report saved = reports.report("ignite", SHA, 105, run);
+
+        assertThat(saved.blockers())
+            .containsExactly(new PublicVerdicts.Item("Cache", 44, "Example.one()", "1 run · no master history"));
+    }
+
+    @Test
+    void unstableSuitesArePublishedInGuestReports() {
+        BrokenSuite unstable = new BrokenSuite("pds", 48, "PDS", List.of("execution timeout"), 95, 100);
+        AnalysisResult run = new AnalysisResult(42, 105, "pull/42/head", 1, List.of(), List.of(), List.of(),
+            List.of(), List.of(), 10, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(unstable), List.of(), List.of(),
+            0, SHA, 0);
+
+        PublicVerdicts.Report saved = reports.report("ignite", SHA, 105, run);
+
+        assertThat(saved.unstableSuites())
+            .containsExactly(new PublicVerdicts.Item("PDS", 48, null, "execution timeout · ran 95 of master's 100 tests"));
+    }
+
+    @Test
+    void brokenSuitesIncludeTestShortfallOrFallbackCauseWhenZeroTestsRan() {
+        BrokenSuite partial = new BrokenSuite("cache", 45, "Cache", List.of("execution timeout"), 33, 67);
+        BrokenSuite blank = new BrokenSuite("sql", 46, "SQL", List.of("Custom internal error"), 0, 100);
+        AnalysisResult run = new AnalysisResult(42, 106, "pull/42/head", 1, List.of(), List.of(), List.of(),
+            List.of(partial, blank), List.of(), 10, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(),
+            0, SHA, 0);
+
+        PublicVerdicts.Report saved = reports.report("ignite", SHA, 106, run);
+
+        assertThat(saved.brokenSuites()).containsExactly(
+            new PublicVerdicts.Item("Cache", 45, null, "execution timeout · ran 33 of master's 67 tests"),
+            new PublicVerdicts.Item("SQL", 46, null, "failed without running tests"));
+    }
+
     private static AnalysisResult result(long build, long at, String sha, boolean live) {
         return result(build, at, sha, live, 0);
     }

@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
@@ -56,15 +57,24 @@ public class ClientRuns {
 
     private final PublicVerdicts published;
 
+    private final String publicUrl;
+
     public ClientRuns(GithubClient github, TcClient tc, BlockerAnalyzer analyzer,
         AnalysisProperties analysis, TeamcityProperties teamcity) {
-        this(github, tc, analyzer, analysis, teamcity, null);
+        this(github, tc, analyzer, analysis, teamcity, null, null);
+    }
+
+    public ClientRuns(GithubClient github, TcClient tc, BlockerAnalyzer analyzer,
+        AnalysisProperties analysis, TeamcityProperties teamcity, PublicVerdicts published) {
+        this(github, tc, analyzer, analysis, teamcity, published, null);
     }
 
     @Autowired
     public ClientRuns(GithubClient github, TcClient tc, BlockerAnalyzer analyzer,
-        AnalysisProperties analysis, TeamcityProperties teamcity, PublicVerdicts published) {
+        AnalysisProperties analysis, TeamcityProperties teamcity, PublicVerdicts published,
+        @Value("${app.public-url:https://ignite-pr-checker.is-a.dev}") String publicUrl) {
         this.published = published;
+        this.publicUrl = publicUrl;
         this.github = github;
         this.tc = tc;
         this.analyzer = analyzer;
@@ -217,7 +227,9 @@ public class ClientRuns {
     public void publish(ClientSpec spec, PinnedRun pins, AnalysisResult result, ClientVerdict.Rerun rerun) {
         if (published != null) {
             ClientVerdict.Run run = run(spec, result.prNumber(), result.buildId(), spec.suiteLabel(), pins, null);
-            published.remember(spec.key(), run.clientSha(), ClientVerdict.ran(run, rerun), result);
+            Long countedRerun = rerun != null && rerun.counted() && !rerun.standsIn() ? rerun.buildId() : null;
+            published.remember(spec.key(), run.clientSha(), ClientVerdict.ran(run, rerun), result, run.igniteSha(),
+                countedRerun);
         }
     }
 
@@ -236,7 +248,8 @@ public class ClientRuns {
     /** The run's verdict in JIRA's wiki markup, scoped to the project's suite or composite chain. */
     public String visaBody(ClientSpec spec, int pr, long buildId, String suiteName, PinnedRun pinned, AnalysisResult r,
         ClientVerdict.Rerun rerun) {
-        return ClientVerdict.wiki(tcBase, run(spec, pr, buildId, suiteName, pinned, null), r, rerun);
+        String page = publicUrl == null || publicUrl.isBlank() ? null : pageUrl(publicUrl, spec, pr);
+        return ClientVerdict.wiki(tcBase, run(spec, pr, buildId, suiteName, pinned, page), r, rerun);
     }
 
     /**
@@ -247,8 +260,9 @@ public class ClientRuns {
      */
     public String pageVisaBody(ClientSpec spec, int pr, long buildId, long rerunId, String suiteName, String clientSha,
         String igniteSha, AnalysisResult r) {
+        String page = publicUrl == null || publicUrl.isBlank() ? null : publicPage(spec, pageUrl(publicUrl, spec, pr));
         return ClientVerdict.wiki(tcBase, new ClientVerdict.Run(buildId, suiteName, github.repo(), igniteSha,
-            spec.repo(), pr, clientSha, null, spec.composite()), r,
+            spec.repo(), pr, clientSha, page, spec.composite()), r,
             rerunId == 0 ? null : ClientVerdict.Rerun.sameCommits(rerunId));
     }
 

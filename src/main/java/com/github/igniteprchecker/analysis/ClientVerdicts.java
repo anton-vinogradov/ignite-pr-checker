@@ -286,7 +286,8 @@ public class ClientVerdicts {
                     : analyzer.analyzeSuiteRun(token, pr, branch, run.buildId(), run.rerunId());
             results.put(key, r);
             if (published != null)
-                published.remember(spec.key(), run.clientSha(), run.buildId(), r);
+                published.remember(spec.key(), run.clientSha(), run.buildId(), r, run.igniteSha(),
+                    run.rerunId() > 0 ? run.rerunId() : null);
             inFlight.remove(key, mine);
             mine.complete(r);
 

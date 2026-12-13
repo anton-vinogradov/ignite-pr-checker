@@ -220,6 +220,58 @@ class ClientProjectsFlowTest {
         }
     }
 
+    @Test
+    void standsInCompositeRerunAnalyzesReplacementBuildAlone() {
+        try (Fixture f = new Fixture()) {
+            ClientSpec ext = f.projects.require("extensions");
+            long original = f.buildId(ext);
+            long replacement = original + 100;
+            f.onlyExtensionsCommand("Author", "/run-all");
+            f.commands.poll();
+
+            TcModel.Build cancelledByTc = new TcModel.Build(original, "UNKNOWN", "finished", ext.branch(69),
+                ext.suite(), "https://ci2.example/build/" + original, null, null,
+                com.github.igniteprchecker.tc.TcDates.format(Instant.now().plusSeconds(60).getEpochSecond()), null, null,
+                new TcModel.BuildType(ext.suite(), ext.suiteLabel()), null, null, null, null, null, null,
+                new TcModel.CanceledInfo("Agent disconnected", null));
+            when(f.tc.getBuildState("tc", original)).thenReturn(cancelledByTc);
+            when(f.tc.suiteRun("tc", original)).thenReturn(cancelledByTc);
+            f.commands.updateEtas();
+
+            when(f.tc.getBuildState("tc", replacement)).thenReturn(f.build(ext, replacement, "SUCCESS"));
+            when(f.analyzer.analyzeCompositeRun("tc", 69, ext, replacement, 0)).thenReturn(f.verdict(ext, false));
+            f.commands.updateEtas();
+
+            verify(f.analyzer).analyzeCompositeRun("tc", 69, ext, replacement, 0);
+            verify(f.analyzer, never()).analyzeCompositeRun("tc", 69, ext, original, replacement);
+            assertThat(f.posted).anySatisfy(p -> assertThat(p.body()).contains("TeamCity cancelled", "No blockers"));
+        }
+    }
+
+    @Test
+    void compositeExtensionsProgressUsesChainRemainingSeconds() {
+        try (Fixture f = new Fixture()) {
+            ClientSpec ext = f.projects.require("extensions");
+            long id = f.buildId(ext);
+            f.onlyExtensionsCommand("Author", "/run-all");
+            f.commands.poll();
+
+            TcModel.Build running = new TcModel.Build(id, null, "running", ext.branch(69), ext.suite(),
+                "https://ci2.example/build/" + id, null, null, null, null, null,
+                new TcModel.BuildType(ext.suite(), ext.suiteLabel()), null, null, null, null, null, null);
+            when(f.tc.getBuildState("tc", id)).thenReturn(running);
+            when(f.tc.chainRemainingSeconds("tc", id)).thenReturn(1800L);
+            when(f.github.appEdit(eq(ext.repo()), eq(69), any(), org.mockito.ArgumentMatchers.anyLong(), anyString()))
+                .thenReturn(true);
+
+            f.commands.updateEtas();
+
+            verify(f.tc).chainRemainingSeconds("tc", id);
+            verify(f.github).appEdit(eq(ext.repo()), eq(69), eq("author"), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.contains("expected to finish **≈ "));
+        }
+    }
+
     private record Posted(String repo, String body) {
     }
 

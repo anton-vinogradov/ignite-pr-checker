@@ -148,16 +148,20 @@ public class VisaService {
 
     /**
      * The line on the test classes Ignite's own abandoned-tests check finds in no test suite, which CI never runs, in
-     * both markups after an empty line; empty when it finds none. The verdict above it stays as it is.
+     * both markups after an empty line; empty when it finds none. When no blockers or other caveats stand above it,
+     * the headline notes the unrun classes instead of marking the PR clean.
      */
     Ending notInAnySuite(int pr) {
-        return notInAnySuite(pr, "master");
+        return notInAnySuite(pr, "master", null);
     }
 
-    private Ending notInAnySuite(int pr, String targetBranch) {
-        Optional<AbandonedTestsCheck.Outcome> check = prTests == null ? Optional.empty() : "master".equals(targetBranch) ? prTests.notInAnySuite(pr) : prTests.notInAnySuite(pr, targetBranch);
+    private Ending notInAnySuite(int pr, String targetBranch, String testedSha) {
+        Optional<AbandonedTestsCheck.Outcome> check = prTests == null ? Optional.empty()
+            : testedSha != null && !testedSha.isBlank() ? prTests.notInAnySuite(pr, targetBranch, testedSha)
+            : "master".equals(targetBranch) ? prTests.notInAnySuite(pr)
+            : prTests.notInAnySuite(pr, targetBranch);
         if (check.isEmpty())
-            return new Ending("", "");
+            return new Ending("", "", 0);
 
         List<String> classes = check.get().classes().stream().map(c -> c.substring(c.lastIndexOf('.') + 1)).toList();
         boolean one = classes.size() == 1;
@@ -172,13 +176,14 @@ public class VisaService {
             "\n\n⚠️ **" + what + "**" + says + names(classes.stream().map(c -> "`" + c + "`").toList()) + " ("
                 + (url == null ? name : "[" + name + "](" + url + ")") + " on `" + sha + "`)" + todo + "`@Ignore`.",
             "\n\n(!) *" + what + "*" + says + names(classes.stream().map(c -> "{{" + c + "}}").toList()) + " ("
-                + (url == null ? name : "[" + name + "|" + url + "]") + " on {{" + sha + "}})" + todo + "{{@Ignore}}.");
+                + (url == null ? name : "[" + name + "|" + url + "]") + " on {{" + sha + "}})" + todo + "{{@Ignore}}.",
+            classes.size());
     }
 
     private String verdict(Ink ink, int pr, AnalysisResult r, Integer commitsAhead, String sha) {
         String base = tcBase();
         String page = page(pr);
-        if (ink == Ink.MARKDOWN && (published == null || published.supports("ignite"))) {
+        if (published == null || published.supports("ignite")) {
             String revision = PublicVerdicts.revision(r.revision());
             // TeamCity may have confirmed the revision only when the comment was ready to post.
             if (published != null && revision == null && PublicVerdicts.revision(sha) != null
@@ -191,7 +196,9 @@ public class VisaService {
         TestGroups tests = new TestGroups(base, page);
         Broken broken = Broken.of(r, masters);
         String target = ink.text(Caveats.comparisonBranch(r));
-        Found found = found(ink, r, broken);
+        String testedSha = sha != null && !sha.isBlank() ? sha : r.revision();
+        Ending inNoSuite = notInAnySuite(pr, Caveats.comparisonBranch(r), testedSha);
+        Found found = found(ink, r, broken, inNoSuite.count());
         // A mixed run says of itself which commits it tested: its suites may have run on the PR's head.
         boolean old = r.otherCodeRuns().isEmpty() && commitsAhead != null && commitsAhead > 0;
         boolean unknownHead = r.otherCodeRuns().isEmpty() && commitsAhead != null && commitsAhead < 0;
@@ -272,7 +279,6 @@ public class VisaService {
         if (next != null)
             blocks.add(ink.bold("Next:") + " " + next);
 
-        Ending inNoSuite = notInAnySuite(pr, Caveats.comparisonBranch(r));
         if (!inNoSuite.markdown().isEmpty())
             blocks.add(ink.icon(inNoSuite.markdown(), inNoSuite.wiki()).strip());
 
@@ -305,7 +311,7 @@ public class VisaService {
      * run that blames nothing but proves nothing either while it leaves the author nothing to do: its suites broke
      * as they do on master, or it is still going.
      */
-    private static Found found(Ink ink, AnalysisResult r, Broken broken) {
+    private static Found found(Ink ink, AnalysisResult r, Broken broken, int abandonedClasses) {
         Caveats.Standing standing = Caveats.standing(r, null);
         if (standing == Caveats.Standing.BLOCKERS)
             return new Found("❌", "(x)", blockersIn(r.blockers()) + onOneRun(r.blockers()), Said.NOTHING);
@@ -313,8 +319,15 @@ public class VisaService {
             return new Found("⚠️", "(!)", "No proven blockers yet, " + needsRerun(r.watch().size(), "test"),
                 Said.WATCH);
         }
-        if (standing == Caveats.Standing.CLEAN)
+        if (standing == Caveats.Standing.CLEAN) {
+            if (abandonedClasses > 0) {
+                String what = abandonedClasses == 1 ? "1 test class is in no test suite"
+                    : abandonedClasses + " test classes are in no test suite";
+
+                return new Found("⚠️", "(!)", "No blockers found, " + what, Said.NOTHING);
+            }
             return new Found("✅", "(/)", "No blockers", Said.NOTHING);
+        }
         if (broken.nothingElseRan(r) && broken.roots().get(0).root() != null)
             return new Found("🛑", "(x)", "No verdict: " + rootName(ink, broken.roots().get(0)) + " failed", Said.ROOT);
         if (r.live()) {
@@ -332,7 +345,7 @@ public class VisaService {
         if (!broken.rerun().isEmpty()) {
             int n = broken.rerun().size();
 
-            return new Found("⚠️", "(!)", said + (broken.rerunnable().isEmpty() ? count(n, "suite") + " gave no result"
+            return new Found("⚠️", "(!)", said + (broken.rerunnable().size() < n ? count(n, "suite") + " gave no result"
                 : needsRerun(n, "suite")), Said.RERUN);
         }
 
@@ -368,29 +381,46 @@ public class VisaService {
             return "run RunAll on the current head.";
         if (r.live())
             return "wait for " + (r.liveBuildId() == r.buildId() ? "this run" : "the newer run") + " to finish.";
-        if (ink == Ink.MARKDOWN && FailedSuites.complete(r)
-            && (!r.blockers().isEmpty() || !broken.rerunnable().isEmpty())) {
+        List<BrokenSuite> codeFix = broken.rerun().stream().filter(BrokenSuite::needsCodeFix).toList();
+        if (ink == Ink.MARKDOWN && FailedSuites.complete(r) && broken.roots().isEmpty()
+            && (TestGroups.oneRun(r.blockers()) > 0 || !broken.rerunnable().isEmpty())) {
             int n = FailedSuites.of(r).size();
             if (n > 0 && n <= StandingVisas.MAX_SUITES_PER_RERUN) {
                 String retry = "comment `/rerun-failed` to retry " + count(n, "failed suite")
-                    + " with priority on this commit.";
+                    + " with priority on this commit";
                 if (!r.blockers().isEmpty()) {
-                    String fix = TestGroups.oneRun(r.blockers()) == r.blockers().size()
-                        ? "If the failures repeat, fix them and push." : "Fix the blockers and push.";
+                    String fix = TestGroups.oneRun(r.blockers()) == r.blockers().size() && codeFix.isEmpty()
+                        ? "If the failures repeat, fix them and push."
+                        : codeFix.isEmpty() ? "Fix the blockers and push."
+                            : "Fix the blockers, " + codeFixAdvice(codeFix) + ", and push.";
 
-                    return retry + " " + fix + " On a new commit, use `/run-all` or `/run-all top` for priority.";
+                    return retry + ". " + fix + " On a new commit, use `/run-all` or `/run-all top` for priority.";
                 }
-                if (r.watch().isEmpty() && broken.roots().isEmpty())
-                    return retry;
+                if (r.watch().isEmpty()) {
+                    return codeFix.isEmpty() ? retry + "."
+                        : retry + ", and " + codeFixAdvice(codeFix) + ", push, and run `/run-all`.";
+                }
             }
         }
         if (!r.blockers().isEmpty()) {
-            return "fix the blockers, push, and run RunAll again." + ink.icon(" With PR commands enabled, comment"
+            String fix = codeFix.isEmpty() ? "fix the blockers"
+                : "fix the blockers and " + codeFixAdvice(codeFix).substring("fix ".length());
+
+            return fix + ", push, and run RunAll again." + ink.icon(" With PR commands enabled, comment"
                 + " `/run-all` to join the queue or `/run-all top` to request priority.", "");
         }
         if (!broken.roots().isEmpty()) {
-            return broken.roots().get(0).root() == null ? "run RunAll again: the suites that never ran need it."
-                : "fix the build and run RunAll again.";
+            BrokenSuite root = broken.roots().get(0).root();
+            if (root == null)
+                return "run RunAll again: the suites that never ran need it.";
+            if (!root.needsCodeFix()) {
+                return "run RunAll again (or re-run " + BrokenGroup.nameOf(root.suiteName(), root.suite())
+                    + " first to check).";
+            }
+            if (root.codeError() && !root.compileError())
+                return "fix the code check failure and run RunAll again.";
+
+            return "fix the build and run RunAll again.";
         }
         if (!r.watch().isEmpty()) {
             return "re-run " + named(ink, r.watch().stream().map(t -> t.suiteName() == null ? t.suite()
@@ -399,10 +429,15 @@ public class VisaService {
         if (!broken.rerun().isEmpty()) {
             List<BrokenSuite> again = broken.rerunnable();
             if (again.isEmpty())
-                return "fix what fails to compile.";
+                return codeFixAdvice(codeFix) + ".";
+
+            String rerunText = "re-run " + named(ink, again.stream().map(s -> BrokenGroup.nameOf(s.suiteName(),
+                s.suite())).toList());
+            if (!codeFix.isEmpty())
+                return codeFixAdvice(codeFix) + ", and " + rerunText + ".";
 
             // Only a suite that is fine on master points at the PR when it breaks again.
-            return "re-run " + named(ink, again.stream().map(s -> BrokenGroup.nameOf(s.suiteName(), s.suite())).toList())
+            return rerunText
                 + (again.stream().allMatch(s -> broken.onMaster(s) == MasterSuites.OnMaster.FINE)
                     ? ". If " + (again.size() == 1 ? "it ends" : "they end") + " the same way again, look for the"
                         + " cause in this PR." : ".");
@@ -419,6 +454,17 @@ public class VisaService {
         if (!r.missingBaselineSuites().isEmpty())
             return "check the missing suites on " + ink.code(Caveats.comparisonBranch(r)) + ".";
         return broken.same().isEmpty() ? null : "nothing to do for this PR.";
+    }
+
+    private static String codeFixAdvice(List<BrokenSuite> toFix) {
+        boolean compile = toFix.stream().anyMatch(BrokenSuite::compileError);
+        boolean code = toFix.stream().anyMatch(BrokenSuite::codeError);
+        if (compile && code)
+            return "fix what fails to compile and the code check failure";
+        if (code)
+            return "fix the code check failure";
+
+        return "fix what fails to compile";
     }
 
     /** "This run is still going", or "A newer run is still going". */
@@ -583,7 +629,10 @@ public class VisaService {
     }
 
     /** One closing line in both markups: GitHub's markdown and JIRA's wiki markup. */
-    public record Ending(String markdown, String wiki) {
+    public record Ending(String markdown, String wiki, int count) {
+        public Ending(String markdown, String wiki) {
+            this(markdown, wiki, 0);
+        }
     }
 
     /** The tests a broken suite never got to, stated under its cause rather than as a finding of its own. */

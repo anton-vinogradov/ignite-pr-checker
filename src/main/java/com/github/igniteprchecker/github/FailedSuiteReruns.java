@@ -17,6 +17,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -31,6 +33,10 @@ class FailedSuiteReruns {
 
     private static final String STALE = "There is no complete RunAll for this commit. Comment `/run-all` to test it.";
 
+    private static final long MIN_RETRY_WAIT_MS = 120_000L;
+    private static final long MAX_RETRY_WAIT_MS = 1_800_000L;
+    private static final long HOLD_INCOMPLETE_MS = 1_200_000L;
+
     private final GithubClient github;
     private final TcClient tc;
     private final RerunTracker tracker;
@@ -38,6 +44,10 @@ class FailedSuiteReruns {
     private final BlockerAnalyzer analyzer;
     private final VisaService visas;
     private final String runAll;
+    private final ConcurrentMap<Long, IncompleteTry> incompleteTries = new ConcurrentHashMap<>();
+
+    private record IncompleteTry(long since, long lastAt) {
+    }
 
     FailedSuiteReruns(GithubClient github, TcClient tc, RerunTracker tracker, StandingVisas standing,
         BlockerAnalyzer analyzer, VisaService visas, AnalysisProperties cfg) {
@@ -71,8 +81,9 @@ class FailedSuiteReruns {
             return Answer.skip(active(token, pr).contains(runAll) ? WAIT : STALE);
         if (followed.contains(chain.id()))
             return Answer.skip("A `/rerun-failed` is already in progress. Wait for its verdict.");
-        if (!settled(pr, chain))
-            return Answer.skip(WAIT);
+        Optional<String> blocked = notSettledReason(pr, chain);
+        if (blocked.isPresent())
+            return Answer.skip(blocked.get());
 
         AnalysisResult result = analyzer.analyzeAfterNow(token, pr, chain.id());
         if (result.live() || result.finishedAt() == 0 || result.incompleteSince() > 0)
@@ -81,8 +92,15 @@ class FailedSuiteReruns {
             return Answer.skip(STALE);
 
         List<String> suites = FailedSuites.of(result);
-        if (suites.isEmpty())
+        if (suites.isEmpty()) {
+            if (!result.watch().isEmpty()) {
+                int w = result.watch().size();
+                return Answer.skip("RunAll " + chain.id() + " has no blockers or broken suites to retry ("
+                    + w + (w == 1 ? " test to watch needs" : " tests to watch need")
+                    + " a suite re-run on the checker's page or `/run-all`).");
+            }
             return Answer.skip("RunAll " + chain.id() + " has no failed suites eligible for a re-run.");
+        }
         if (suites.size() > StandingVisas.MAX_SUITES_PER_RERUN)
             return Answer.skip(suites.size() + " suites exceed the limit of " + StandingVisas.MAX_SUITES_PER_RERUN
                 + ". Check for a shared cause first.");
@@ -91,8 +109,11 @@ class FailedSuiteReruns {
         Set<String> active = active(token, pr);
         if (suites.contains(runAll))
             return Answer.skip("The failed list includes RunAll itself. Check the build chain in TeamCity.");
-        if (active.contains(runAll) || !settled(pr, chain))
+        if (active.contains(runAll))
             return Answer.skip(WAIT);
+        Optional<String> blockedNow = notSettledReason(pr, chain);
+        if (blockedNow.isPresent())
+            return Answer.skip(blockedNow.get());
         if (!latest(token, pr, chain.id()) || !matches(result, pr, chain.id(), github.pullState(pr).orElseThrow()))
             return Answer.skip("The PR or its latest RunAll changed. Check the current verdict first.");
 
@@ -106,15 +127,21 @@ class FailedSuiteReruns {
         return active;
     }
 
-    private boolean settled(int pr, TcModel.Build chain) {
+    private Optional<String> notSettledReason(int pr, TcModel.Build chain) {
         // An unowned chain has no starter whose options could trigger a new automatic wave.
         String starter = TcClient.starter(chain);
         StandingVisas.Phase phase = starter == null ? standing.phase(pr, chain.id())
             : standing.phase(pr, chain.id(), () -> new StandingVisas.Run(starter, false,
                 TcDates.epochSeconds(chain.finishDate()) * 1000, true));
 
-        return StandingVisas.Phase.FINAL.equals(phase.phase()) && !"replaced".equals(phase.reason())
-            && !"closed".equals(phase.reason()) && !"cancelled".equals(phase.reason());
+        if (!StandingVisas.Phase.FINAL.equals(phase.phase()))
+            return Optional.of(WAIT);
+        if ("closed".equals(phase.reason()))
+            return Optional.of("This PR is closed.");
+        if ("replaced".equals(phase.reason()) || "cancelled".equals(phase.reason()))
+            return Optional.of(STALE);
+
+        return Optional.empty();
     }
 
     private boolean latest(String token, int pr, long id) {
@@ -124,6 +151,13 @@ class FailedSuiteReruns {
     private static boolean matches(AnalysisResult result, int pr, long run, GithubClient.PullState pull) {
         return result.prNumber() == pr && result.buildId() == run && FailedSuites.complete(result)
             && pull.open() && !pull.merged() && result.revision().equals(pull.head());
+    }
+
+    private static boolean matchesForReply(AnalysisResult result, int pr, long run, GithubClient.PullState pull) {
+        return result.prNumber() == pr && result.buildId() == run && !result.live() && result.finishedAt() > 0
+            && result.mergedAt() == 0 && result.otherCodeRuns().isEmpty()
+            && result.revision() != null && result.revision().equals(pull.head())
+            && pull.open() && !pull.merged();
     }
 
     private Answer queue(StandingVisas.GhActor actor, AnalysisResult result, List<String> suites, Set<String> active) {
@@ -225,12 +259,30 @@ class FailedSuiteReruns {
         if (batch.suites().stream().anyMatch(active::contains))
             return Optional.empty();
 
+        long nowMs = System.currentTimeMillis();
+        IncompleteTry prev = incompleteTries.get(batch.run());
+        if (prev != null) {
+            long wait = Math.min(MAX_RETRY_WAIT_MS, Math.max(MIN_RETRY_WAIT_MS, prev.lastAt() - prev.since()));
+            if (nowMs - prev.since() < HOLD_INCOMPLETE_MS && nowMs - prev.lastAt() < wait)
+                return Optional.empty();
+        }
+
         AnalysisResult result = analyzer.analyzeAfterNow(token, pr, batch.run());
-        if (result.incompleteSince() > 0 || result.finishedAt() == 0)
+        if (result.finishedAt() == 0)
             return Optional.empty();
+        if (result.incompleteSince() > 0) {
+            long since = prev != null ? prev.since()
+                : result.incompleteSince() > 1_000_000_000_000L && result.incompleteSince() <= nowMs
+                    ? result.incompleteSince() : nowMs;
+            if (nowMs - since < HOLD_INCOMPLETE_MS) {
+                incompleteTries.put(batch.run(), new IncompleteTry(since, nowMs));
+                return Optional.empty();
+            }
+        }
+        incompleteTries.remove(batch.run());
         Set<String> now = active(token, pr);
         if (!latest(token, pr, batch.run()) || now.contains(runAll)
-            || !matches(result, pr, batch.run(), github.pullState(pr).orElseThrow()))
+            || !matchesForReply(result, pr, batch.run(), github.pullState(pr).orElseThrow()))
             return Optional.of(superseded);
         if (batch.suites().stream().anyMatch(now::contains))
             return Optional.empty();
