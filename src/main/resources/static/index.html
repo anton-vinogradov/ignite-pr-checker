@@ -68,6 +68,8 @@
         .public-verdict ul { margin: 0; padding-left: 1.5rem; }
         .public-verdict li { font-size: 0.9rem; }
 
+        #publicView { display: flex; flex-direction: column; }
+        #publicView.login-first #loginView { order: -1; margin: 1rem auto 1.5rem; }
         .login-card { max-width: 560px; margin: 4rem auto; border: 1px solid var(--line); border-radius: var(--radius-card); padding: 1.75rem; }
         .login-card .row { margin-bottom: 0.5rem; }
         .login-intro { font-size: 1.05rem; line-height: 1.55; margin: 0 0 1rem; }
@@ -189,6 +191,7 @@
         .visa-group .act[aria-disabled="true"], .visa-group .act[aria-disabled="true"]:hover { color: var(--muted); border-style: dashed; border-color: var(--line); background: var(--btn-bg); cursor: help; }
         html[data-theme="terminal"] .visa-group .act[aria-disabled="true"], html[data-theme="terminal"] .visa-group .act[aria-disabled="true"]:hover { border-style: none; background: transparent; text-decoration: none; }
         .post-hint { display: block; margin-top: 0.3rem; color: var(--muted); }
+        .meaning-note { margin: 0.25rem 0 0.45rem; font-size: 0.85rem; color: var(--muted); }
         /* The question before a post, over the page, with the comment as it will go. The comment scrolls, so the dialog fits a phone. */
         .modal { position: fixed; inset: 0; z-index: 30; display: grid; grid-template-columns: minmax(0, 46rem); place-content: center; padding: 1rem; background: rgba(15, 20, 28, 0.45); }
         .dialog { display: flex; flex-direction: column; min-width: 0; max-height: calc(100vh - 2rem); border: 1px solid var(--line-strong); border-radius: var(--radius-card); background: var(--bg); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); }
@@ -219,6 +222,7 @@
         .act-note.err { color: var(--bad); }
         /* No run changes a merged PR's verdict, so its cards do not say that a re-run would change it. */
         #results.merged .rerun-advice { display: none; }
+        .auto-rerunning > .rerun-advice, .auto-rerunning > p > .rerun-advice { display: none; }
         /* Separate projects re-run their whole suite or build chain with Run. Their cards have no leaf-suite
            actions, and prompts written for Ignite's own code are left out. */
         #results.client .rerun-advice, #results.client .sect-act, #results.client .suite-runs,
@@ -279,7 +283,8 @@
         .live-tag { color: var(--muted); font-weight: 600; text-decoration: none; }
         a.live-tag:hover { text-decoration: underline; }
         .cancel { flex: none; font-size: 0.72rem; font-weight: 500; padding: 0.1rem 0.45rem; border-radius: var(--radius-small); color: var(--bad); border-color: var(--bad); }
-        .refresh { margin-left: 0.3em; padding: 0; border: none; background: none; cursor: pointer; color: var(--accent); font-size: 1.05rem; line-height: 1; user-select: none; display: inline-block; }
+        .refresh { margin-left: 0.3em; padding: 0; border: none; background: none; cursor: pointer; color: var(--accent); font-size: inherit; line-height: inherit; user-select: none; display: inline-block; }
+        .refresh::before { content: "· "; color: var(--muted); }
         .refresh:hover { color: var(--fg); }
         .refresh[aria-busy="true"] { cursor: progress; text-decoration: underline dotted; }
         .old-run { color: var(--warn); font-weight: 600; }
@@ -734,7 +739,7 @@
                             <button id="runBtn" class="act" data-act="trigger" data-top="false" title="Queue the whole RunAll chain for this PR">Run</button>
                             <details id="moreRunActions" class="run-menu">
                                 <summary class="act">Actions</summary>
-                                <div class="run-menu-items">
+                                <div id="moreRunActionsItems" class="run-menu-items">
                                     <button class="act" data-act="trigger" data-top="true" title="Queue the whole RunAll chain for this PR, at the top of the queue">Run at top</button>
                                     <button id="notifyBtn" class="act act-sep hidden" type="button">🔔 Notify me</button>
                                 </div>
@@ -785,22 +790,6 @@
                         <div id="deltaRow" class="delta hidden"><span id="delta"></span><span id="trend" class="trend"></span></div>
                         <div id="visaRow" class="visa-row"><span id="visaPostGroup" class="visa-group hidden" role="group" aria-labelledby="visaLead"><span id="visaLead">Verdict to JIRA:</span><span id="visaLine" class="visa-state hidden"></span><button id="visaPost" class="act hidden" type="button">Post</button><button id="visaPostWhy" class="help hidden" type="button" aria-label="About the verdict in JIRA">?</button></span><span id="prPostGroup" class="visa-group hidden" role="group" aria-labelledby="prLead"><span id="prLead">to PR:</span><span id="prLine" class="visa-state hidden"></span><button id="prPost" class="act hidden" type="button">Post</button><button id="prPostWhy" class="help hidden" type="button" aria-label="About the verdict in the PR">?</button></span><span id="postHint" class="post-hint hidden" role="status"></span></div>
                     </div>
-                    <div id="interruptedBanner" class="card interrupted hidden">
-                        <h2>⚠ Suites that never ran <button class="help meaning-help" type="button" title="These suites of this RunAll were cancelled before they ran. The verdict says nothing about them." aria-label="What this means">?</button> <span class="sect-act hidden" id="cancelledActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="cancelledActsNote" class="act-note hidden"></span></h2>
-                        <p class="muted" id="interruptedText"></p>
-                        <ul id="cancelledSuites" class="tests"></ul>
-                    </div>
-                    <div id="brokenCard" class="card blockers hidden">
-                        <h2><span id="brokenHead">Broken suites</span> <span id="brokenCount"></span> <button class="help meaning-help" type="button" title="Suites with no reliable result: a compilation error, timeout or crash, or a run they need failed. The checker does not look for blockers in a suite that timed out or crashed: its tests may have failed only because of that." aria-label="What this means">?</button> <span class="sect-act hidden" id="brokenActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="brokenActsNote" class="act-note hidden"></span></h2>
-                        <p id="brokenAdvice" class="muted rerun-advice"></p>
-                        <ul id="brokenSuites" class="tests"></ul>
-                    </div>
-                    <div id="shrunkCard" class="card watch hidden">
-                        <h2><span id="shrunkHead">Fewer tests than master</span> <span id="shrunkCount"></span> <button class="help meaning-help" type="button" title="These suites ran at least 10% fewer tests than on the comparison branch. Tests that never ran can't fail." aria-label="What this means">?</button> <span class="sect-act hidden" id="shrunkActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="shrunkActsNote" class="act-note hidden"></span></h2>
-                        <p class="muted">Tests that did not run cannot fail. Nothing to do if this PR removes tests on purpose. If
-                            not, compare the test lists and re-run.</p>
-                        <ul id="shrunkSuites" class="tests"></ul>
-                    </div>
                     <div id="blockersCard" class="card blockers hidden">
                         <h2 id="blockersTitle"><span id="blockersHead">Blockers</span>
                             <button class="help meaning-help" type="button" title="Tests this PR most likely broke. Failures in other PRs alone cannot clear a blocker." aria-label="What this means">?</button>
@@ -821,17 +810,33 @@
                         </div>
                         <div id="causesView" class="hidden"></div>
                     </div>
+                    <div id="brokenCard" class="card blockers hidden">
+                        <h2><span id="brokenHead">Broken suites</span> <span id="brokenCount"></span> <button class="help meaning-help" type="button" title="Suites with no reliable result: a compilation error, timeout or crash, or a run they need failed. The checker does not look for blockers in a suite that timed out or crashed: its tests may have failed only because of that." aria-label="What this means">?</button> <span class="sect-act hidden" id="brokenActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="brokenActsNote" class="act-note hidden"></span></h2>
+                        <p id="brokenAdvice" class="muted rerun-advice"></p>
+                        <ul id="brokenSuites" class="tests"></ul>
+                    </div>
+                    <div id="unverifiedCard" class="card watch hidden">
+                        <h2>Could not be checked <span id="unverifiedCount"></span> <button class="help meaning-help" type="button" title="Failed tests TeamCity errors kept from being checked: not counted as blockers, tried again on their own" aria-label="What this means">?</button> <span class="sect-act hidden" id="unverifiedActs"><button id="unverifiedRefresh" class="act" type="button" title="Compute the verdict again now">Recheck history</button></span></h2>
+                        <p id="unverifiedText" class="muted">These tests failed, but TeamCity errors stopped the check. They are not counted as blockers.
+                            The checker tries again by itself.</p>
+                        <ul id="unverified" class="tests"></ul>
+                    </div>
                     <div id="watchCard" class="card watch hidden">
                         <h2>Recently started failing <span id="watchCount"></span> <button class="help meaning-help" type="button" title="These tests fail on the code this run tested. There are too few runs of this code to tell a break from a flake." aria-label="What this means">?</button> <span class="sect-act hidden" id="watchActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="watchActsNote" class="act-note hidden"></span></h2>
                         <p class="muted">Not blockers yet: there are too few runs of this code to tell a break from a flake. <span class="rerun-advice">Re-run their
                             suites: if they keep failing, they become blockers; if they pass, they drop out.</span></p>
                         <ul id="watch" class="tests"></ul>
                     </div>
-                    <div id="unverifiedCard" class="card watch hidden">
-                        <h2>Could not be checked <span id="unverifiedCount"></span> <button class="help meaning-help" type="button" title="Failed tests TeamCity errors kept from being checked: not counted as blockers, tried again on their own" aria-label="What this means">?</button></h2>
-                        <p class="muted">These tests failed, but TeamCity errors stopped the check. They are not counted as blockers.
-                            The checker tries again by itself.</p>
-                        <ul id="unverified" class="tests"></ul>
+                    <div id="interruptedBanner" class="card interrupted hidden">
+                        <h2>⚠ Suites that never ran <button class="help meaning-help" type="button" title="These suites of this RunAll were cancelled before they ran. The verdict says nothing about them." aria-label="What this means">?</button> <span class="sect-act hidden" id="cancelledActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="cancelledActsNote" class="act-note hidden"></span></h2>
+                        <p class="muted" id="interruptedText"></p>
+                        <ul id="cancelledSuites" class="tests"></ul>
+                    </div>
+                    <div id="shrunkCard" class="card watch hidden">
+                        <h2><span id="shrunkHead">Fewer tests than master</span> <span id="shrunkCount"></span> <button class="help meaning-help" type="button" title="These suites ran at least 10% fewer tests than on the comparison branch. Tests that never ran can't fail." aria-label="What this means">?</button> <span class="sect-act hidden" id="shrunkActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="shrunkActsNote" class="act-note hidden"></span></h2>
+                        <p class="muted">Tests that did not run cannot fail. Nothing to do if this PR removes tests on purpose. If
+                            not, compare the test lists and re-run.</p>
+                        <ul id="shrunkSuites" class="tests"></ul>
                     </div>
                     <div id="prTestsCard" class="card hidden">
                         <h2>This PR's tests <span id="prTestsCount"></span> <button class="help meaning-help" type="button" title="How the test classes this PR adds or changes ran in this RunAll" aria-label="What this means">?</button></h2>

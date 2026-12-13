@@ -127,4 +127,26 @@ class TokenRejectedPageTest {
         assertThat(out.get("message").asText()).isEmpty();
         assertThat(out.get("logouts").asInt()).isZero();
     }
+
+    @Test
+    void aRevokedRussianSessionPlacesLoginAboveThePublicVerdictInRussian() throws Exception {
+        String catalog = java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/static/ru.json"),
+            java.nio.charset.StandardCharsets.UTF_8);
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + "const CATALOG = " + catalog + ";\n" + """
+            page.route('/ru.json', { body: CATALOG });
+            page.route('/api/me', { status: 401, body: { error: 'TeamCity rejected your token — log in again',
+                tokenRejected: true } });
+            page.run('localStorage.setItem("lang", "ru"); document.documentElement.setAttribute("data-lang-hint", "ru")');
+            await page.load('?pr=13575');
+            report({
+                loginFirst: page.el('publicView').classList.contains('login-first'),
+                lang: page.run('LANG'),
+                message: page.el('loginErr').textContent
+            });
+            """);
+
+        assertThat(out.get("loginFirst").asBoolean()).isTrue();
+        assertThat(out.get("lang").asText()).isEqualTo("ru");
+        assertThat(out.get("message").asText()).contains("TeamCity отверг");
+    }
 }

@@ -25,7 +25,7 @@ class BrokenGroupsPageTest {
         JsonNode out = PageScript.run("index.html", page(BrokenRuns.buildFailed(false)));
 
         assertThat(out.get("broken").asText())
-            .startsWith("Build failed — nothing else ran; fix the build, then /run-all> Build")
+            .startsWith("Build failed — nothing else ran; Run or /run-all to run again> Build")
             .contains("non-zero exit code", "145 suites that need it did not run");
         assertThat(out.get("html").asText()).as("the section's pair re-runs the Build alone: the row has no twin")
             .doesNotContain("suite-rerun");
@@ -55,7 +55,9 @@ class BrokenGroupsPageTest {
     void aBuildThatFailedToCompileHasNothingToReRun() throws Exception {
         JsonNode out = PageScript.run("index.html", page(BrokenRuns.buildFailed(true)));
 
-        assertThat(out.get("broken").asText()).contains("compilation error");
+        assertThat(out.get("broken").asText())
+            .startsWith("Build failed — nothing else ran; fix the build, then Run or /run-all> Build")
+            .contains("compilation error");
         assertThat(out.get("html").asText()).doesNotContain("suite-rerun");
         assertThat(out.get("sectionRerunHidden").asBoolean()).isTrue();
         assertThat(out.get("advice").asText()).as("nothing in the card can be re-run").isEqualTo("The verdict above "
@@ -123,7 +125,7 @@ class BrokenGroupsPageTest {
 
         assertThat(out.get("cardHidden").asBoolean()).isFalse();
         assertThat(out.get("broken").asText()).startsWith("Build failed in this run and passed on a re-run since — 137 "
-            + "suites that need it never ran; /run-all to run them");
+            + "suites that need it never ran; Run or /run-all to run them");
         assertThat(out.get("head").asText()).isEqualTo("No blockers found — not proven clean");
     }
 

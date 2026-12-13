@@ -177,9 +177,13 @@ async function loggedOut(r) {
     const body = r ? await r.json().catch(() => ({})) : {};
     if (body.tokenRejected)
         await api('/api/logout', { method: 'POST' }).catch(() => {});
-    if (body.tokenRejected || body.sessionEnded)
-        loginMsg(tr(body.error), body.tokenRejected);
-    await useLanguage(new URLSearchParams(location.search).get('lang') === 'ru' ? 'ru' : null);
+    const ended = !!(body.tokenRejected || body.sessionEnded);
+    let storedRu = false;
+    try { storedRu = localStorage.getItem('lang') === 'ru'; } catch (e) { /* private mode */ }
+    const hadRu = ended && (document.documentElement.getAttribute('data-lang-hint') === 'ru' || storedRu);
+    await useLanguage(new URLSearchParams(location.search).get('lang') === 'ru' || hadRu ? 'ru' : null);
+    if (ended) loginMsg(tr(body.error), body.tokenRejected);
+    else loginMsg('', false);
     if (repoFromUrl() !== null) await configReady;
     signedOut();
 }
@@ -190,6 +194,7 @@ function loginMsg(text, isError) {
     el.textContent = text;
     el.classList.toggle('err', !!isError);
     el.classList.toggle('muted', !isError);
+    $('publicView').classList.toggle('login-first', !!text);
 }
 
 // Nothing of the ended session may keep polling, or offer what only a signed-in user may do. The next opening of the
@@ -770,8 +775,17 @@ function paintRunRow() {
     $('runAllLabel').textContent = compositeProject() ? T`“${clientSuiteFor()}” build chain:`
         : selectedRepo ? T`“${clientSuiteFor()}”:`
         : runAllSuites ? T`RunAll (~${runAllSuites} suites):` : T('RunAll:');
-    for (const b of document.querySelectorAll('#actions .act[data-act]'))
-        b.title = T(b.dataset.top === 'true' ? row.top : row.run);
+    const r = !selectedRepo ? currentBaseline() : null;
+    const blocked = r?.baseline === 'missing'
+        ? T('No completed RunAll on {0} — run the target branch in TeamCity first.', r.targetBranch)
+        : r?.baseline === 'running' ? T('Waiting for the first RunAll on {0} to finish.', r.targetBranch) : '';
+    for (const b of new Set([$('runBtn'), ...document.querySelectorAll('#actions .act[data-act]')])) {
+        if (!b) continue;
+        b.disabled = !!blocked;
+        b.title = blocked || T((b.dataset.top ?? b.getAttribute('data-top')) === 'true' ? row.top : row.run);
+    }
+    $('pendingRerun').disabled = !!blocked;
+    $('pendingRerun').title = blocked || '';
     $('pendingRerun').textContent = T(row.again);
     $('statusForce').title = T(row.force);
 }
@@ -1161,6 +1175,7 @@ function openPr(number, push, repo = repoFromUrl(), linked = null) {
     selectedRepo = repo;
     resetBaseline();
     $('moreRunActions').open = false;
+    closeMeaningHelp();
     analyzeRetries = 0;
     $('settingsBtn').href = settingsAddress();
     narrowListOpen = false;
@@ -1376,7 +1391,7 @@ function sameSuites(a, b) {
 // A suite row's own Rerun pair: quiet text buttons, the twins of the pair above them. Left out when the nearest pair
 // above re-runs exactly this one suite.
 function suiteRowActs(suite, above) {
-    if (!suite || (above && above.length === 1 && above[0] === suite)) return '';
+    if (!suite || above === false || (above && above.length === 1 && above[0] === suite)) return '';
     return `<span class="suite-runs"><button class="suite-rerun quiet" type="button" data-suite="${esc(suite)}" data-top="false" title="${esc(rerunTitle(T('this suite'), true, false))}">${T('Rerun')}</button>`
         + `<button class="suite-rerun quiet" type="button" data-suite="${esc(suite)}" data-top="true" title="${esc(rerunTitle(T('this suite'), true, true))}">${T('Rerun at top')}</button></span>`;
 }
@@ -1388,21 +1403,48 @@ function suiteRowActs(suite, above) {
 // ran; else the pair of the blockers on one run, or the card's own when they are all of its blockers.
 function paintPrimary() {
     const res = lastResult && lastResult.prNumber === selectedPr ? lastResult : null;
-    const baseline = currentBaseline()?.baseline;
-    $('runBtn').classList.toggle('primary', !res && !!noRunNote && runsKnown && !runsNow.length
-        && baseline !== 'missing' && baseline !== 'running');
+    const baseline = !selectedRepo ? currentBaseline()?.baseline : null;
+    const canRunChain = baseline !== 'missing' && baseline !== 'running';
+    $('runBtn').classList.toggle('primary', !res && !!noRunNote && runsKnown && !runsNow.length && canRunChain);
     $('pendingRerun').classList.remove('primary');
     for (const s of sectActs.values()) if (s.rerun) s.rerun.classList.remove('primary');
     paintRerunActs(); // what changed the next step may also start or end an automatic re-run of a pair's suites
     if (!res || res.mergedAt || masterOnlyVerdict(res)) return;
+    const phase = phaseNow && phaseNow.pr === selectedPr && (!phaseNow.build || phaseNow.build === res.buildId)
+        ? phaseNow : null;
     const settling = phaseNow && phaseNow.pr === selectedPr && phaseNow.phase === 'settling';
     if (settling || runsNow.some(b => b.runAll)) return;
-    if (codeOf(res) === 'old' || mixedRuns(res).length) { $('pendingRerun').classList.add('primary'); return; }
-    const withSuites = ids => ids.map(id => sectActs.get(id)).find(s => s && s.suites.length);
-    const sect = withSuites(['brokenActs', 'cancelledActs'])
-        || ((res.blockers || []).some(oneRun) ? withSuites(['oneRunActs', 'blockerActs']) : null);
-    if (!sect || !sect.rerun) return;
+    if (codeOf(res) === 'old' || mixedRuns(res).length) {
+        if (canRunChain) $('pendingRerun').classList.add('primary');
+        return;
+    }
+    if (res.repo) {
+        if (!runsNow.length && (rerunOfGroups(groupsOf(res)).length
+            || (res.cancelledSuites || []).some(c => !c.failedUpstream && !c.cancelledBy)
+            || (res.blockers || []).some(oneRun) || standingOf(res) === 'WATCH'))
+            $('runBtn').classList.add('primary');
+        return;
+    }
+    const upstreamWaiting = groupsOf(res).some(g => g.kind === 'UPSTREAM' && !g.root
+        && ((g.suites || []).length || (g.cancelled || []).length));
+    if ((changedTarget(res) || phase?.reason === 'cancelled' || upstreamWaiting) && !runsNow.length && canRunChain) {
+        $('runBtn').classList.add('primary');
+        return;
+    }
     const queued = new Set(lastRuns.map(b => b.btId));
+    const brokenNeedsRerun = s => {
+        const suiteObj = brokenMaster?.result === res ? brokenMaster.suites.get(s) : null;
+        const master = suiteObj ? brokenMaster.results.get(s) : null;
+        return !(suiteObj && master && sameMasterProblems(suiteObj, master));
+    };
+    const brokenSect = sectActs.get('brokenActs');
+    const activeBroken = brokenSect && brokenSect.suites.some(s => brokenNeedsRerun(s) && !queued.has(s))
+        ? brokenSect : null;
+    const withSuites = ids => ids.map(id => sectActs.get(id)).find(s => s && s.suites.length);
+    const sect = activeBroken || withSuites(['cancelledActs'])
+        || ((res.blockers || []).some(oneRun) ? withSuites(['oneRunActs', 'blockerActs']) : null)
+        || (standingOf(res) === 'WATCH' ? withSuites(['watchActs']) : null);
+    if (!sect || !sect.rerun) return;
     if (sect.suites.every(s => queued.has(s))) return;
     sect.rerun.classList.add('primary');
 }
@@ -1423,6 +1465,9 @@ function paintRerunActs() {
     const auto = autoRerunSuites();
     const all = suites => suites.length > 0 && suites.every(s => auto.has(s));
     for (const [id, s] of sectActs) $(id).classList.toggle('hidden', !s.suites.length || all(s.suites));
+    for (const [cardId, actId] of [['blockersCard', 'blockerActs'], ['oneRunGroup', 'oneRunActs'],
+        ['watchCard', 'watchActs'], ['brokenCard', 'brokenActs']])
+        $(cardId).classList.toggle('auto-rerunning', all(sectActs.get(actId)?.suites || []));
     for (const b of document.querySelectorAll('.suite-rerun')) b.classList.toggle('hidden', auto.has(b.dataset.suite));
     const groups = lastResult ? groupsOf(lastResult) : [];
     for (const b of document.querySelectorAll('.group-rerun'))
@@ -1660,6 +1705,7 @@ function prCheckStatus(st) {
     }
     const waiting = (headline, note = '') => ['waiting', headline, note];
     if (res?.mergedAt) return waiting(T('Waiting for runs queued before merge'));
+    if (!res && !$('statusRetry').classList.contains('hidden')) return ['unknown', T('The verdict is unavailable'), ''];
     if (runsKnown === false)
         return ['unknown', T('Current runs could not be confirmed'), T('The checker will check TeamCity again.')];
     const chain = runsNow.find(b => b.runAll);
@@ -1679,7 +1725,10 @@ function prCheckStatus(st) {
         if (phase.wave > 0) return waiting(T('Automatic re-run {0} of {1}', phase.wave, phase.of));
         return waiting(phase.reason ? T('Updating the verdict') : T('Checking which suites need a re-run'));
     }
-    if (verdictDue || res && retryLeftMs(res) > 0) return waiting(T('Updating the verdict'));
+    if (!verdictDue && res && retryLeftMs(res) > 0)
+        return ['unknown', T('TeamCity errors prevented full verification'),
+            T('The checker is retrying automatically (up to {0} left).', fmtLeft(retryLeftMs(res) / 1000))];
+    if (verdictDue) return waiting(T('Updating the verdict'));
     if (runsNow.length) return waiting(T('Waiting for suite runs'));
     if (res?.live || phase?.phase === 'running') return waiting(T('RunAll is in progress'));
     if (res && !phase)
@@ -1755,7 +1804,10 @@ function notificationsOn() {
 function paintNotify(st) {
     const btn = $('notifyBtn');
     const armed = !!notifyFor && isOpen(notifyFor.pr, notifyFor.repo);
-    btn.classList.toggle('hidden', !notificationsOn() || !st || st.kind === 'final');
+    const visible = notificationsOn() && !!st && st.kind !== 'final';
+    btn.classList.toggle('hidden', !visible);
+    btn.classList.toggle('act-sep', !armed);
+    (armed ? $('actions') : $('moreRunActionsItems')).appendChild(btn);
     btn.textContent = armed ? T('🔔 Will notify') : T('🔔 Notify me');
     btn.setAttribute('aria-pressed', String(armed));
     btn.title = armed ? T('A notification comes when the verdict is final — keep this tab open. Click to cancel.')
@@ -1764,6 +1816,7 @@ function paintNotify(st) {
 }
 
 async function toggleNotify() {
+    $('moreRunActions').open = false;
     if (notifyFor && isOpen(notifyFor.pr, notifyFor.repo)) {
         notifyFor = null;
         paintTab();
@@ -2125,6 +2178,7 @@ function goHome(push) {
     if ($('analyzeView').classList.contains('hidden')) show('analyze');
     clearBaseComparison();
     closePostDialog();
+    closeMeaningHelp();
     selectedPr = null;
     resetBaseline();
     selectedRepo = repoFromUrl();
@@ -2405,6 +2459,7 @@ async function loadBrokenMaster(view, groups) {
             if (g.kind !== 'UPSTREAM' && (g.suites || []).length > 1)
                 $('master-group-' + i).textContent = masterGroupText(g);
         });
+        paintPrimary();
     }
 }
 
@@ -2425,6 +2480,16 @@ function renderBrokenGroups(el, groups, buildId) {
     wireSuiteAi(el);
 }
 
+function upstreamGroupTitle(g) {
+    const title = String(g.title || '');
+    const sep = title.indexOf('; ');
+    if (sep < 0) return tr(title);
+    const prefix = title.slice(0, sep);
+    if (!g.root) return tr(prefix + '; Run or /run-all to run them');
+    const needsFix = g.root.compileError || g.root.codeError;
+    return tr(prefix + (needsFix ? '; fix the build, then Run or /run-all' : '; Run or /run-all to run again'));
+}
+
 // A group's own Rerun pair stands only when it re-runs other suites than the section's pair, `sectionRerun`.
 function brokenGroupHtml(g, i, kept, sectionRerun) {
     const suites = g.suites || [];
@@ -2435,11 +2500,12 @@ function brokenGroupHtml(g, i, kept, sectionRerun) {
     const names = list => `<div class="reason">${list.map(s => esc(s.suiteName || s.suite)).join(', ')}</div>`;
     if (g.kind === 'UPSTREAM') {
         const victims = suites.concat(neverRan);
-        if (!g.upstream) return `<li class="broken-group">${fold(tr(g.title), names(victims))}</li>`;
+        const title = upstreamGroupTitle(g);
+        if (!g.upstream) return `<li class="broken-group">${fold(title, names(victims))}</li>`;
         const n = victims.length;
         const summary = g.root ? T`${n} suite${n === 1 ? '' : 's'} that need${n === 1 ? 's' : ''} it did not run`
             : T`${n} suite${n === 1 ? '' : 's'}`;
-        return `<li class="broken-group"><div class="root-title">${esc(tr(g.title))}</div>`
+        return `<li class="broken-group"><div class="root-title">${esc(title)}</div>`
             + (g.root ? `<ul class="tests">${brokenRow(g.root, (g.rerun || []).length > 0, sectionRerun)}</ul>` : '')
             + (n ? fold(summary, names(victims)) : '')
             + '</li>';
@@ -3047,7 +3113,10 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     const unverified = res.unverified || [];
     $('unverifiedCard').classList.toggle('hidden', unverified.length === 0);
     $('unverifiedCount').textContent = unverified.length ? countLabel(unverified) : '';
-    renderList($('unverified'), unverified, true, []);
+    $('unverifiedActs').classList.toggle('hidden', !!res.mergedAt || unverified.length === 0);
+    $('unverifiedText').textContent = T('These tests failed, but TeamCity errors stopped the check. They are not counted as blockers.')
+        + (res.mergedAt ? '' : ' ' + T('The checker tries again by itself.'));
+    renderList($('unverified'), unverified, true, false);
     $('blockersCard').classList.toggle('hidden', !hasBlockers);
     wireSectActs('blockerActs', suitesOfTests(res.blockers));
     renderBlockers(res.blockers);
@@ -3097,6 +3166,16 @@ function listOf(el) {
     return list ? list.id : '';
 }
 
+function abandonedTestsOf(res) {
+    if (!res || res.repo || !lastPrTests || lastPrTests.previous || lastPrTests.pr !== res.prNumber
+        || lastPrTests.buildId !== res.buildId || lastPrTests.targetBranch !== res.targetBranch) return 0;
+    const t = lastPrTests.body || {};
+    const classes = t.classes || [];
+    const check = t.suiteCheck || null;
+    const elsewhere = check && check.state === 'FAILED' ? check.elsewhere || [] : [];
+    return classes.filter(c => c.notInSuite).length + elsewhere.length;
+}
+
 // Why an empty blocker list may not mean the PR is clean, as the server words it in the PR comment and the
 // visa (analysis/Caveats.java). The one about commits pushed since the analysed run comes from /api/pending, or
 // from the analysis when the server's PR list already shows them.
@@ -3106,6 +3185,11 @@ function caveatsOf(res, standing) {
         : ahead > 0 ? [T('it tested older code (see the note at the top)')] : [];
     const changed = changedTarget(res);
     if (changed) code.push(T('The PR now targets {0}. This verdict compares with {1}.', changed, res.targetBranch || 'master'));
+    const abandoned = abandonedTestsOf(res);
+    if (abandoned > 0)
+        code.push(abandoned === 1
+            ? T('1 new or changed test class is in no test suite, so CI never ran it (see This PR\'s tests)')
+            : T('{0} new or changed test classes are in no test suite, so CI never ran them (see This PR\'s tests)', abandoned));
     return (res.caveats || []).map(tr).concat(code)
         .concat(standing === 'UNKNOWN_CODE' ? [T('could not check whether the PR changed since this run')] : []);
 }
@@ -3118,7 +3202,8 @@ function mixedRuns(res) {
 
 // A verdict that asks for no action needs confirmation that its run tested the PR's head.
 function standingOf(res) {
-    if ((changedTarget(res) || res.missingBaselineSuites?.length) && res.standing === 'CLEAN') return 'UNPROVEN';
+    if ((changedTarget(res) || res.missingBaselineSuites?.length || abandonedTestsOf(res) > 0) && res.standing === 'CLEAN')
+        return 'UNPROVEN';
     if (res.onlyMasterFailures && !res.mergedAt && codeOf(res) === 'checking') return 'CHECKING';
     if (res.standing !== 'CLEAN') return res.standing;
     return { current: 'CLEAN', old: 'OLD_CODE', unknown: 'UNKNOWN_CODE' }[codeOf(res)] || 'CHECKING';
@@ -3131,7 +3216,7 @@ function waitingForRunResult(res) {
 // The server compared the failures with master. The page confirms this verdict is final and tested the PR's head.
 function masterOnlyVerdict(res) {
     return res.onlyMasterFailures === true && !changedTarget(res) && !res.missingBaselineSuites?.length
-        && !res.mergedAt && codeOf(res) === 'current' && verdictFinal(res)
+        && !abandonedTestsOf(res) && !res.mergedAt && codeOf(res) === 'current' && verdictFinal(res)
         && !['closed', 'replaced', 'cancelled', 'gone'].includes(phaseNow.reason);
 }
 
@@ -3189,21 +3274,26 @@ function renderVerdictHead(res) {
     if (master) {
         const target = customTarget(res.targetBranch);
         $('verdictText').textContent = T('No blockers found');
-        $('verdictHelp').title = target
+        setVerdictHelp(target
             ? T('The same kinds of failures occurred on {0}. This run did not verify the affected suites.', target)
-            : T('Master had the same kinds of failures. This run did not verify the affected suites.');
+            : T('Master had the same kinds of failures. This run did not verify the affected suites.'));
         $('verdictLines').innerHTML = masterFailureDetails(res.brokenSuites.length, res.targetBranch);
         return;
     }
     if (pendingClean && !waitingForRunResult(res)) {
         $('verdictText').textContent = T('No blockers found');
-        $('verdictHelp').title = T('This run found no failures blamed on the PR.');
+        setVerdictHelp(T('This run found no failures blamed on the PR.'));
         $('verdictLines').textContent = T('Wait for the updated verdict.');
         return;
     }
     $('verdictText').textContent = verdictTitle(res, standing);
-    $('verdictHelp').title = verdictExplanation(res, standing);
+    setVerdictHelp(verdictExplanation(res, standing));
     $('verdictLines').innerHTML = verdictDetails(res, standing);
+}
+
+function setVerdictHelp(text) {
+    $('verdictHelp').title = text;
+    if (openMeaning && openMeaning.btn === $('verdictHelp')) openMeaning.note.textContent = text;
 }
 
 function upstreamRootName(root) {
@@ -3247,14 +3337,42 @@ function verdictExplanation(res, standing) {
     if (res.repo) {
         const fix = res.blockers.length ? T('Open their failures and fix confirmed blockers.') : '';
         if (fix && !res.blockers.some(oneRun)) return meaning + ' ' + fix;
-        return meaning + ' ' + (fix ? fix + ' ' : '') + (res.composite
+        if (!res.blockers.length && codeOf(res) === 'old') {
+            return meaning + ' ' + (res.composite
+                ? T('Use Run above to test the latest commit with a new build chain.')
+                : T('Use Run above to test the latest commit.'));
+        }
+        if (!res.blockers.length && res.incompleteSince > 0 && !(res.brokenSuites || []).length)
+            return meaning + ' ' + T('Wait for the automatic retry or use Refresh run results to recheck TeamCity.');
+        const start = res.composite
             ? T('Use Run above to start a new build chain.')
-            : T('Use Run above to start a new run of the suite.')) + ' '
-            + T('A new run shows whether these tests are blockers, if this PR\'s head and Ignite master are still at '
-                + 'the same commits.');
+            : T('Use Run above to start a new run of the suite.');
+        const check = res.blockers.length || standing === 'WATCH' || (res.watch || []).length
+            ? ' ' + T('A new run shows whether these tests are blockers, if this PR\'s head and Ignite master are still at '
+                + 'the same commits.') : '';
+        return meaning + ' ' + (fix ? fix + ' ' : '') + start + check;
     }
-    if (failedBuild)
-        return meaning + ' ' + T('Fix the build and start a new RunAll.');
+    if (failedBuild) {
+        const canRerunRoot = (res.brokenGroups?.[0]?.rerun || []).length > 0;
+        return meaning + ' ' + (canRerunRoot
+            ? T('Start a new RunAll with Run above (or re-run {0} first to verify).', failedBuild)
+            : T('Fix the build and start a new RunAll.'));
+    }
+    if (!res.blockers.length && standing !== 'WATCH') {
+        const hasOtherIssues = (res.brokenSuites || []).length || (res.shrunkSuites || []).length
+            || (res.cancelledSuites || []).length;
+        if (abandonedTestsOf(res) > 0 && !hasOtherIssues && !res.incompleteSince && codeOf(res) === 'current')
+            return meaning + ' ' + T('Add the missing test classes to a test suite or mark them @Ignore, then start a new RunAll.');
+        if (res.missingBaselineSuites?.length && !hasOtherIssues)
+            return meaning + ' ' + T('Run the missing suites on {0} in TeamCity first.', res.targetBranch || 'master');
+        if (res.incompleteSince > 0 && !hasOtherIssues)
+            return meaning + ' ' + T('Wait for the automatic retry or use Refresh run results to recheck TeamCity.');
+        if (standing === 'OLD_CODE' || mixedRuns(res).length || changedTarget(res))
+            return meaning + ' ' + T('Start a new RunAll with Run above to test the current PR.');
+        if ((res.brokenSuites || []).length && !rerunOfGroups(groupsOf(res)).length
+            && !(res.cancelledSuites || []).some(c => !c.failedUpstream) && !(res.shrunkSuites || []).length)
+            return meaning + ' ' + T('Fix the code or build check failure, push, and start a new RunAll.');
+    }
     return meaning + ' ' + (res.blockers.length
         ? T('Open their failures and fix confirmed blockers. Re-run its suite if a test failed only once.')
         : standing === 'WATCH' ? T('Re-run the affected suites to check.')
@@ -3575,10 +3693,18 @@ function renderPrTests(t, res) {
         : known ? T`(${classes.length} class${classes.length === 1 ? '' : 'es'}, ${runs.length} test${runs.length === 1 ? '' : 's'})`
         : T`(${classes.length} class${classes.length === 1 ? '' : 'es'})`;
     const slow = runs.filter(r => r.durationMs > SLOW_TEST_MS).length;
-    const warns = [notInSuiteWarn(classes.filter(c => c.notInSuite).length + elsewhere.length, check),
+    const abandoned = classes.filter(c => c.notInSuite).length + elsewhere.length;
+    $('prTestsCard').classList.toggle('watch', abandoned > 0);
+    const warns = [notInSuiteWarn(abandoned, check),
         slow ? esc(T`⚠ ${slow} test${slow === 1 ? '' : 's'} ran longer than 60 s.`) : ''].filter(Boolean);
     $('prTestsWarn').classList.toggle('hidden', !warns.length);
     $('prTestsWarn').innerHTML = warns.join(' ');
+    if (res && stillShown(res)) {
+        renderVerdictHead(res);
+        syncListBadge();
+        paintTab();
+        paintPrimary();
+    }
     const key = res ? res.prNumber + '|' + res.buildId : prTestsOpen.key;
     if (prTestsOpen.key !== key) prTestsOpen = { key, names: new Set() };
     $('prTests').innerHTML = classes.map((c, i) => prTestClass(c, i, res, check, known)).join('')
@@ -4051,7 +4177,7 @@ async function doTrigger(act, top, btn, force = false) {
             + belowTopTail(res.triggered) + replaced, { html: true, aloud: true });
         loadRuns(pr);
     } finally {
-        btn.disabled = false;
+        btn.disabled = !selectedRepo && ['missing', 'running'].includes(currentBaseline()?.baseline);
         refocus();
     }
 }
@@ -4061,6 +4187,7 @@ let baselineRead = null;
 function resetBaseline() {
     baselineRead = null;
     $('baselineNotice').classList.add('hidden');
+    paintRunRow();
 }
 
 function currentBaseline() {
@@ -4136,6 +4263,7 @@ function baselineTcUrl(raw) {
 }
 
 function paintBaselineNotice() {
+    paintRunRow();
     const r = currentBaseline();
     const card = $('baselineNotice');
     const short = r?.baseline === 'ready' && r.completedRuns > 0 && r.completedRuns < r.threshold;
@@ -4171,6 +4299,7 @@ $('baselineRetry').onclick = () => updateBaseline(true);
 $('moreRunActions').addEventListener('keydown', e => {
     if (e.key !== 'Escape' || !$('moreRunActions').open) return;
     $('moreRunActions').open = false;
+    closeMeaningHelp();
     $('moreRunActions').querySelector('summary').focus();
 });
 
@@ -4807,21 +4936,54 @@ function updateFailedText(v, target) {
         : T`Still v${v.current} after the restart: the update to v${target} did not happen`;
 }
 
+let openMeaning = null;
+
+function closeMeaningHelp() {
+    if (!openMeaning) return;
+    openMeaning.note.remove();
+    openMeaning = null;
+}
+
+function toggleMeaningHelp(help) {
+    if (openMeaning && openMeaning.btn === help) {
+        closeMeaningHelp();
+        return;
+    }
+    closeMeaningHelp();
+    const anchor = help.closest('h2, h3, summary, #settlingRow, #runsRow');
+    if (!anchor) {
+        sayStatus(help.title, { aloud: true });
+        return;
+    }
+    const target = anchor.tagName === 'SUMMARY' && anchor.parentElement && !anchor.parentElement.open
+        ? anchor.parentElement : anchor;
+    const note = document.createElement('p');
+    note.className = 'meaning-note';
+    note.setAttribute('role', 'status');
+    note.textContent = help.title;
+    if (target.insertAdjacentElement) target.insertAdjacentElement('afterend', note);
+    else if (target.appendChild) target.appendChild(note);
+    openMeaning = { btn: help, note };
+    sayAloud(help.title);
+}
+
 $('loginBtn').onclick = login;
 $('token').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
 $('logout').onclick = logout;
 $('updateBtn').onclick = e => { e.preventDefault(); doUpdate(); };
 document.addEventListener('click', e => {
+    const menu = $('moreRunActions');
+    if (menu.open && !menu.contains(e.target)) menu.open = false;
     const help = e.target.closest('button.meaning-help');
     if (!help) return;
     e.preventDefault();
     e.stopPropagation();
-    sayStatus(help.title, { aloud: true });
+    toggleMeaningHelp(help);
 });
 // Only the top-bar action buttons: .act is also a styling class (e.g. on Top causes, which has
 // its own handler) — a bare '.act' selector used to steal their clicks for doTrigger.
 for (const b of document.querySelectorAll('#actions .act[data-act]'))
-    b.onclick = () => doTrigger(b.dataset.act, b.dataset.top, b);
+    b.onclick = () => { $('moreRunActions').open = false; doTrigger(b.dataset.act, b.dataset.top, b); };
 $('pendingRerun').onclick = () => doTrigger('trigger', false, $('pendingRerun'));
 $('statusRetry').onclick = () => {
     if (!selectedPr) return;
@@ -6047,6 +6209,7 @@ $('settingsGhSave').onclick = async () => {
 $('cancelMine').onclick = cancelMine;
 $('notifyBtn').onclick = toggleNotify;
 $('refreshBtn').onclick = refresh;
+$('unverifiedRefresh').onclick = refresh;
 window.addEventListener('popstate', () => {
     if (settingsPage()) return;
     if (!$('loginView').classList.contains('hidden')) { show('login'); return; }
