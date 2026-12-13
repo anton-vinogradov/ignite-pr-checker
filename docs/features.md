@@ -103,7 +103,7 @@ missing history and a failed lookup are shown separately.
 | anything else | The first line of TeamCity's own problem text. | Open **TC**. |
 
 On the master board the row of a problem suite names the same causes with tags: `timeout`, `crash / out of memory`,
-`exit code`, `compilation` and `dependency`, and `other` for anything else.
+`exit code`, `compilation`, `dependency` and `artifacts`, and `other` for anything else.
 
 ### Tags next to a test
 

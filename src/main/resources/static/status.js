@@ -64,8 +64,10 @@ function warmerCard(a) {
     if (!a.pooledTokens)
         return card(T('Warmer'), T('paused'), T('no pooled tokens — nothing to warm with'), 'warn');
     if (a.lastWarmCycleAt) {
+        const stale = Date.now() - a.lastWarmCycleAt > 30 * 60000;
         return card(T('Warmer'), agoShort(a.lastWarmCycleAt),
-            T`${a.cyclesCompleted} cycle${a.cyclesCompleted === 1 ? '' : 's'} run`, 'ok');
+            stale ? T('no recent warm cycle') : T`${a.cyclesCompleted} cycle${a.cyclesCompleted === 1 ? '' : 's'} run`,
+            stale ? 'warn' : 'ok');
     }
     return idleWarmerCard(a.firstCycleAt);
 }

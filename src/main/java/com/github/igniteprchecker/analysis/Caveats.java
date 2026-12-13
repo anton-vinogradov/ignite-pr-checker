@@ -67,7 +67,7 @@ public final class Caveats {
             out.add("the RunAll was interrupted — " + suites(g.neverRan()) + " never ran");
         if (g.broken() > 0) {
             out.add(suites(g.broken()) + (g.broken() == 1 ? " has" : " have") + " no reliable result ("
-                + causesOf(g.causes()) + ")");
+                + causesOf(g.causes(), comparisonBranch(r)) + ")");
         }
         if (g.shrunk() > 0) {
             out.add(suites(g.shrunk()) + " ran fewer tests than the same " + (g.shrunk() == 1 ? "suite" : "suites")
@@ -176,19 +176,20 @@ public final class Caveats {
     }
 
     /** "60× ci2 glitch: artifacts unavailable; execution timeout; …": the groups' causes, the most common first. */
-    private static String causesOf(List<BrokenGroup> groups) {
+    private static String causesOf(List<BrokenGroup> groups, String target) {
         String shown = groups.stream().limit(CAUSES_SHOWN)
-            .map(g -> (g.suites().size() > 1 ? g.suites().size() + "× " : "") + causeOf(g))
+            .map(g -> (g.suites().size() > 1 ? g.suites().size() + "× " : "") + causeOf(g, target))
             .collect(Collectors.joining("; "));
 
         return groups.size() > CAUSES_SHOWN ? shown + "; …" : shown;
     }
 
-    private static String causeOf(BrokenGroup g) {
+    private static String causeOf(BrokenGroup g, String target) {
         String cause = switch (g.kind()) {
             case ARTIFACTS -> "ci2 glitch: artifacts unavailable";
             case UPSTREAM -> "a run they need failed";
-            case PROBLEM -> g.title();
+            case PROBLEM -> "ran fewer tests than on master".equals(g.title()) && !"master".equals(target)
+                ? "ran fewer tests than on " + target : g.title();
         };
 
         return cause.length() > CAUSE_CHARS ? cause.substring(0, CAUSE_CHARS - 1) + "…" : cause;

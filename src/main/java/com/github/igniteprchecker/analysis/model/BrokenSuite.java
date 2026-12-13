@@ -93,7 +93,11 @@ public record BrokenSuite(String suite, long suiteBuildId, String suiteName, Lis
 
     /** Only the checker's own test-count message has an inferred comparison branch. */
     public String forTarget(String message, String target) {
-        if (message == null || !message.equals(ran(tests, baseline)) || target == null || "master".equals(target))
+        if (message == null || target == null || "master".equals(target))
+            return message;
+        if ("ran fewer tests than on master".equals(message))
+            return "ran fewer tests than on " + target;
+        if (!message.equals(ran(tests, baseline)))
             return message;
         return "ran " + tests + " of " + baseline + " tests on " + target;
     }

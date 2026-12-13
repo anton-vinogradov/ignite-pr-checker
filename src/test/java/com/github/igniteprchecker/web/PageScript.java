@@ -128,7 +128,7 @@ final class PageScript {
                 history: { status, builds, finished }, prCount: 0, prs: [] }, over);
         }
         const KINDS = { C: 'compilation error', T: 'execution timeout', O: 'JVM crash / out of memory',
-            X: 'non-zero exit code', D: 'failed dependency', U: 'another problem' };
+            X: 'non-zero exit code', D: 'failed dependency', A: 'artifacts unavailable', U: 'another problem' };
         // The server's answer with these tests: the newly broken, the flaky and the always failing ones, in that order.
         function board(tests, over) {
             const count = kind => tests.filter(t => (t.attention ? 'new' : t.broken ? 'always' : 'flaky') === kind).length;

@@ -242,7 +242,8 @@ class MasterSuitesTest {
         "FAILURE, 88, 1, TC_OOME, O, out of memory",
         "FAILURE, 88, 1, TC_JVM_CRASH, O, JVM crash",
         "FAILURE, 1200, 0, '', U, failed and TeamCity named no problem",
-        "FAILURE, 1200, 0, ARTIFACT_DEPENDENCY_ERROR, U, a problem of another kind",
+        "FAILURE, 1200, 0, ARTIFACT_DEPENDENCY_ERROR, A, artifacts unavailable",
+        "FAILURE, 1200, 0, TC_CUSTOM_PROBLEM, U, a problem of another kind",
         "FAILURE, 40, 0, SNAPSHOT_DEPENDENCY_ERROR_BUILD_PROCEEDS_TYPE, D, ran past a failed dependency",
         "FAILURE, 0, 0, SNAPSHOT_DEPENDENCY_ERROR, -, kept from running by a failed dependency",
         "UNKNOWN, 0, 0, '', -, cancelled"})
@@ -415,7 +416,7 @@ class MasterSuitesTest {
             + "\"prCount\":1,\"prs\":[13583]}]");
         assertThat(answer.get("suiteKinds").toString()).isEqualTo("{\"C\":\"compilation error\","
             + "\"T\":\"execution timeout\",\"O\":\"JVM crash / out of memory\",\"X\":\"non-zero exit code\","
-            + "\"D\":\"failed dependency\",\"U\":\"another problem\"}");
+            + "\"D\":\"failed dependency\",\"A\":\"artifacts unavailable\",\"U\":\"another problem\"}");
     }
 
     private MasterSuites suites(int depth) {
@@ -472,6 +473,22 @@ class MasterSuitesTest {
         assertThat(suites.onMaster(PDS, List.of("TC_EXIT_CODE"))).isEqualTo(MasterSuites.OnMaster.UNKNOWN);
         assertThat(suites.onMaster(CACHE, timeout)).isEqualTo(MasterSuites.OnMaster.FINE);
         assertThat(suites.onMaster("Queries_1", timeout)).isEqualTo(MasterSuites.OnMaster.UNKNOWN);
+    }
+
+    @Test
+    void artifactDependencyErrorOnMasterNeverExcusesPrSuite() {
+        ci.chain(101, failed(11, CACHE, 1, 0, 0, "ARTIFACT_DEPENDENCY_ERROR"));
+        MasterSuites suites = suites(100);
+        suites.scan();
+
+        assertThat(history(suites, CACHE).status()).isEqualTo("A");
+        assertThat(suites.onMaster(CACHE, List.of("ARTIFACT_DEPENDENCY_ERROR")))
+            .isEqualTo(MasterSuites.OnMaster.UNKNOWN);
+        TcModel.Build masterRun = mapper.treeToValue(failed(11, CACHE, 1, 0, 0, "ARTIFACT_DEPENDENCY_ERROR"),
+            TcModel.Build.class);
+        BrokenSuite prSuite = new BrokenSuite(CACHE, 9001, "Cache 1", List.of("artifacts unavailable"), 0, 100,
+            List.of("ARTIFACT_DEPENDENCY_ERROR"), null);
+        assertThat(MasterSuites.sameFailure(prSuite, masterRun)).isFalse();
     }
 
     /**

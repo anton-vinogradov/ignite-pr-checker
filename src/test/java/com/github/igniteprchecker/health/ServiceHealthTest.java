@@ -85,7 +85,8 @@ class ServiceHealthTest {
             new ServiceHealth.Problem("error", "the last warm cycle failed on 50 of the 50 PRs it tried"));
         assertThat(afterWarmCycle(1, 3, 46).problems()).extracting(ServiceHealth.Problem::text).containsExactly(
             "the last warm cycle failed on 46 of the 50 PRs it tried");
-        assertThat(afterWarmCycle(10, 30, 10).health()).isEqualTo("ok");
+        assertThat(afterWarmCycle(10, 30, 10).health()).isEqualTo("warn");
+        assertThat(afterWarmCycle(10, 39, 1).health()).isEqualTo("ok");
     }
 
     private static ServiceHealth.Report afterWarmCycle(int recomputed, int cached, int failed) {
@@ -270,5 +271,57 @@ class ServiceHealthTest {
 
         assertThat(report).isEqualTo(new ServiceHealth.Report("warn", "ok",
             List.of(new ServiceHealth.Problem("warn", "APP_PUBLIC_URL is empty"))));
+    }
+
+    @Test
+    void staleWarmerWithPooledTokensWarns() {
+        ServiceHealth.Clocks base = onTime();
+        ServiceHealth.Clocks c = new ServiceHealth.Clocks(ago(Duration.ofHours(2)), base.lastSweepAt(),
+            base.lastPollAt(), false, base.warmStartedAt(), 50, 0, 2, 2);
+        ServiceHealth.Background bg = new ServiceHealth.Background(true, ago(Duration.ofMinutes(45)),
+            ago(Duration.ofSeconds(10)), ago(Duration.ofMinutes(2)), ago(Duration.ofMinutes(2)), 100, 0);
+
+        ServiceHealth.Report report = ServiceHealth.assess(CLEAN_LOG, c, SAVING, List.of(), null, null, bg, NOW);
+
+        assertThat(report.health()).isEqualTo("warn");
+        assertThat(report.problems()).containsExactly(
+            new ServiceHealth.Problem("warn", "warmer last finished 45 min ago"));
+    }
+
+    @Test
+    void staleBuildWatcherErrors() {
+        ServiceHealth.Background bg = new ServiceHealth.Background(false, 0, ago(Duration.ofMinutes(5)),
+            ago(Duration.ofMinutes(2)), ago(Duration.ofMinutes(2)), 100, 0);
+
+        ServiceHealth.Report report = ServiceHealth.assess(CLEAN_LOG, onTime(), SAVING, List.of(), null, null, bg, NOW);
+
+        assertThat(report.health()).isEqualTo("error");
+        assertThat(report.problems()).containsExactly(
+            new ServiceHealth.Problem("error", "build watcher last refreshed 5 min ago"));
+    }
+
+    @Test
+    void staleMasterCollectorsWarn() {
+        ServiceHealth.Background bg = new ServiceHealth.Background(false, 0, ago(Duration.ofSeconds(10)),
+            ago(Duration.ofMinutes(20)), ago(Duration.ofMinutes(18)), 100, 0);
+
+        ServiceHealth.Report report = ServiceHealth.assess(CLEAN_LOG, onTime(), SAVING, List.of(), null, null, bg, NOW);
+
+        assertThat(report.health()).isEqualTo("warn");
+        assertThat(report.problems()).containsExactly(
+            new ServiceHealth.Problem("warn", "master suite scan last ran 20 min ago"),
+            new ServiceHealth.Problem("warn", "flaky stats harvest last ran 18 min ago"));
+    }
+
+    @Test
+    void highTeamCityHourlyFailureRateWarns() {
+        ServiceHealth.Background bg = new ServiceHealth.Background(false, 0, ago(Duration.ofSeconds(10)),
+            ago(Duration.ofMinutes(2)), ago(Duration.ofMinutes(2)), 100, 8);
+
+        ServiceHealth.Report report = ServiceHealth.assess(CLEAN_LOG, onTime(), SAVING, List.of(), null, null, bg, NOW);
+
+        assertThat(report.health()).isEqualTo("warn");
+        assertThat(report.problems()).containsExactly(
+            new ServiceHealth.Problem("warn", "TeamCity failed 8 of 100 calls in the last hour"));
     }
 }

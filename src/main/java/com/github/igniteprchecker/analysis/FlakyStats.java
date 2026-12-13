@@ -26,6 +26,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -51,6 +53,8 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Component
 public class FlakyStats implements SnapshotCache {
+    private static final Logger log = LoggerFactory.getLogger(FlakyStats.class);
+
     /** How long a test stays on the board without being seen again, and a PR in its count. */
     public static final int RETAIN_DAYS = 14;
 
@@ -87,12 +91,18 @@ public class FlakyStats implements SnapshotCache {
      */
     private final ConcurrentMap<Range, Optional<GithubClient.Commits>> listed = new ConcurrentHashMap<>();
 
+    private volatile long lastHarvestAt;
+
     public FlakyStats(AnalysisCache cache, ObjectMapper mapper, TcClient tc, Warmer warmer, GithubClient github) {
         this.cache = cache;
         this.mapper = mapper;
         this.tc = tc;
         this.warmer = warmer;
         this.github = github;
+    }
+
+    public long lastHarvestAt() {
+        return lastHarvestAt;
     }
 
     /**
@@ -103,6 +113,7 @@ public class FlakyStats implements SnapshotCache {
      */
     @Scheduled(fixedDelay = 180_000, initialDelay = 20_000)
     void harvest() {
+        lastHarvestAt = System.currentTimeMillis();
         for (AnalysisResult r : cache.freshResults()) {
             if (r.targetBranch() != null && !TcClient.isMaster(r.targetBranch()))
                 continue;
@@ -170,8 +181,10 @@ public class FlakyStats implements SnapshotCache {
                 }
             }
             catch (RuntimeException ex) {
-                if (++strikes >= 3)
+                if (++strikes >= 3) {
+                    log.warn("master test history refresh stopped after {} failures: {}", strikes, ex.toString());
                     return; // token or network trouble: give up until the next cycle
+                }
             }
         }
     }
@@ -217,8 +230,12 @@ public class FlakyStats implements SnapshotCache {
                 listed.put(range, github.commitsBetween(range.base(), range.head(), CAUSE_COMMITS));
             }
             catch (RuntimeException e) {
-                if (GithubClient.rateLimited(e) || ++strikes >= 2)
+                if (GithubClient.rateLimited(e))
                     return;
+                if (++strikes >= 2) {
+                    log.warn("master commit range lookup stopped after {} failures: {}", strikes, e.toString());
+                    return;
+                }
             }
         }
     }

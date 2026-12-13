@@ -719,12 +719,12 @@ public class ChainCollector {
     private static String describeProblem(TcModel.ProblemOccurrence p) {
         String type = p.type() == null ? "" : p.type();
         ProblemKind kind = ProblemKind.of(type);
-        if (kind != ProblemKind.OTHER)
+        if (kind != ProblemKind.OTHER && kind != ProblemKind.ARTIFACTS)
             return kind.said();
 
         return p.details() != null && !p.details().isBlank()
             ? p.details().strip().split("\n")[0]
-            : (type.isBlank() ? "unknown problem" : type);
+            : kind == ProblemKind.ARTIFACTS ? kind.said() : (type.isBlank() ? "unknown problem" : type);
     }
 
     /**

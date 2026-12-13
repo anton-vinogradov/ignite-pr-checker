@@ -252,6 +252,11 @@ class ServerTextsInRussianTest {
             "no master history on JDK 21 (can't prove pre-existing); failed all 2 runs on commit 3fdf446 (the 2 earlier "
                 + "runs were on other code)",
             "pre-existing: fails 7/33 on master",
+            "pre-existing: fails 3/10 on ignite-2.18 on JDK 17 at TEST_SCALE_FACTOR=0.1",
+            "no ignite-2.18 history at TEST_SCALE_FACTOR=0.1 (can't prove pre-existing)",
+            "not seen failing in 10 ignite-2.18 runs at TEST_SCALE_FACTOR=0.1; failed all 2 runs on this branch",
+            "rare on ignite-2.18: fails 1/20 on JDK 11 at TEST_SCALE_FACTOR=0.1, passed the last 15; failed all 3 runs on this branch",
+            "2 suites have no reliable result (2× ran fewer tests than on ignite-2.18)",
             "rare on master: fails 1/100 on JDK 17, passed the last 60; failed all 4 runs on this branch",
             "fails 60/100 on master at TEST_SCALE_FACTOR=1.0, but 2/40 on other PR branches at 0.1; too few failures on "
                 + "this code yet to outweigh other PRs",
