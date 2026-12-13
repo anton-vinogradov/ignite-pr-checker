@@ -385,8 +385,8 @@ public class TcClient {
      * build queued after the chain starts after its queue time, so this bound drops none.
      */
     public List<TcModel.Build> failedBuildsSince(String token, int prNumber, String since) {
-        String locator = "branch:(name:pull/" + prNumber + "/head),state:finished,status:FAILURE"
-            + (since == null ? "" : ",sinceDate:" + since) + ",count:100";
+        String locator = "branch:(name:pull/" + prNumber + "/head),state:finished,canceled:false,status:FAILURE"
+            + (since == null ? "" : ",sinceDate:" + since) + ",count:1000";
 
         TcModel.BuildList list = get("branchFailures", token, url("app/rest/builds", query(
             "locator", locator, "fields", "build(" + SUITE_FIELDS + ")")), TcModel.BuildList.class);
@@ -575,6 +575,7 @@ public class TcClient {
     public TcModel.Build getBuildWithDeps(String token, long buildId) {
         return get("deps", token, url("app/rest/builds/id:" + buildId, query(
             "fields", "id,status,state,buildTypeId,branchName,queuedDate,startDate,finishDate,buildType(id,name),"
+                + "problemOccurrences(problemOccurrence(type,details)),canceledInfo(text,user(username)),"
                 + "revisions(revision(version)),snapshot-dependencies(build(" + SUITE_FIELDS + "))")),
             TcModel.Build.class);
     }
@@ -666,11 +667,9 @@ public class TcClient {
                 return Optional.empty();
             throw e;
         }
-        String name = isMaster(branch) ? "master" : branch;
         if (build == null || build.id() != id || !analysis.runAllBuildType().equals(build.buildTypeId())
             || !"finished".equals(build.state()) || build.canceledInfo() != null || !Boolean.FALSE.equals(build.personal())
-            || !Boolean.FALSE.equals(build.failedToStart())
-            || !(name.equals(build.branchName()) || ("refs/heads/" + name).equals(build.branchName())))
+            || !Boolean.FALSE.equals(build.failedToStart()) || !onBranchName(build.branchName(), branch))
             return Optional.empty();
         long finish = TcDates.epochSeconds(build.finishDate());
         return finish > 0 ? Optional.of(new BaseRun(id, finish)) : Optional.empty();
@@ -732,9 +731,8 @@ public class TcClient {
 
     /** Counts from the exact baseline selected for a verdict, even if a newer RunAll finishes during analysis. */
     public MasterSuiteStats baseSuiteStatsForBuild(String token, String branch, long buildId) {
-        boolean release = !isMaster(branch);
-        String fields = release ? "branchName,status,canceledInfo(text),problemOccurrences(problemOccurrence(type)),"
-            + "testOccurrences(count,failed)" : "testOccurrences(count)";
+        String fields = "branchName,status,canceledInfo(text),problemOccurrences(problemOccurrence(type)),"
+            + "testOccurrences(count,failed)";
         TcModel.Build chain = get("baseline", token, url("app/rest/builds/id:" + buildId, query(
             "fields", "snapshot-dependencies(build(buildTypeId," + fields + ","
                 + "startDate,finishDate))")),
@@ -750,11 +748,11 @@ public class TcClient {
             if (dep.buildTypeId() == null)
                 continue;
             suites.add(dep.buildTypeId());
-            if (dep.testOccurrences() != null && (!release || reliableBaselineCount(dep, branch)))
+            if (dep.testOccurrences() != null && reliableBaselineCount(dep, branch))
                 counts.put(dep.buildTypeId(), dep.testOccurrences().count());
             long start = TcDates.epochSeconds(dep.startDate());
             long finish = TcDates.epochSeconds(dep.finishDate());
-            if (start > 0 && finish > start)
+            if (start > 0 && finish > start && dep.canceledInfo() == null && onBranch(dep, branch))
                 durations.put(dep.buildTypeId(), finish - start);
         }
 
@@ -762,7 +760,15 @@ public class TcClient {
     }
 
     private static boolean onBranch(TcModel.Build build, String branch) {
-        return branch.equals(build.branchName()) || ("refs/heads/" + branch).equals(build.branchName());
+        return onBranchName(build.branchName(), branch);
+    }
+
+    private static boolean onBranchName(String branchName, String branch) {
+        if (isMaster(branch)) {
+            return branchName == null || "<default>".equals(branchName) || "master".equals(branchName)
+                || "refs/heads/master".equals(branchName);
+        }
+        return branch.equals(branchName) || ("refs/heads/" + branch).equals(branchName);
     }
 
     private static boolean reliableBaselineCount(TcModel.Build dep, String branch) {
@@ -949,13 +955,17 @@ public class TcClient {
         return branchRuns(token, prBranch(prNumber), testId, buildTypeId);
     }
 
+    private static final Comparator<TcModel.TestOccurrence> OCCURRENCE_ORDER = Comparator
+        .comparingLong((TcModel.TestOccurrence o) -> o.build().id())
+        .thenComparingInt(o -> "FAILURE".equals(o.status()) ? 1 : 0);
+
     /** Includes the test's runs before the chain and excludes reruns that finished after the report was saved. */
     public List<TcModel.TestOccurrence> prBranchRuns(String token, int pr, long testId, String suite, long cutoff) {
         String locator = "test:(id:" + testId + "),branch:(name:" + prBranch(pr) + "),buildType:(id:" + suite + "),muted:false";
         String fields = "testOccurrence(id,status,build(id,state,status,buildTypeId,buildType(name),"
             + "finishDate,revisions(revision(version))," + CONDITIONS_SLOT + "))";
         return occurrencesBefore("prRuns", token, locator, fields, cutoff, 100, TcClient::finishedOtherRun)
-            .stream().sorted(Comparator.comparingLong(o -> o.build().id())).toList();
+            .stream().sorted(OCCURRENCE_ORDER).toList();
     }
 
     /**
@@ -983,7 +993,7 @@ public class TcClient {
             .filter(o -> o.build() != null
                 && "finished".equals(o.build().state())
                 && !"UNKNOWN".equals(o.build().status()))
-            .sorted(Comparator.comparingLong(o -> o.build().id())) // oldest → newest
+            .sorted(OCCURRENCE_ORDER) // oldest → newest; failures after passes within one build
             .toList();
     }
 
@@ -1593,10 +1603,24 @@ public class TcClient {
             "locator", "buildType:(id:" + buildTypeId + ")," + baseBranchLocator(targetBranch) + ",state:finished,"
                 + finishedByLocator(finishedBy)
                 + "canceled:false,failedToStart:any,count:1",
-            "fields", "build(id,status,finishDate,problemOccurrences(problemOccurrence(type)))")), TcModel.BuildList.class);
+            "fields", "build(id,status,finishDate,problemOccurrences(problemOccurrence(type)))")),
+            TcModel.BuildList.class);
 
         return list == null || list.build() == null || list.build().isEmpty()
             ? Optional.empty() : Optional.of(list.build().get(0));
+    }
+
+    /** Recent completed non-cancelled runs of one suite on the target branch up to {@code finishedBy}, newest first. */
+    public List<TcModel.Build> latestBaseSuiteRuns(String token, String buildTypeId, String targetBranch,
+        long finishedBy, int count) {
+        TcModel.BuildList list = get("suiteRun", token, url("app/rest/builds", query(
+            "locator", "buildType:(id:" + buildTypeId + ")," + baseBranchLocator(targetBranch) + ",state:finished,"
+                + finishedByLocator(finishedBy)
+                + "canceled:false,failedToStart:any,count:" + count,
+            "fields", "build(id,state,status,finishDate,testOccurrences(count,failed),"
+                + "problemOccurrences(problemOccurrence(type)))")), TcModel.BuildList.class);
+
+        return list == null || list.build() == null ? List.of() : list.build();
     }
 
     /**
@@ -1612,14 +1636,32 @@ public class TcClient {
      * history, up to 5000 builds.
      */
     public boolean branchFinishedAfter(String token, int prNumber, long epochSec) {
+        boolean failedToStart = finishedSinceFailedToStart;
+        TcModel.BuildList list;
+        try {
+            list = anyBuildFinishedAfter(token, prNumber, epochSec, failedToStart);
+        }
+        catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() != 400 || !failedToStart)
+                throw e;
+
+            list = anyBuildFinishedAfter(token, prNumber, epochSec, false);
+            finishedSinceFailedToStart = false;
+            log.warn("TeamCity rejected failedToStart:any in the lookup of a branch's finished builds ({}); "
+                + "builds that failed to start are left out of it", e.getStatusText());
+        }
+
+        return list != null && list.build() != null && !list.build().isEmpty();
+    }
+
+    private TcModel.BuildList anyBuildFinishedAfter(String token, int prNumber, long epochSec, boolean failedToStart) {
         String locator = "branch:(name:pull/" + prNumber + "/head),state:finished,canceled:any,"
+            + (failedToStart ? "failedToStart:any," : "")
             + "startDate:(date:" + TcDates.format(epochSec - LONGEST_BUILD_SECONDS) + ",condition:after),"
             + "finishDate:(date:" + TcDates.format(epochSec) + ",condition:after),count:1";
 
-        TcModel.BuildList list = get("findBuild", token, url("app/rest/builds", query(
+        return get("findBuild", token, url("app/rest/builds", query(
             "locator", locator, "fields", "build(id)")), TcModel.BuildList.class);
-
-        return list != null && list.build() != null && !list.build().isEmpty();
     }
 
     /**

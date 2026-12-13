@@ -118,7 +118,7 @@ public class ChainCollector {
     private static final int SHRINK_PCT = 10;
 
     /** Below this many tests on master the percentages are noise, not signal. */
-    private static final int SHRINK_MIN_BASELINE = 20;
+    static final int SHRINK_MIN_BASELINE = 20;
 
     public Chain collectForBuild(String token, int prNumber, long buildId, ExecutorService pool) {
         return collectForBuild(token, prNumber, buildId, pool, id -> true);
@@ -172,7 +172,7 @@ public class ChainCollector {
         // finished suites are real results, so they are analysed exactly as a finished chain's are.
         boolean subjectRunning = !"finished".equalsIgnoreCase(build.state());
         List<Callable<SuiteResult>> tasks = depBuilds(build).stream()
-            .filter(dep -> "FAILURE".equals(dep.status()))
+            .filter(ChainCollector::failedStatus)
             .<Callable<SuiteResult>>map(dep -> () -> suiteResultOf(token, dep, masterCounts))
             .toList();
 
@@ -206,6 +206,13 @@ public class ChainCollector {
         Set<Long> newerChainSuites = new HashSet<>();
         Map<String, Long> fullRuns = new HashMap<>();
         List<RunRef> newerRuns = new ArrayList<>();
+        String chainRevision = revisionOf(build);
+        if (chainRevision != null) {
+            for (TcModel.Build dep : depBuilds(build)) {
+                if (otherCommit(dep, chainRevision))
+                    newerRuns.add(runRef(dep));
+            }
+        }
         for (TcModel.Build chain : later.chains()) {
             if (chain.id() <= buildId || "queued".equalsIgnoreCase(chain.state()) || !counted.test(chain.id()))
                 continue; // not newer than the baseline, nothing has run in it yet, or not counted
@@ -216,7 +223,7 @@ public class ChainCollector {
             TcModel.Build rBuild = chainWithDeps(token, chain.id());
             depBuilds(rBuild).forEach(dep -> newerChainSuites.add(dep.id()));
             List<Callable<SuiteResult>> rTasks = depBuilds(rBuild).stream()
-                .filter(dep -> "finished".equalsIgnoreCase(dep.state()) && "FAILURE".equals(dep.status()))
+                .filter(dep -> "finished".equalsIgnoreCase(dep.state()) && failedStatus(dep))
                 .<Callable<SuiteResult>>map(dep -> () -> suiteResultOf(token, dep, masterCounts))
                 .toList();
             for (SuiteResult r : Parallel.run(pool, rTasks)) {
@@ -266,16 +273,31 @@ public class ChainCollector {
             }
         }
 
-        // A chain that aborted mid-way leaves suites neither passed nor failed (canceled/UNKNOWN):
-        // they never ran, so the verdict is partial — surface that instead of implying they were clean.
-        List<CancelledSuite> cancelled = depBuilds(build).stream()
-            .filter(d -> d.status() != null && !"SUCCESS".equals(d.status()) && !"FAILURE".equals(d.status()))
+        // A chain that aborted mid-way leaves suites neither passed nor failed (canceled/UNKNOWN, or still
+        // queued/running when RunAll itself already finished): they never completed in this chain, so the verdict
+        // is partial — surface that instead of implying they were clean.
+        List<CancelledSuite> cancelled = new ArrayList<>(depBuilds(build).stream()
+            .filter(d -> "finished".equalsIgnoreCase(d.state())
+                ? !"SUCCESS".equals(d.status()) && !failedStatus(d)
+                : !subjectRunning)
             .map(d -> cancelledSuite(d, masterCounts))
-            .toList();
-        // The chain itself failed with suites left unrun, OR the whole chain was cancelled (UNKNOWN)
-        // — in both cases the suites that did run still counted, but the verdict is partial.
-        boolean interrupted = ("FAILURE".equals(build.status()) || "UNKNOWN".equals(build.status()))
-            && !cancelled.isEmpty();
+            .toList());
+        if (!subjectRunning) {
+            if ((build.canceledInfo() != null || "UNKNOWN".equals(build.status())) && cancelled.isEmpty())
+                cancelled.add(cancelledSuite(build, Map.of()));
+            else if (!"SUCCESS".equals(build.status()) && build.canceledInfo() == null
+                && (depBuilds(build).isEmpty()
+                    || failed.isEmpty() && broken.isEmpty() && unstable.isEmpty() && cancelled.isEmpty()
+                        && !problemsOf(build).isEmpty())) {
+                String chainName = build.buildType() != null && build.buildType().name() != null
+                    ? build.buildType().name() : "RunAll";
+                broken.add(brokenSuite(build, chainName, problemsOf(build), Map.of()));
+            }
+        }
+        // The chain itself finished or failed/aborted with suites left unrun — the suites that did run still
+        // counted, but the verdict is partial.
+        boolean interrupted = (!subjectRunning || "FAILURE".equals(build.status()) || "ERROR".equals(build.status())
+            || "UNKNOWN".equals(build.status())) && !cancelled.isEmpty();
 
         List<String> missing = reportMissing ? missingBaseline(depBuilds(build), masterCounts) : List.of();
         if (!subjectRunning && TcDates.epochSeconds(build.finishDate()) == 0 && missing.isEmpty())
@@ -284,8 +306,8 @@ public class ChainCollector {
             shrunkSuites(depBuilds(build), masterCounts, brokenRuns),
             ran, reused, interrupted, cancelled.size(), live, liveBuildId,
             TcDates.epochSeconds(build.queuedDate()), TcDates.epochSeconds(build.startDate()),
-            TcDates.epochSeconds(build.finishDate()), unstable, cancelled, revisionOf(build), newerRuns,
-            missing, cutoff, baseId);
+            TcDates.epochSeconds(build.finishDate()), unstable, cancelled, chainRevision, newerRuns,
+            missing, cutoff, baseId, masterCounts);
     }
 
     private static List<String> missingBaseline(List<TcModel.Build> suites, Map<String, Integer> counts) {
@@ -311,7 +333,7 @@ public class ChainCollector {
      */
     public SuiteRun collectForSuiteRun(String token, TcModel.Build run) {
         Map<String, Integer> masterCounts = baseline.counts(token);
-        SuiteResult r = "FAILURE".equals(run.status()) ? suiteResultOf(token, run, masterCounts) : null;
+        SuiteResult r = failedStatus(run) ? suiteResultOf(token, run, masterCounts) : null;
         BrokenSuite broken = r == null ? null : r.broken();
 
         return new SuiteRun(r == null ? List.of() : r.tests(), broken,
@@ -328,7 +350,7 @@ public class ChainCollector {
         Stream.concat(first.stream(), again.stream()).forEach(b -> latest.put(b.buildTypeId(), b));
         Set<Long> latestIds = latest.values().stream().map(TcModel.Build::id).collect(Collectors.toSet());
         List<Callable<SuiteResult>> tasks = Stream.concat(first.stream(), again.stream())
-            .filter(b -> "FAILURE".equals(b.status()))
+            .filter(ChainCollector::failedStatus)
             .<Callable<SuiteResult>>map(b -> () -> masterBuildType.equals(b.buildTypeId())
                 ? masterDependencyResult(b, masterCounts) : suiteResultOf(token, b, masterCounts)).toList();
         List<FailedTest> failed = new ArrayList<>();
@@ -350,7 +372,8 @@ public class ChainCollector {
         List<TcModel.Build> current = List.copyOf(latest.values());
         Set<Long> brokenIds = broken.stream().map(BrokenSuite::suiteBuildId).collect(Collectors.toSet());
         List<CancelledSuite> cancelled = current.stream()
-            .filter(b -> !"SUCCESS".equals(b.status()) && !"FAILURE".equals(b.status()))
+            .filter(b -> !"finished".equalsIgnoreCase(b.state())
+                || !"SUCCESS".equals(b.status()) && !failedStatus(b))
             .map(b -> cancelledSuite(b, masterCounts)).toList();
         TcModel.Build newest = rerun == null ? run : rerun;
         long queued = TcDates.epochSeconds(newest.queuedDate());
@@ -365,10 +388,15 @@ public class ChainCollector {
             else if (finishedWithResult(build) && !keptFromRunning(build))
                 ran++;
         }
+        String compositeRevision = revisionOf(run);
+        List<RunRef> newerRuns = compositeRevision == null ? List.of()
+            : current.stream().filter(b -> !masterBuildType.equals(b.buildTypeId()) && otherCommit(b, compositeRevision))
+                .map(ChainCollector::runRef).toList();
         return new Chain(run.id(), run.branchName(), failed, broken,
             shrunkSuites(current, masterCounts, brokenIds), ran, reused, !cancelled.isEmpty(), cancelled.size(),
             false, 0, TcDates.epochSeconds(run.queuedDate()), TcDates.epochSeconds(run.startDate()),
-            TcDates.epochSeconds(run.finishDate()), unstable, cancelled, revisionOf(run), List.of());
+            TcDates.epochSeconds(run.finishDate()), unstable, cancelled, compositeRevision, newerRuns,
+            List.of(), 0, 0, masterCounts);
     }
 
     private List<TcModel.Build> projectDependencies(String token, TcModel.Build run) {
@@ -433,12 +461,27 @@ public class ChainCollector {
         return version == null || version.isBlank() ? null : version;
     }
 
+    private static boolean otherCommit(TcModel.Build build, String chainRevision) {
+        TcModel.Revisions revs = build.revisions();
+        if (revs == null || revs.revision() == null)
+            return false;
+
+        List<String> versions = revs.revision().stream().map(TcModel.Revision::version)
+            .filter(v -> v != null && !v.isBlank()).toList();
+
+        return !versions.isEmpty() && versions.stream().noneMatch(chainRevision::equalsIgnoreCase);
+    }
+
+    static boolean failedStatus(TcModel.Build dep) {
+        return ("FAILURE".equals(dep.status()) || "ERROR".equals(dep.status())) && dep.canceledInfo() == null;
+    }
+
     private TcModel.Build chainWithDeps(String token, long buildId) {
         return facts.chain(buildId, () -> tc.getBuildWithDeps(token, buildId));
     }
 
     private static boolean finishedWithResult(TcModel.Build dep) {
-        return "finished".equalsIgnoreCase(dep.state()) && ("SUCCESS".equals(dep.status()) || "FAILURE".equals(dep.status()));
+        return "finished".equalsIgnoreCase(dep.state()) && ("SUCCESS".equals(dep.status()) || failedStatus(dep));
     }
 
     /** Whether a suite run ran no test because a run it needed failed. */
@@ -452,7 +495,7 @@ public class ChainCollector {
      */
     private static Upstream failedUpstream(TcModel.Build run) {
         return depBuilds(run).stream()
-            .filter(d -> "FAILURE".equals(d.status()) && d.buildTypeId() != null)
+            .filter(d -> failedStatus(d) && d.buildTypeId() != null)
             .findFirst()
             .map(d -> new Upstream(d.buildTypeId(), d.id(),
                 d.buildType() != null && d.buildType().name() != null ? d.buildType().name() : d.buildTypeId()))
@@ -545,18 +588,20 @@ public class ChainCollector {
 
         List<ShrunkSuite> out = new ArrayList<>();
         for (TcModel.Build dep : deps) {
-            if (!"finished".equalsIgnoreCase(dep.state()))
-                continue; // a suite mid-run has only run part of its tests — that is not a shrink
+            if (!"finished".equalsIgnoreCase(dep.state())
+                || !"SUCCESS".equals(dep.status()) && !failedStatus(dep))
+                continue; // a suite mid-run or cancelled is handled separately
 
             if (brokenRuns.contains(dep.id()))
                 continue; // its cause is already reported, and the missing tests are that cause's doing
 
             Integer master = baseline.get(dep.buildTypeId());
-            if (master == null || master < SHRINK_MIN_BASELINE || dep.testOccurrences() == null)
+            if (master == null || master < SHRINK_MIN_BASELINE)
                 continue;
 
+            int tests = dep.testOccurrences() == null ? 0 : dep.testOccurrences().count();
             ShrunkSuite s = shrunk(dep.buildTypeId(), dep.buildType() == null ? dep.buildTypeId() : dep.buildType().name(),
-                dep.id(), dep.testOccurrences().count(), master);
+                dep.id(), tests, master);
             if (!isFullRun(s.tests(), master))
                 out.add(s);
         }
@@ -721,10 +766,23 @@ public class ChainCollector {
         int suitesRan, int suitesReused, boolean interrupted, int canceledSuites, boolean live, long liveBuildId,
         long queuedAt, long startedAt, long finishedAt, List<BrokenSuite> unstableSuites,
         List<CancelledSuite> cancelledSuites, String revision, List<RunRef> newerRuns,
-        List<String> missingBaselineSuites, long baselineAt, long baselineBuildId) {
+        List<String> missingBaselineSuites, long baselineAt, long baselineBuildId,
+        Map<String, Integer> baselineCounts) {
         public Chain {
             newerRuns = newerRuns == null ? List.of() : newerRuns;
             missingBaselineSuites = List.copyOf(missingBaselineSuites);
+            baselineCounts = baselineCounts == null ? Map.of() : Map.copyOf(baselineCounts);
+        }
+
+        public Chain(long buildId, String branchName, List<FailedTest> failedTests, List<BrokenSuite> brokenSuites,
+            List<ShrunkSuite> shrunkSuites,
+            int suitesRan, int suitesReused, boolean interrupted, int canceledSuites, boolean live, long liveBuildId,
+            long queuedAt, long startedAt, long finishedAt, List<BrokenSuite> unstableSuites,
+            List<CancelledSuite> cancelledSuites, String revision, List<RunRef> newerRuns,
+            List<String> missingBaselineSuites, long baselineAt, long baselineBuildId) {
+            this(buildId, branchName, failedTests, brokenSuites, shrunkSuites, suitesRan, suitesReused, interrupted,
+                canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt, unstableSuites, cancelledSuites,
+                revision, newerRuns, missingBaselineSuites, baselineAt, baselineBuildId, Map.of());
         }
 
         public Chain(long buildId, String branchName, List<FailedTest> failedTests, List<BrokenSuite> brokenSuites,

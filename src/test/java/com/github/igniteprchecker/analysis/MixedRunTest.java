@@ -179,6 +179,52 @@ class MixedRunTest {
             .containsExactly(tuple(CU5, RERUN, HEAD));
     }
 
+    /** A single-test (-Dtest) green re-run clears the failed test, yet its 1-of-200 test count marks the suite shrunk. */
+    @Test
+    void aShortGreenSingleTestRerunClearingABlockerBecomesAShrunkSuite() {
+        FailedTest t = new FailedTest(1001L, "GridCommandHandlerTest.testCacheIdle", CU5, CHAIN_CU5,
+            "Control Utility 5", "build:(id:" + CHAIN_CU5 + "),id:1");
+        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
+        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
+            "pull/13709/head", List.of(t), List.of(), List.of(), 148, 1, false, 0, false, 0, 0, 0, 1, List.of(),
+            List.of(), RUN_ALL_COMMIT, List.of(), List.of(), 0, 0, Map.of(CU5, 200)));
+        when(tc.getBaseBranchHistory(TOK, 1001L, CU5)).thenReturn(passes(50));
+        when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(
+            run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT), run(RERUN, "SUCCESS", RUN_ALL_COMMIT)));
+        when(tc.latestSuiteRun(TOK, PR, CU5)).thenReturn(Optional.of(new TcModel.Build(RERUN, "SUCCESS", "finished",
+            "pull/13709/head", CU5, null, null, null, null, null, null,
+            new TcModel.BuildType(CU5, "Control Utility 5"), null, null, null, null, revisions(RUN_ALL_COMMIT),
+            new TcModel.TestOccurrences(1, List.of()))));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(r.blockers()).isEmpty();
+        assertThat(r.shrunkSuites()).extracting(ShrunkSuite::suite, ShrunkSuite::tests, ShrunkSuite::baseline)
+            .containsExactly(tuple(CU5, 1, 200));
+        assertThat(Caveats.standing(r, null)).isEqualTo(Standing.UNPROVEN);
+    }
+
+    /** A reused SUCCESS dependency of RunAll built from another commit surfaces in otherCodeRuns. */
+    @Test
+    void aReusedGreenDependencyFromAnotherCommitMakesAMixedRun() {
+        TcClient client = mock(TcClient.class);
+        SuiteBaseline baseline = mock(SuiteBaseline.class);
+        when(baseline.counts(anyString())).thenReturn(Map.of());
+        TcModel.Build reused = new TcModel.Build(CHAIN_CU5, "SUCCESS", "finished", "pull/13709/head", CU5, null,
+            "20261019T080000+0000", null, null, null, null, new TcModel.BuildType(CU5, "Control Utility 5"), null,
+            null, null, null, revisions(HEAD), new TcModel.TestOccurrences(200, List.of()));
+        when(client.getBuildWithDeps(TOK, CHAIN)).thenReturn(new TcModel.Build(CHAIN, "SUCCESS", "finished",
+            "pull/13709/head", "IgniteTests24Java8_RunAll", null, "20261020T080000+0000", null, null, null, null,
+            new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,
+            new TcModel.SnapshotDeps(1, List.of(reused)), null, null, revisions(RUN_ALL_COMMIT), null));
+
+        ChainCollector.Chain chain = new ChainCollector(client, baseline)
+            .collectForBuild(TOK, PR, CHAIN, Executors.newSingleThreadExecutor());
+
+        assertThat(chain.newerRuns()).extracting(RunRef::suite, RunRef::buildId, RunRef::revision)
+            .containsExactly(tuple(CU5, CHAIN_CU5, HEAD));
+    }
+
     /** "Control Utility 5 and Cache 2 re-ran on 9b02561, Queries 1 on 1a2b3c4": each commit once. */
     @Test
     void theCaveatNamesEachCommitOnce() {

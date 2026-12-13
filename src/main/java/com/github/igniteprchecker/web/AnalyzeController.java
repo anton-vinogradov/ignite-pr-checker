@@ -122,7 +122,8 @@ public class AnalyzeController {
                 .body(Map.of("error", "no RunAll build found for PR " + pr)));
     }
 
-    private Served served(AnalysisResult r) {
+    private Served served(AnalysisResult raw) {
+        AnalysisResult r = MasterSuites.sanitizeTargetMatches(raw);
         return Served.of(r, pending.listedPast(r), r.mergedAt() > 0 && analyzer.runsAtMergeDue(r.prNumber()),
             Caveats.onlyMasterFailures(r, masters));
     }

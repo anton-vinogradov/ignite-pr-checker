@@ -117,6 +117,13 @@ class ClientVerdictsTest {
     }
 
     @Test
+    void aRunWithMissingOrInvalidClientOrIgniteCommitIsIgnored() {
+        runs(run(9424301L, "bob", "N/A", IGNITE, null), run(9424300L, "bob", CLIENT, "N/A", CLIENT));
+
+        assertThat(clients.verdict("tc", PYTHON, PR)).isEmpty();
+    }
+
+    @Test
     void aPrWithoutARunOfItsOwnCodeHasNoVerdict() {
         runs(run(9424300L, "bob", CLIENT, IGNITE, "master"));
 

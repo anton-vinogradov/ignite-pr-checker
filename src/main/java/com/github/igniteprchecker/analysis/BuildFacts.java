@@ -32,9 +32,9 @@ final class BuildFacts {
     /**
      * The version of the fields chains and suite runs are fetched with. Raised when a release asks TeamCity for more of
      * them: the ones kept by an earlier release lack those fields and are fetched again. Version 1 added the commit of
-     * each suite run.
+     * each suite run; version 2 added problems and cancellation details on the top-level chain build.
      */
-    static final int RUN_FIELDS = 1;
+    static final int RUN_FIELDS = 2;
 
     private final TtlCache<Long, List<TcModel.TestOccurrence>> failedTests = new TtlCache<>(TTL_MS);
 

@@ -10,6 +10,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.github.igniteprchecker.Jackson2Defaults;
+import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.github.ClientSpec;
@@ -310,6 +312,52 @@ class ExtensionsCompositeTest {
             .hasMessageContaining("did not return dependent suites for composite build "
                 + (rerunMissing ? "9493000" : "9492239"));
         assertThat(clients.kept(extensions, PR)).isEmpty();
+    }
+
+    /** Given a single-suite rerun on another Extensions commit clearing a test, the composite verdict is mixed. */
+    @Test
+    void aSingleSuiteRerunOnAnotherCommitMarksTheCompositeMixed() {
+        String newerExt = "e".repeat(40);
+        chain(9492239, List.of(build(9492213, AOP, "AOP", "FAILURE", 100, null, List.of())));
+        when(tc.finishedRuns(TOKEN, extensions.suite(), extensions.branch(PR), TcModel.OVERRIDDEN_BRANCH, true))
+            .thenReturn(List.of(rootedChain(9492239, IGNITE)));
+        when(tc.masterSuiteStats(TOKEN, extensions.suite()))
+            .thenReturn(new TcClient.MasterSuiteStats(Map.of(AOP, 100), Map.of(), 1));
+        failedTest(9492213);
+        TcModel.BuildRef newerRef = new TcModel.BuildRef(9493001, extensions.branch(PR), "finished", "SUCCESS", AOP,
+            new TcModel.BuildType(AOP, "AOP"), new TcModel.Revisions(List.of(new TcModel.Revision(newerExt))), null,
+            null, new TcModel.RootedBuilds(List.of(new TcModel.RootedBuild(rooted(extensions.igniteVcsRoot(), IGNITE)))));
+        when(tc.branchRuns(TOKEN, extensions.branch(PR), 501, AOP, true)).thenReturn(List.of(
+            occurrence(9492213, "FAILURE", IGNITE),
+            new TcModel.TestOccurrence("o9493001", null, "SUCCESS", null, newerRef, null)));
+
+        ClientVerdicts.Verdict verdict = clients.verdict(TOKEN, extensions, PR).orElseThrow();
+
+        assertThat(verdict.result().blockers()).isEmpty();
+        assertThat(verdict.result().otherCodeRuns()).singleElement()
+            .extracting(RunRef::suite, RunRef::revision)
+            .containsExactly(AOP, newerExt);
+        assertThat(Caveats.standing(verdict.result(), null)).isEqualTo(Caveats.Standing.UNPROVEN);
+    }
+
+    /** Given a reused passing dependency built from another Extensions commit, direct composite analysis is mixed. */
+    @Test
+    void aReusedPassingDependencyFromAnotherCommitMarksTheCompositeMixed() {
+        String olderExt = "d".repeat(40);
+        TcModel.Build reusedAop = new TcModel.Build(9492213, "SUCCESS", "finished", extensions.branch(PR), AOP, null,
+            DATE, DATE, DATE, null, null, new TcModel.BuildType(AOP, "AOP"), null, null, null, null,
+            new TcModel.Revisions(List.of(new TcModel.Revision(olderExt))), new TcModel.TestOccurrences(100, null));
+        chain(9492239, List.of(reusedAop, build(9492200, extensions.igniteSuite(), "Build Apache Ignite", "SUCCESS", 0,
+            null, List.of())));
+        when(tc.masterSuiteStats(TOKEN, extensions.suite()))
+            .thenReturn(new TcClient.MasterSuiteStats(Map.of(AOP, 100), Map.of(), 2));
+
+        AnalysisResult result = analyzer.analyzeCompositeRun(TOKEN, PR, extensions, 9492239, 0);
+
+        assertThat(result.otherCodeRuns()).singleElement()
+            .extracting(RunRef::suite, RunRef::revision)
+            .containsExactly(AOP, olderExt);
+        assertThat(Caveats.standing(result, null)).isEqualTo(Caveats.Standing.UNPROVEN);
     }
 
     /** Given two different Ignite revisions across one chain, when listed, then that chain is not presented as pinned. */

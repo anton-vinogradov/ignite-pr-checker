@@ -87,6 +87,39 @@ class FailedBuildChainTest {
         });
     }
 
+    @Test
+    void aFailedRunAllWithoutChildFailuresIsReportedAsBroken() {
+        when(baseline.counts(anyString())).thenReturn(Map.of());
+        TcModel.Build failedToStart = new TcModel.Build(CHAIN, "FAILURE", "finished", "pull/" + PR + "/head",
+            "IgniteTests24Java8_RunAll", null, QUEUED, null, AFTER, null, null,
+            new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,
+            new TcModel.SnapshotDeps(0, List.of()), null,
+            new TcModel.ProblemOccurrences(List.of(new TcModel.ProblemOccurrence("TC_FAILED_TO_START",
+                "Failed to collect changes"))), null, null);
+        when(tc.getBuildWithDeps(TOK, CHAIN)).thenReturn(failedToStart);
+
+        ChainCollector.Chain chain = new ChainCollector(tc, baseline)
+            .collectForBuild(TOK, PR, CHAIN, Executors.newSingleThreadExecutor());
+
+        assertThat(chain.brokenSuites()).singleElement()
+            .extracting(BrokenSuite::suiteName, BrokenSuite::problems)
+            .containsExactly("Run All", List.of("Failed to collect changes"));
+    }
+
+    @Test
+    void aSuiteEndingWithErrorStatusIsCollectedAsBroken() {
+        when(baseline.counts(anyString())).thenReturn(Map.of());
+        TcModel.Build errored = run(9391200L, "IgniteTests24Java8_Cache1", "Cache 1", "ERROR", "TC_EXIT_CODE", List.of());
+        when(tc.getBuildWithDeps(TOK, CHAIN)).thenReturn(chain(List.of(errored)));
+
+        ChainCollector collector = new ChainCollector(tc, baseline);
+        ChainCollector.Chain chain = collector.collectForBuild(TOK, PR, CHAIN, Executors.newSingleThreadExecutor());
+        ChainCollector.SuiteRun standalone = collector.collectForSuiteRun(TOK, errored);
+
+        assertThat(chain.brokenSuites()).extracting(BrokenSuite::suite).containsExactly("IgniteTests24Java8_Cache1");
+        assertThat(standalone.broken()).isNotNull();
+    }
+
     private static TcModel.Build chain(List<TcModel.Build> deps) {
         return new TcModel.Build(CHAIN, "FAILURE", "finished", "pull/" + PR + "/head", "IgniteTests24Java8_RunAll",
             null, QUEUED, null, null, null, null, new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,

@@ -119,6 +119,26 @@ class SuiteShrinkTest {
     }
 
     @Test
+    void aPassingSuiteWithZeroTestsIsReportedAsShrunk() {
+        TcClient tc = mock(TcClient.class);
+        SuiteBaseline baseline = mock(SuiteBaseline.class);
+        when(baseline.counts(anyString())).thenReturn(Map.of("Cache1", 500));
+        TcModel.Build wiped = new TcModel.Build(1, "SUCCESS", "finished", "pull/42/head", "Cache1", null, null, null,
+            null, null, null, new TcModel.BuildType("Cache1", "Cache 1"), null, null, null, null, null, null);
+        when(tc.getBuildWithDeps(TOK, 999L)).thenReturn(chain(wiped));
+        when(tc.recentChains(TOK, 42, 3)).thenReturn(List.of());
+
+        List<ShrunkSuite> shrunk = new ChainCollector(tc, baseline)
+            .collectForBuild(TOK, 42, 999L, Executors.newSingleThreadExecutor())
+            .shrunkSuites();
+
+        assertEquals(1, shrunk.size());
+        assertEquals(0, shrunk.get(0).tests());
+        assertEquals(500, shrunk.get(0).baseline());
+        assertEquals(100, shrunk.get(0).dropPct());
+    }
+
+    @Test
     void aRunBackToFullStrengthIsNoLongerShrunk() {
         assertTrue(ChainCollector.isFullRun(63, 67), "63 of 67 is within the threshold");
         assertTrue(!ChainCollector.isFullRun(33, 67), "33 of 67 is still half the suite");

@@ -34,13 +34,13 @@ public class PendingCommits {
         this.github = github;
     }
 
-    /** The head's distance from the analysed run, or null when unchanged or unknowable. */
+    /** The head's distance from the analysed run, null when unchanged, or {@link Ahead#unknowable()} when unknowable. */
     public Ahead since(String tcToken, int pr, long buildId) {
         try {
             return movedSince(tcToken, pr, buildId);
         }
         catch (RuntimeException e) {
-            return null; // PR gone/merged, or a TeamCity/GitHub blip
+            return Ahead.unknowable(); // PR gone/merged, or a TeamCity/GitHub blip
         }
     }
 
@@ -133,8 +133,17 @@ public class PendingCommits {
 
     /**
      * How far the PR head is ahead of the analysed run, with both revisions short-formatted, the run's whole
-     * revision (a short one cannot be fetched), and whether a rebase or force-push rewrote the branch since.
+     * revision (a short one cannot be fetched), whether a rebase or force-push rewrote the branch since, and whether
+     * TeamCity or GitHub failed to verify the head ({@code unknown}).
      */
-    public record Ahead(int commits, String builtShort, String headShort, String builtRevision, boolean rewritten) {
+    public record Ahead(int commits, String builtShort, String headShort, String builtRevision, boolean rewritten,
+        boolean unknown) {
+        public Ahead(int commits, String builtShort, String headShort, String builtRevision, boolean rewritten) {
+            this(commits, builtShort, headShort, builtRevision, rewritten, false);
+        }
+
+        public static Ahead unknowable() {
+            return new Ahead(0, null, null, null, false, true);
+        }
     }
 }

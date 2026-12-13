@@ -297,14 +297,16 @@ class OtherPrBranchesTest {
     }
 
     @Test
-    void aFailedScaleComparisonKeepsMasterAndSchedulesAnotherCheck() {
+    void aFailedScaleComparisonLeavesTheTestUnchecked() {
         failing(PR, "FFF", master(101, 101, "1.0"));
         when(tc.otherBranchRuns(TOK, TEST, SNAPSHOTS)).thenThrow(new IllegalStateException("ci2 timeout"));
 
         AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
 
-        assertThat(only(r.filtered()).reason()).isEqualTo("pre-existing: fails 101/101 on master on JDK 17");
+        assertThat(r.filtered()).isEmpty();
+        assertThat(only(r.unverified()).reason()).isEqualTo("could not verify (TeamCity error: ci2 timeout)");
         assertThat(r.incompleteSince()).isPositive();
+        assertThat(Caveats.proven(r)).isFalse();
     }
 
     /** Wires a chain of {@code pr} failing the test, with these branch runs on {@link #HEAD}, JDK 17 and scale 0.1. */

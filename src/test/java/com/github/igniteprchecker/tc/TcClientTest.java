@@ -35,6 +35,8 @@ class TcClientTest {
 
     private final List<String> buildLocators = new CopyOnWriteArrayList<>();
 
+    private volatile String occurrenceBody = "{\"count\":0,\"testOccurrence\":[]}";
+
     private HttpServer server;
 
     @BeforeEach
@@ -43,7 +45,7 @@ class TcClientTest {
         server.createContext("/app/rest/testOccurrences", ex -> {
             locators.add(param(ex.getRequestURI().getRawQuery(), "locator"));
             occurrenceFields.add(param(ex.getRequestURI().getRawQuery(), "fields"));
-            byte[] body = "{\"count\":0,\"testOccurrence\":[]}".getBytes(UTF_8);
+            byte[] body = occurrenceBody.getBytes(UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
             ex.sendResponseHeaders(200, body.length);
             ex.getResponseBody().write(body);
@@ -134,6 +136,28 @@ class TcClientTest {
             .isEqualTo("buildType:(id:RunAll),branch:(default:true),state:finished,canceled:false,count:100");
         assertThat(buildFields).containsExactly("build(id)", "snapshot-dependencies(build(id,buildTypeId,state,status,"
             + "finishDate,buildType(name),testOccurrences(count,failed),problemOccurrences(problemOccurrence(type))))");
+    }
+
+    @Test
+    void sameBuildDuplicateTestOccurrencesOrderFailureAfterSuccess() {
+        occurrenceBody = """
+            {"count":2,"testOccurrence":[
+              {"id":"o1","status":"FAILURE","build":{"id":900,"state":"finished","status":"FAILURE"}},
+              {"id":"o2","status":"SUCCESS","build":{"id":900,"state":"finished","status":"FAILURE"}}
+            ]}
+            """;
+
+        var runs = client().prBranchRuns("tok", 13335, RECONNECT, CLANG);
+
+        assertThat(runs).extracting(com.github.igniteprchecker.tc.dto.TcModel.TestOccurrence::status)
+            .containsExactly("SUCCESS", "FAILURE");
+    }
+
+    @Test
+    void branchFinishedAfterIncludesFailedToStartBuilds() {
+        client().branchFinishedAfter("tok", 13335, 1_700_000_000L);
+
+        assertThat(buildLocators).singleElement().asString().contains("failedToStart:any");
     }
 
     private TcClient client() {

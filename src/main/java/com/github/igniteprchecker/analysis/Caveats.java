@@ -30,6 +30,10 @@ public final class Caveats {
 
     private static final String CURRENT_RUN_GOING = "this run is still going — its unfinished suites can still fail";
 
+    static final String TEAMCITY_ERRORS = "TeamCity errors prevented verifying part of this run";
+
+    static final String HEAD_UNVERIFIED = "could not verify whether new commits were pushed since this run";
+
     /** How many suites of one commit the caveat about a mixed run names before "and N more". */
     private static final int RERUNS_NAMED = 3;
 
@@ -38,7 +42,7 @@ public final class Caveats {
 
     /**
      * Reasons this run cannot prove the PR clean, as plain sentences; empty when it can.
-     * {@code commitsAhead} is null when nobody checked whether the PR head has moved.
+     * {@code commitsAhead} is null when nobody checked whether the PR head has moved, negative when checking failed.
      */
     public static List<String> of(AnalysisResult r, Integer commitsAhead) {
         List<String> out = onPage(r);
@@ -46,6 +50,8 @@ public final class Caveats {
             out.add(mixed(r));
         else if (commitsAhead != null && commitsAhead > 0)
             out.add(pushedSince(commitsAhead));
+        else if (commitsAhead != null && commitsAhead < 0)
+            out.add(HEAD_UNVERIFIED);
 
         return out;
     }
@@ -73,6 +79,8 @@ public final class Caveats {
             out.add(g.unchecked() + " failed test" + (g.unchecked() == 1 ? "" : "s")
                 + " could not be checked (TeamCity errors)");
         }
+        else if (g.incomplete())
+            out.add(TEAMCITY_ERRORS);
         if (g.live())
             out.add(r.liveBuildId() == r.buildId() ? CURRENT_RUN_GOING : NEWER_RUN_GOING);
 
@@ -132,6 +140,8 @@ public final class Caveats {
             out.add("No comparable run on " + comparisonBranch(r));
         if (g.unchecked() > 0)
             out.add(g.unchecked() + " failed test(s) could not be checked (TeamCity errors)");
+        else if (g.incomplete())
+            out.add(TEAMCITY_ERRORS);
         if (g.live())
             out.add(NEWER_RUN_GOING);
         if (!r.otherCodeRuns().isEmpty())
@@ -147,10 +157,11 @@ public final class Caveats {
     /**
      * What a run left uncovered, counted once for {@link #of} and {@link #keyOf}: the caveats of the failed runs
      * other suites needed, how many suites never ran for other reasons, how many are broken and why, how many ran
-     * far fewer tests than master, how many failed tests went unchecked, and whether a newer run is still going.
+     * far fewer tests than master, how many failed tests went unchecked, whether other TeamCity lookups failed, and
+     * whether a newer run is still going.
      */
     private record Gaps(List<String> upstream, int neverRan, int broken, List<BrokenGroup> causes, int shrunk,
-        int unchecked, boolean live) {
+        int unchecked, boolean incomplete, boolean live) {
         static Gaps of(AnalysisResult r) {
             List<BrokenGroup> groups = BrokenGroup.of(r);
             List<BrokenGroup> upstreams = groups.stream().filter(g -> g.upstream() != null).toList();
@@ -160,7 +171,7 @@ public final class Caveats {
             return new Gaps(upstreams.stream().map(BrokenGroup::caveat).toList(),
                 r.interrupted() ? Math.max(0, r.canceledSuites() - keptFromRunning) : 0,
                 causes.stream().mapToInt(g -> g.suites().size()).sum(), causes, r.shrunkSuites().size(),
-                r.unverified().size(), r.live());
+                r.unverified().size(), r.incompleteSince() > 0 && r.unverified().isEmpty(), r.live());
         }
     }
 
@@ -211,20 +222,22 @@ public final class Caveats {
     /** The run's only gaps are broken suites with the same problem kind last read on master. */
     public static boolean onlyMasterFailures(AnalysisResult r, MasterSuites masters) {
         Gaps gaps = Gaps.of(r);
-        return r.missingBaselineSuites().isEmpty() && r.blockers().isEmpty() && r.watch().isEmpty() && gaps.broken() > 0
-            && gaps.upstream().isEmpty() && gaps.neverRan() == 0 && gaps.shrunk() == 0 && gaps.unchecked() == 0
-            && !gaps.live() && r.otherCodeRuns().isEmpty()
+        return r.incompleteSince() == 0 && r.missingBaselineSuites().isEmpty() && r.blockers().isEmpty()
+            && r.watch().isEmpty() && gaps.broken() > 0 && gaps.upstream().isEmpty() && gaps.neverRan() == 0
+            && gaps.shrunk() == 0 && gaps.unchecked() == 0 && !gaps.live() && r.otherCodeRuns().isEmpty()
             && gaps.causes().stream().allMatch(g -> g.suites().stream().allMatch(s -> MasterSuites.brokenLikeTarget(r, masters, g, s)));
     }
 
     /**
      * How the verdict stands, by the one rule the PR list's tick, the page's head, the visa and the PR comment follow.
-     * {@code commitsAhead} is how far the PR's head has moved past the run; null when unknown, and the run is then
-     * taken for the PR's code.
+     * {@code commitsAhead} is how far the PR's head has moved past the run; null when not checked (and the run is then
+     * taken for the PR's code), negative when checking failed.
      */
     public static Standing standing(AnalysisResult r, Integer commitsAhead) {
-        return standing(r.blockers().size(), r.watch().size(), proven(r),
-            commitsAhead != null && commitsAhead > 0 ? Code.OLD : Code.CURRENT);
+        Code code = commitsAhead == null || commitsAhead == 0 ? Code.CURRENT
+            : commitsAhead > 0 ? Code.OLD : Code.UNKNOWN;
+
+        return standing(r.blockers().size(), r.watch().size(), proven(r), code);
     }
 
     private static Standing standing(int blockers, int watch, boolean covered, Code code) {

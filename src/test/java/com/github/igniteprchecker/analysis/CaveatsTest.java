@@ -108,4 +108,17 @@ class CaveatsTest {
         assertThat(unproven).doesNotContain("✅").contains("No blockers found, 118 suites never ran");
         assertThat(stale).doesNotContain("✅").contains("2 commits pushed since this run");
     }
+
+    @Test
+    void anUnverifiedPrHeadNeverReadsAsAGreenVisa() {
+        VisaService visas = new VisaService(new TeamcityProperties("https://ci2/"), "https://checker");
+
+        assertThat(Caveats.standing(covered(), -1)).isEqualTo(Caveats.Standing.UNKNOWN_CODE);
+        assertThat(Caveats.of(covered(), -1))
+            .containsExactly("could not verify whether new commits were pushed since this run");
+        assertThat(visas.composeMarkdown(13434, covered(), -1)).doesNotContain("✅")
+            .contains("No blockers on tested commit (PR head not verified)");
+        assertThat(visas.compose(13434, covered(), -1)).doesNotContain("(/)")
+            .contains("No blockers on tested commit (PR head not verified)");
+    }
 }

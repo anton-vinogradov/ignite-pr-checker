@@ -236,6 +236,22 @@ class ClientSuiteRunTest {
                 + "this branch; fails 3/4 in 3 other PRs"));
     }
 
+    /** A later build on pull/69/head from an Ignite PR or another commit cannot clear a pinned client run's blocker. */
+    @Test
+    void aLaterRunOnOtherCommitsDoesNotClearAPinnedClientFailure() {
+        String otherClient = "c0ffee0c0ffee0c0ffee0c0ffee0c0ffee0c0ffe";
+        checkouts.put(9424800L, null);
+        when(tc.branchRuns(TOK, "pull/69/head", CONFIG_TEST, SUITE)).thenReturn(List.of(branchRun(BUILD, CLIENT)));
+        when(tc.branchRuns(TOK, "pull/69/head", SQL_TEST, SUITE)).thenReturn(List.of(
+            branchRun(BUILD, CLIENT), branchRun(9424800L, otherClient, "SUCCESS")));
+        when(tc.finishedRunsParameter(TOK, SUITE, "pull/69/head", "OVERRIDDEN_BRANCH")).thenAnswer(inv ->
+            new LinkedHashMap<>(checkouts));
+
+        AnalysisResult r = analyzer.analyzeSuiteRun(TOK, 69, "pull/69/head", BUILD);
+
+        assertThat(r.blockers()).extracting(TestVerdict::name).containsExactly("test_sql.test_sql_fields_query");
+    }
+
     /** The PHP client uses the same branch format as Ignite, so its own run must be excluded. */
     @Test
     void theRunsOfAPhpClientsPrAreNotAnotherPrs() {

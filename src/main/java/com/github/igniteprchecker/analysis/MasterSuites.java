@@ -218,27 +218,62 @@ public class MasterSuites implements SnapshotCache {
             return OnMaster.FINE;
 
         ProblemKind kind = types.stream().map(ProblemKind::of).min(ProblemKind::compareTo).orElseThrow();
+        if (kind == ProblemKind.COMPILATION || kind == ProblemKind.OTHER)
+            return OnMaster.UNKNOWN;
+        if (s.runs.get(s.runs.size() - 1).kind() != kind.letter())
+            return OnMaster.UNKNOWN;
+        if (kind == ProblemKind.EXIT_CODE) {
+            return s.runs.size() >= 2 && s.runs.get(s.runs.size() - 2).kind() == kind.letter()
+                ? OnMaster.SAME : OnMaster.UNKNOWN;
+        }
 
-        return kind != ProblemKind.OTHER && s.runs.get(s.runs.size() - 1).kind() == kind.letter()
-            ? OnMaster.SAME : OnMaster.UNKNOWN;
+        return OnMaster.SAME;
+    }
+
+    /** Compilation and code-check failures require a code fix in the PR and are never excused by the target branch. */
+    private static boolean excusableOnTarget(BrokenSuite suite) {
+        return !suite.needsCodeFix();
+    }
+
+    static boolean exitCodeOnly(BrokenSuite suite) {
+        return !suite.problemTypes().isEmpty()
+            && suite.problemTypes().stream().map(ProblemKind::of).min(ProblemKind::compareTo).orElseThrow()
+                == ProblemKind.EXIT_CODE;
+    }
+
+    /** Drops any saved target-branch match for a suite that requires a code fix. */
+    public static AnalysisResult sanitizeTargetMatches(AnalysisResult r) {
+        if (r.sameOnTarget().isEmpty())
+            return r;
+        var valid = r.brokenSuites().stream()
+            .filter(s -> r.sameOnTarget().contains(s.suite()) && excusableOnTarget(s))
+            .map(BrokenSuite::suite).collect(Collectors.toSet());
+        return valid.equals(r.sameOnTarget()) ? r
+            : r.withBaseline(r.targetBranch(), r.missingBaselineSuites(), valid, r.baselineAt(),
+                r.baselineBuildId(), r.prEvidenceHash());
     }
 
     /** A suite broken its own way, rather than kept from running, with the same problem kind last read on master. */
     public boolean brokenLikeMaster(BrokenGroup group, BrokenSuite suite) {
-        return group.kind() == BrokenGroup.Kind.PROBLEM && onMaster(suite.suite(), suite.problemTypes()) == OnMaster.SAME;
+        return group.kind() == BrokenGroup.Kind.PROBLEM && excusableOnTarget(suite)
+            && onMaster(suite.suite(), suite.problemTypes()) == OnMaster.SAME;
     }
 
     /** Compare a broken PR suite with the same suite from the target branch's completed RunAll. */
     static boolean sameFailure(BrokenSuite suite, TcModel.Build run) {
-        if (run == null || run.canceledInfo() != null || suite.problemTypes().isEmpty())
+        if (run == null || run.canceledInfo() != null || !excusableOnTarget(suite) || suite.problemTypes().isEmpty())
             return false;
         ProblemKind kind = suite.problemTypes().stream().map(ProblemKind::of).min(ProblemKind::compareTo).orElseThrow();
+        if (kind == ProblemKind.COMPILATION || kind == ProblemKind.OTHER)
+            return false;
         Character actual = kindOf(run, suite.baseline());
-        return kind != ProblemKind.OTHER && actual != null && actual == kind.letter();
+        return actual != null && actual == kind.letter();
     }
 
     public static boolean brokenLikeTarget(AnalysisResult result, MasterSuites masters, BrokenGroup group,
         BrokenSuite suite) {
+        if (!excusableOnTarget(suite))
+            return false;
         if (result.baselineAt() == 0 && "master".equals(Caveats.comparisonBranch(result)))
             return masters != null && masters.brokenLikeMaster(group, suite);
         return group.kind() == BrokenGroup.Kind.PROBLEM && result.sameOnTarget().contains(suite.suite());

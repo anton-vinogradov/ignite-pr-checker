@@ -40,6 +40,8 @@ class SuiteBaselineTest {
 
     private volatile List<String> masterChain = List.of("Cache", "Query");
 
+    private volatile String customDepsJson;
+
     private HttpServer server;
 
     private TcClient tc;
@@ -112,6 +114,35 @@ class SuiteBaselineTest {
         assertThat(chainLooks).as("the restored baseline is fresh").hasValue(1);
     }
 
+    @Test
+    void timedOutOrCancelledMasterSuiteDoesNotOverwriteBaselineCount(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("suite-baseline.json");
+        Files.writeString(file, "{\"fetchedAt\":1,\"counts\":{\"Cache\":900,\"Query\":400},"
+            + "\"durations\":{\"Cache\":3600,\"Query\":1800},\"chainSuites\":2}");
+        customDepsJson = """
+            {"buildTypeId":"Cache","status":"FAILURE","branchName":"<default>",
+             "startDate":"20261007T100000+0000","finishDate":"20261007T110000+0000",
+             "problemOccurrences":{"problemOccurrence":[{"type":"TC_EXECUTION_TIMEOUT"}]},
+             "testOccurrences":{"count":15,"failed":1}},
+            {"buildTypeId":"Query","status":"UNKNOWN","branchName":"refs/heads/master",
+             "canceledInfo":{"text":"Canceled"},
+             "startDate":"20261007T100000+0000","finishDate":"20261007T100010+0000",
+             "testOccurrences":{"count":10}},
+            {"buildTypeId":"Basic","status":"FAILURE","branchName":"<default>",
+             "startDate":"20261007T100000+0000","finishDate":"20261007T103000+0000",
+             "problemOccurrences":{"problemOccurrence":[{"type":"TC_FAILED_TESTS"}]},
+             "testOccurrences":{"count":250,"failed":2}}
+            """;
+        SuiteBaseline baseline = new SuiteBaseline(mapper, tc);
+        baseline.loadFrom(file);
+
+        assertThat(baseline.counts(TOKEN))
+            .containsEntry("Cache", 900)
+            .containsEntry("Query", 400)
+            .containsEntry("Basic", 250);
+        assertThat(baseline.durations(TOKEN)).containsEntry("Query", 1800L);
+    }
+
     private void answer(HttpExchange ex) throws IOException {
         String path = ex.getRequestURI().getPath();
         String body;
@@ -120,8 +151,9 @@ class SuiteBaselineTest {
             body = "{\"build\":[{\"id\":900}]}";
         else if (path.equals("/app/rest/builds/id:900")) {
             chainLooks.incrementAndGet();
-            body = "{\"snapshot-dependencies\":{\"build\":["
-                + masterChain.stream().map(SuiteBaselineTest::masterRun).collect(Collectors.joining(",")) + "]}}";
+            String deps = customDepsJson != null ? customDepsJson
+                : masterChain.stream().map(SuiteBaselineTest::masterRun).collect(Collectors.joining(","));
+            body = "{\"snapshot-dependencies\":{\"build\":[" + deps + "]}}";
         }
         else
             body = "{}";
@@ -135,7 +167,7 @@ class SuiteBaselineTest {
 
     /** One suite of master's chain: an hour long, with 1000 tests unless it is Licenses, which runs none. */
     private static String masterRun(String suite) {
-        return "{\"buildTypeId\":\"" + suite + "\",\"startDate\":\"20261007T100000+0000\","
+        return "{\"buildTypeId\":\"" + suite + "\",\"status\":\"SUCCESS\",\"startDate\":\"20261007T100000+0000\","
             + "\"finishDate\":\"20261007T110000+0000\""
             + ("Licenses".equals(suite) ? "" : ",\"testOccurrences\":{\"count\":1000}") + "}";
     }

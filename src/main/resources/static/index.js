@@ -1942,6 +1942,8 @@ function runActivityText(res, phase, steps) {
         }[phase?.reason];
         // A skipped step says why itself.
         if (reason && !(steps && steps[2].state === 'off')) parts.push(reason);
+        if (!res.mergedAt && res.incompleteSince > 0)
+            parts.push(T('TeamCity errors left part of the analysis unchecked.'));
         if (!res.mergedAt && !['closed', 'replaced'].includes(phase?.reason)
             && !masterOnlyVerdict(res)
             && (res.blockers.length || res.watch?.length || res.brokenSuites?.length || res.cancelledSuites?.length
