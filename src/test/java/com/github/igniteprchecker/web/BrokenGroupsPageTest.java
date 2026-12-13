@@ -32,8 +32,23 @@ class BrokenGroupsPageTest {
         assertThat(out.get("sectionSuites").toString()).isEqualTo("[\"" + BrokenRuns.BUILD + "\"]");
         assertThat(out.get("bannerHidden").asBoolean()).as("the 137 suites the Build kept from running").isTrue();
         assertThat(out.get("sectionRerunHidden").asBoolean()).isFalse();
+        assertThat(out.get("head").asText()).isEqualTo("No verdict: Build failed");
         assertThat(out.get("caveat").asText()).isEqualTo("Build failed — nothing else ran");
         assertThat(out.get("advice").asText()).isEqualTo("The verdict above can't see their tests. Check master before rerunning.");
+    }
+
+    @Test
+    void aBuildThatFailedCodeChecksHasNoRerunAndExplainsWhy() throws Exception {
+        AnalysisResult base = BrokenRuns.buildFailed(false);
+        List<BrokenSuite> marked = new java.util.ArrayList<>(base.brokenSuites());
+        marked.set(0, marked.get(0).withCodeError());
+        JsonNode out = PageScript.run("index.html", page(BrokenRuns.withBroken(base, marked)));
+
+        assertThat(out.get("head").asText()).isEqualTo("No verdict: Build failed");
+        assertThat(out.get("html").asText()).doesNotContain("suite-rerun");
+        assertThat(out.get("sectionRerunHidden").asBoolean()).isTrue();
+        assertThat(out.get("advice").asText()).isEqualTo("The verdict above can't see their tests. "
+            + "A suite that failed code checks has no “Rerun”: it needs a code fix.");
     }
 
     @Test

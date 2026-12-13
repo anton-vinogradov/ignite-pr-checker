@@ -3358,7 +3358,7 @@ public class StandingVisas implements SnapshotCache {
 
             return false;
         }
-        if (suites.isEmpty() || attempts >= MAX_RERUNS)
+        if (suites.isEmpty() || attempts >= MAX_RERUNS || attempts >= 1 && onlyFailedUpstreams(res, w))
             return false;
 
         IgnitePrRuns.Prepared prepared = ignite.prepare(pr, suites);
@@ -3395,6 +3395,21 @@ public class StandingVisas implements SnapshotCache {
             what);
 
         return true;
+    }
+
+    /**
+     * Whether the only suites a verdict asks to re-run are failed upstream build steps (such as {@code > Build}): once
+     * one wave has already re-run the build on the same commit and it still failed, a second wave will not fix it.
+     */
+    private static boolean onlyFailedUpstreams(AnalysisResult res, WaveSuites w) {
+        if (!w.blockers().isEmpty() || !w.watch().isEmpty() || !w.cancelled().isEmpty() || w.broken().isEmpty())
+            return false;
+
+        java.util.Set<String> roots = BrokenGroup.of(res).stream()
+            .filter(g -> g.kind() == BrokenGroup.Kind.UPSTREAM && g.root() != null && g.root().suite() != null)
+            .map(g -> g.root().suite()).collect(java.util.stream.Collectors.toSet());
+
+        return !roots.isEmpty() && roots.containsAll(w.broken());
     }
 
     /**

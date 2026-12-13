@@ -495,4 +495,26 @@ class PublicVerdictPageTest {
             "Стабильно падали на ignite-2.19 (1)",
             "Тоже падали на ignite-2.19 (1)");
     }
+
+    @Test
+    void aGuestSeesNoVerdictBuildFailedWithDownstreamSuitesFoldedUnderDidNotRun() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/public/verdict', { body: { ...saved, blockers: [], standing: 'UNPROVEN',
+                interrupted: false, failedBuild: 'Build',
+                brokenSuites: [{ suiteName: '> Build', suiteBuildId: 9561762, reason: 'non-zero exit code' }],
+                cancelledSuites: [],
+                skippedSuites: [{ suiteName: 'Thin client: Python', suiteBuildId: 9561763, reason: 'failed dependency' },
+                    { suiteName: 'Cache 1', suiteBuildId: 9561764, reason: null }] } });
+            await page.load('/ignite?pr=13575');
+            report({ html: page.el('publicVerdict').innerHTML, text: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("text").asText())
+            .contains("No verdict: Build failed", "Broken suites (1)", "> Build", "non-zero exit code",
+                "Did not run (2)")
+            .doesNotContain("No blockers found — not proven clean", "The run was interrupted", "Cancelled suites");
+        assertThat(out.get("html").asText())
+            .contains("<details open><summary>Broken suites (1)</summary>")
+            .contains("<details><summary>Did not run (2)</summary>");
+    }
 }

@@ -56,12 +56,21 @@ public class StyleFixService {
     }
 
     /**
-     * What a commanded style check produced: {@code note} for the PR comment (null when nothing is worth saying), and
-     * {@code pushedSha} on top of {@code parentSha} when a fix commit was pushed to the PR branch.
+     * What a commanded style check produced: {@code note} for the PR comment (null when nothing is worth saying),
+     * {@code pushedSha} on top of {@code parentSha} when a fix commit was pushed to the PR branch, and
+     * {@code violationsRemain} when confirmed Checkstyle violations remain on the branch after the check.
      */
-    public record CommandFix(String note, String parentSha, String pushedSha) {
+    public record CommandFix(String note, String parentSha, String pushedSha, boolean violationsRemain) {
+        public CommandFix(String note, String parentSha, String pushedSha) {
+            this(note, parentSha, pushedSha, false);
+        }
+
         public static CommandFix noteOnly(String note) {
-            return note == null ? null : new CommandFix(note, null, null);
+            return note == null ? null : new CommandFix(note, null, null, false);
+        }
+
+        public static CommandFix unfixed(String note) {
+            return new CommandFix(note, null, null, true);
         }
     }
 
@@ -144,7 +153,7 @@ public class StyleFixService {
             String check = "[**Check java code**](" + github.checksUrl(pr) + ") check of this PR";
             boolean one = before.size() == 1;
             if (remaining.size() >= before.size()) {
-                return CommandFix.noteOnly("🎨 _Checkstyle: " + count(before.size(), "violation")
+                return CommandFix.unfixed("🎨 _Checkstyle: " + count(before.size(), "violation")
                     + " in the changed files, "
                     + (one ? "not" : "none of them") + " mechanically fixable (javadoc, naming, wrapping need a human):"
                     + " the " + check + " may fail on " + (one ? "it." : "them.") + skippedNote + "_" + listed(before));
@@ -166,8 +175,9 @@ public class StyleFixService {
                     log.warn("style autofix for PR {}: the token of {} may not push to {}: {}", pr, actor.username(),
                         head.headRepo(), e.toString());
 
-                    return CommandFix.noteOnly(CommitTokens.styleCannotPush(actor.ghToken(),
-                        (RestClientResponseException)e, head.authorLogin(), head.headRepo(), head.headRef()));
+                    return CommandFix.unfixed(CommitTokens.styleCannotPush(actor.ghToken(),
+                        (RestClientResponseException)e, head.authorLogin(), head.headRepo(), head.headRef())
+                        + listed(before));
                 }
                 if (!GithubClient.refusesToken(e))
                     throw e;
@@ -178,8 +188,8 @@ public class StyleFixService {
                     standing.dropGhToken(actor.username());
                 log.warn("style autofix for PR {}: GitHub refused the token of {}", pr, actor.username());
 
-                return CommandFix.noteOnly("🎨 _Checkstyle autofix: GitHub refused your token, so the fix was not"
-                    + " pushed — running as-is._");
+                return CommandFix.unfixed("🎨 _Checkstyle autofix: GitHub refused your token, so the fix was not"
+                    + " pushed._" + listed(before));
             }
 
             log.info("style autofix for PR {}: {} -> {} violation(s), {} file(s), commit {}",
@@ -190,7 +200,7 @@ public class StyleFixService {
                 + sha.substring(0, 7) + "` to your branch `" + head.headRef() + "` — `git pull` before your next"
                 + " push." + left(remaining.size(), check) + skippedNote + "_" + listed(remaining);
 
-            return new CommandFix(note, head.headSha(), sha);
+            return new CommandFix(note, head.headSha(), sha, !remaining.isEmpty());
         }
         catch (Throwable e) {
             // Throwable, not Exception: checkstyle wraps OOM into java.lang.Error, and a style

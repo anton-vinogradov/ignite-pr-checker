@@ -542,11 +542,12 @@ function publicVerdictHtml(response, info, query, repo, pr, preview = false) {
     html += publicHeading(v, confirmed, master);
     html += '<p>' + T('Suites run: {0} · Reused: {1}', esc(v.suitesRan), esc(v.suitesReused)) + '</p>';
     const broken = master ? matchingSuiteHeading(v.targetBranch) : T('Broken suites');
-    for (const [key, label] of [['blockers', T('Blockers')], ['brokenSuites', broken],
-        ['watch', T('Tests to watch')], ['unverified', T('Unverified failures')],
-        ['shrunkSuites', shrunkHeading(v.targetBranch)], ['cancelledSuites', T('Cancelled suites')]]) {
+    for (const [key, label, open] of [['blockers', T('Blockers'), true], ['brokenSuites', broken, true],
+        ['watch', T('Tests to watch'), true], ['unverified', T('Unverified failures'), true],
+        ['shrunkSuites', shrunkHeading(v.targetBranch), true], ['cancelledSuites', T('Cancelled suites'), true],
+        ['skippedSuites', T('Did not run'), false]]) {
         const rows = v[key];
-        if (rows?.length) html += publicGroup(label, rows.length, publicSuites(rows, v.tcBase), true);
+        if (rows?.length) html += publicGroup(label, rows.length, publicSuites(rows, v.tcBase), open);
     }
     if (v.filtered?.length) html += publicFiltered(v.filtered, v.tcBase, v.targetBranch);
     return html;
@@ -560,6 +561,7 @@ function publicHeading(v, confirmed, master) {
             : '<h2 class="rev-stale">' + T('No blockers found in this run') + '</h2>';
     if (v.standing === 'BLOCKERS') return '<h2 class="delta-new">' + T('Blockers found') + '</h2>';
     if (v.standing === 'WATCH') return '<h2 class="rev-stale">' + T('Tests to watch') + '</h2>';
+    if (v.failedBuild) return '<h2 class="delta-new">' + esc(T('No verdict: {0} failed', v.failedBuild)) + '</h2>';
     return '<h2 class="rev-stale">' + T('No blockers found — not proven clean') + '</h2>';
 }
 
@@ -2409,15 +2411,18 @@ function brokenGroupHtml(g, i, kept, sectionRerun) {
         + fold(T`${suites.length} suites`, `<ul class="tests">${suites.map(s => brokenRow(s, rerun(s), above)).join('')}</ul>`) + '</li>';
 }
 
-// What the Broken suites card asks for. A suite that failed to compile (compileError from the server) has no Rerun.
+// What the Broken suites card asks for. A suite that failed to compile or failed code checks has no Rerun.
 function brokenAdvice(groups, target) {
-    const compile = groups.some(g => [g.root, ...(g.suites || [])].some(s => s && s.compileError));
+    const all = groups.flatMap(g => [g.root, ...(g.suites || [])]).filter(Boolean);
+    const compile = all.some(s => s.compileError);
+    const code = !compile && all.some(s => s.codeError);
     const branch = customTarget(target);
     return (rerunOfGroups(groups).length ? (branch
         ? T('The verdict above can\'t see their tests. Check {0} before rerunning.', branch)
         : T('The verdict above can\'t see their tests. Check master before rerunning.'))
         : T('The verdict above can\'t see their tests.'))
-        + (compile ? ' ' + T('A suite that failed to compile has no “Rerun”: it needs a code fix.') : '');
+        + (compile ? ' ' + T('A suite that failed to compile has no “Rerun”: it needs a code fix.')
+            : code ? ' ' + T('A suite that failed code checks has no “Rerun”: it needs a code fix.') : '');
 }
 
 // What the broken groups re-run between them, each suite once: never the suites a failed Build kept from running.
@@ -3138,9 +3143,24 @@ function renderVerdictHead(res) {
     $('verdictLines').innerHTML = verdictDetails(res, standing);
 }
 
+function upstreamRootName(root) {
+    const name = String(root?.suiteName || '').replace(/^[>\s]+/, '');
+    return name || root?.suite || '';
+}
+
+function failedRootOnly(res) {
+    if (!res || res.live || res.blockers?.length || res.watch?.length || res.filtered?.length
+        || res.unverified?.length || res.shrunkSuites?.length || mixedRuns(res).length) return null;
+    const groups = res.brokenGroups || [];
+    if (!groups.length || groups.some(g => g.kind !== 'UPSTREAM')) return null;
+    if ((res.cancelledSuites || []).some(c => !c.failedUpstream)) return null;
+    return groups[0].root ? upstreamRootName(groups[0].root) : null;
+}
+
 function verdictExplanation(res, standing) {
     if (waitingForRunResult(res))
         return T('This run has not finished. Wait for its results before judging this PR.');
+    const failedBuild = !res.blockers.length && standing === 'UNPROVEN' ? failedRootOnly(res) : null;
     let meaning;
     if (res.blockers.length)
         meaning = T('These tests most likely failed because of this PR.');
@@ -3151,6 +3171,8 @@ function verdictExplanation(res, standing) {
         meaning = T('Tests started failing on this run\'s code, but there are too few runs to tell a regression from a flake.');
     else if (standing === 'CHECKING')
         meaning = T('No blockers were found.');
+    else if (failedBuild)
+        meaning = T('{0} failed before the test suites could run, so this run produced no test verdict.', failedBuild);
     else
         meaning = T('No failures were blamed on the PR, but this run cannot prove it clean. The notes below say what is missing.');
     if (res.mergedAt)
@@ -3168,6 +3190,8 @@ function verdictExplanation(res, standing) {
             + T('A new run shows whether these tests are blockers, if this PR\'s head and Ignite master are still at '
                 + 'the same commits.');
     }
+    if (failedBuild)
+        return meaning + ' ' + T('Fix the build and start a new RunAll.');
     return meaning + ' ' + (res.blockers.length
         ? T('Open their failures and fix confirmed blockers. Re-run its suite if a test failed only once.')
         : standing === 'WATCH' ? T('Re-run the affected suites to check.')
@@ -3180,6 +3204,10 @@ function verdictTitle(res, standing) {
     if (n) {
         const suites = suitesOfTests(res.blockers).length || new Set(res.blockers.map(t => t.suiteBuildId)).size;
         return T`${n} blocker${n === 1 ? '' : 's'} in ${suites} suite${suites === 1 ? '' : 's'}` + onOneRun(res.blockers);
+    }
+    if (standing === 'UNPROVEN') {
+        const failedBuild = failedRootOnly(res);
+        if (failedBuild) return T('No verdict: {0} failed', failedBuild);
     }
     return standing === 'CLEAN' ? T('✓ No blockers')
         : standing === 'WATCH' ? T('No proven blockers yet')
@@ -3469,9 +3497,13 @@ function renderPrTests(t, res) {
         + elsewhere.map(notInSuiteElsewhere).join('');
     for (const b of $('prTests').querySelectorAll('.prt-all')) b.onclick = () => togglePrTestClass(b);
     wireSeenAt($('prTests'));
-    const untold = !res || !known || chainRunning(res) || checkTold(check) ? 0
+    const failedBuild = res && known && !chainRunning(res) ? failedRootOnly(res) : null;
+    const idle = known ? classes.filter(c => !c.runs.length).length : 0;
+    const openIdle = failedBuild ? classes.filter(c => !c.runs.length && !c.notInSuite && c.atRun !== 'ABSENT').length : 0;
+    const untold = !res || !known || chainRunning(res) || checkTold(check) || failedBuild ? 0
         : classes.filter(c => !c.runs.length && !c.notInSuite).length;
     const said = !res ? ''
+        : failedBuild && openIdle ? failedBuildTestsNote(idle, classes.length, failedBuild, check)
         : suiteCheckNote(check, untold, classes.length) || (known ? noRunsNote(classes, res, check) : '');
     $('prTestsCheck').classList.toggle('hidden', !said);
     $('prTestsCheck').textContent = said;
@@ -3503,6 +3535,12 @@ function notInSuiteWarn(n, check) {
 // Ignite's check of the head said which classes are in a suite: it passed, or it named the ones in none.
 function checkTold(check) {
     return !!check && (check.state === 'PASSED' || check.state === 'FAILED');
+}
+
+function failedBuildTestsNote(idle, total, failedBuild, check) {
+    const lead = T`${idle} of ${total} class${total === 1 ? '' : 'es'} did not run because ${failedBuild} failed.`;
+    const checkState = suiteCheckNote(check, 0, total);
+    return checkState ? lead + ' ' + checkState : lead;
 }
 
 // What Ignite's check of the head could not say, and why; nothing when it told. With `untold` classes of `total`

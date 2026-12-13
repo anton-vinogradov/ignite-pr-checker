@@ -14,7 +14,7 @@ public final class FailedSuites {
         result.blockers().forEach(test -> suites.add(test.suite()));
         suites.addAll(BrokenGroup.rerunSuites(result.brokenGroups()));
         // A suite can report failed tests before it breaks. The reason it broke still rules out a retry.
-        result.brokenSuites().stream().filter(s -> s.compileError() || s.keptFromRunning())
+        result.brokenSuites().stream().filter(s -> s.needsCodeFix() || s.keptFromRunning())
             .forEach(s -> suites.remove(s.suite()));
         result.cancelledSuites().forEach(s -> suites.remove(s.suite()));
 

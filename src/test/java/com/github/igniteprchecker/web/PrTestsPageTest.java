@@ -360,6 +360,22 @@ class PrTestsPageTest {
             + "tell why.");
     }
 
+    @Test
+    void whenBuildFailedTheCardExplainsWhyClassesDidNotRunInsteadOfSayingItCannotTell() throws Exception {
+        String served = com.github.igniteprchecker.Jackson2Defaults.mapper()
+            .writeValueAsString(AnalyzeController.Served.of(com.github.igniteprchecker.analysis.BrokenRuns.buildFailed(false)));
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + SSL_TESTS + "const FAILED_BUILD = " + served
+            + ";\n" + """
+            page.route('/api/analyze', { body: Object.assign(FAILED_BUILD, { prNumber: 13575, buildId: 9001 }) });
+            page.route('/api/pr-tests', { body: sslTests('SKIPPED', {}, [], 'an earlier step of its job failed') });
+            await page.load('?pr=13575');
+            report({ check: page.el('prTestsCheck').textContent });
+            """);
+
+        assertThat(out.get("check").asText()).isEqualTo("1 of 1 class did not run because Build failed. "
+            + "Ignite's abandoned-tests check did not run on 9a8b7c6: an earlier step of its job failed.");
+    }
+
     /** Every class of the PR ran: the check still going is said as before, with nothing to explain. */
     @Test
     void aCheckStillRunningWithEveryClassRunIsOnlyAState() throws Exception {

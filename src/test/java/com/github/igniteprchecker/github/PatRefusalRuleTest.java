@@ -167,11 +167,13 @@ class PatRefusalRuleTest {
         assertThat(standing.ghTokenRejected("author")).isFalse();
         assertThat(limited).startsWith("🎨 _Checkstyle autofix failed");
 
-        String refused = styleFix.fixForCommand(PR, author, "Author");
+        StyleFixService.CommandFix refused = styleFix.fixCommand(PR, author, "Author");
 
         assertThat(standing.ghTokenRejected("author")).isTrue();
-        assertThat(refused).isEqualTo("🎨 _Checkstyle autofix: GitHub refused your token, so the fix was not pushed —"
-            + " running as-is._");
+        assertThat(refused.violationsRemain()).isTrue();
+        assertThat(refused.note()).isEqualTo("🎨 _Checkstyle autofix: GitHub refused your token, so the fix was not"
+            + " pushed._\n\n<details><summary>1 violation left</summary>\n\n- `" + PATH + ":6` — ModifierOrder\n\n"
+            + "</details>");
     }
 
     /**
@@ -195,11 +197,13 @@ class PatRefusalRuleTest {
                 "{\"message\":\"Resource not accessible by personal access token\"}".getBytes(StandardCharsets.UTF_8),
                 StandardCharsets.UTF_8));
 
-        String note = styleFix.fixForCommand(PR, author, "Author");
+        StyleFixService.CommandFix fix = styleFix.fixCommand(PR, author, "Author");
 
-        assertThat(note).isEqualTo("🎨 _Checkstyle autofix: your GitHub token may not push to `other/ignite`, so the"
-            + " fix was not pushed — running as-is. A fine-grained token reaches only the repositories it was given; a"
-            + " PR from a branch of the repo itself or of someone else's fork needs a classic one with public_repo._");
+        assertThat(fix.violationsRemain()).isTrue();
+        assertThat(fix.note()).isEqualTo("🎨 _Checkstyle autofix: your GitHub token may not push to `other/ignite`, so"
+            + " the fix was not pushed. A fine-grained token reaches only the repositories it was given; a PR from a"
+            + " branch of the repo itself or of someone else's fork needs a classic one with public_repo._\n\n"
+            + "<details><summary>1 violation left</summary>\n\n- `" + PATH + ":6` — ModifierOrder\n\n</details>");
         assertThat(standing.ghTokenRejected("author")).isFalse();
     }
 
@@ -224,10 +228,12 @@ class PatRefusalRuleTest {
                 "{\"message\":\"Resource not accessible by personal access token\"}".getBytes(StandardCharsets.UTF_8),
                 StandardCharsets.UTF_8));
 
-        String note = styleFix.fixForCommand(PR, author, "Author");
+        StyleFixService.CommandFix fix = styleFix.fixCommand(PR, author, "Author");
 
-        assertThat(note).isEqualTo("🎨 _Checkstyle autofix: your fine-grained GitHub token may not push to"
-            + " `author/ignite`, so the fix was not pushed — running as-is. Give the token access to `author/ignite`"
-            + " under Only select repositories and set Repository permissions → Contents to Read and write._");
+        assertThat(fix.violationsRemain()).isTrue();
+        assertThat(fix.note()).isEqualTo("🎨 _Checkstyle autofix: your fine-grained GitHub token may not push to"
+            + " `author/ignite`, so the fix was not pushed. Give the token access to `author/ignite` under Only select"
+            + " repositories and set Repository permissions → Contents to Read and write._\n\n"
+            + "<details><summary>1 violation left</summary>\n\n- `" + PATH + ":6` — ModifierOrder\n\n</details>");
     }
 }

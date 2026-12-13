@@ -151,6 +151,37 @@ class BrokenSuiteRerunTest {
             .containsExactly(tuple(RERUN, 30));
     }
 
+    @Test
+    void aBuildWhoseCommitFailedCodestyleChecksIsMarkedAsCodeError() {
+        String sha = "3".repeat(40);
+        BrokenSuite build = new BrokenSuite(BrokenRuns.BUILD, 9561762L, "> Build", List.of("non-zero exit code"), 0, 0,
+            List.of("TC_EXIT_CODE"), null);
+        ChainCollector.Chain chain = new ChainCollector.Chain(CHAIN, "pull/13434/head", List.of(),
+            List.of(build, timedOutEntry()), List.of(), 1, 0, false, 0, false, 0, 0, 0, 1, List.of(), List.of(), sha,
+            List.of(), List.of(), 0, 0);
+        ChainCollector chains = mock(ChainCollector.class);
+        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
+        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(chain);
+        PrTestRuns prTests = mock(PrTestRuns.class);
+        when(prTests.suiteCheck(sha)).thenReturn(new AbandonedTestsCheck.Outcome(
+            com.github.igniteprchecker.analysis.model.PrTests.SuiteCheck.State.SKIPPED, sha, null,
+            "an earlier step of its job failed", List.of(), true, true));
+        AnalysisProperties cfg = new AnalysisProperties(null, "RunAll", null, null, null, null, null);
+        ObjectMapper mapper = Jackson2Defaults.mapper();
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            AnalysisResult r = new BlockerAnalyzer(tc, chains, cfg, pool, pool, pool, pool,
+                new AnalysisCache(cfg, mapper), new RunDeltaStore(mapper), MergedVerdicts.none(), null, prTests)
+                .analyze(TOK, PR).orElseThrow();
+
+            assertThat(r.brokenSuites()).extracting(BrokenSuite::suite, BrokenSuite::codeError)
+                .containsExactly(tuple(BrokenRuns.BUILD, true), tuple(FAILOVER5, false));
+        }
+        finally {
+            pool.shutdownNow();
+        }
+    }
+
     private AnalysisResult analyzeTheTimeout() {
         return analyze(new ChainCollector.Chain(CHAIN, "pull/13434/head", List.of(), List.of(timedOutEntry()),
             List.of(), 140, 0, false, 0, false, 0, 0, 0, 0));
