@@ -80,6 +80,16 @@ public class RerunTracker implements SnapshotCache {
         Tracked t = tracked.computeIfAbsent(b.id(),
             id -> new Tracked(pr, b.buildTypeId(), suiteName, b.id(), b.webUrl() == null ? "" : b.webUrl()));
         t.state = b.state() == null ? "queued" : b.state();
+        if (t.pct == null)
+            t.pct = pct(b);
+        if (t.leftSec == null)
+            t.leftSec = leftSeconds(b);
+        if (t.startSec == null)
+            t.startSec = startSeconds(b);
+        if (t.waitedSec == null)
+            t.waitedSec = waitedSeconds(b);
+        if (t.elapsedSec == null)
+            t.elapsedSec = elapsedSeconds(b);
     }
 
     /**
@@ -114,23 +124,37 @@ public class RerunTracker implements SnapshotCache {
         List<TcModel.Build> queued = null; // one queue scan per cycle, shared by every tracked chain
 
         for (Tracked t : tracked.values()) {
-            try {
-                if (runAllBuildType.equals(t.buildTypeId)) {
-                    if (queued == null)
-                        queued = tc.queuedBuilds(token);
-                    refreshChain(token, t, queued);
+            for (int attempt = 0; attempt < 2 && token != null; attempt++) {
+                try {
+                    if (runAllBuildType.equals(t.buildTypeId)) {
+                        if (queued == null)
+                            queued = tc.queuedBuilds(token);
+                        refreshChain(token, t, queued);
+                    }
+                    else
+                        refreshSingle(token, t);
+                    break;
                 }
-                else
-                    refreshSingle(token, t);
+                catch (RestClientResponseException e) {
+                    int status = e.getStatusCode().value();
+                    if (status == 404) {
+                        tracked.remove(t.buildId); // cancelled in queue / cleaned up
+                        break;
+                    }
+                    if (status == 401) {
+                        warmer.revoke(token);
+                        token = warmer.borrowToken();
+                        continue;
+                    }
+                    break;
+                }
+                catch (RuntimeException ignore) {
+                    // transient network error: keep the last known state and retry next cycle
+                    break;
+                }
             }
-            catch (RestClientResponseException e) {
-                if (e.getStatusCode().value() == 404)
-                    tracked.remove(t.buildId); // cancelled in queue / cleaned up
-                // other statuses (401/5xx): transient or a bad pooled token — retry next cycle
-            }
-            catch (RuntimeException ignore) {
-                // transient network error: keep the last known state and retry next cycle
-            }
+            if (token == null)
+                break;
         }
         lastRefreshMs = System.currentTimeMillis() - t0;
     }
@@ -200,7 +224,7 @@ public class RerunTracker implements SnapshotCache {
             for (TcModel.Build dep : b.snapshotDependencies().build())
                 addChild(kids, t.pr, dep);
         for (TcModel.Build dep : queued)
-            if (branch.equals(dep.branchName()))
+            if (branch.equals(dep.branchName()) && !runAllBuildType.equals(dep.buildTypeId()))
                 addChild(kids, t.pr, dep);
 
         t.children = List.copyOf(kids.values());
@@ -365,11 +389,8 @@ public class RerunTracker implements SnapshotCache {
         return null;
     }
 
-    /** Seconds until a queued build is expected to start, when only that much is known; else null. */
+    /** Seconds until a queued build is expected to start, when TeamCity estimates it; else null. */
     private static Long startSeconds(TcModel.Build b) {
-        if (b.finishEstimate() != null && !b.finishEstimate().isBlank())
-            return null; // the finish estimate is strictly more useful
-
         long start = TcDates.epochSeconds(b.startEstimate());
         return start > 0 ? Math.max(0, start - System.currentTimeMillis() / 1000) : null;
     }

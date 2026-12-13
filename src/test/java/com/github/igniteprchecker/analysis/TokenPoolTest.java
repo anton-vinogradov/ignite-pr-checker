@@ -156,6 +156,22 @@ class TokenPoolTest {
     }
 
     @Test
+    void a403CoolsDownBrieflyWithoutLockingTheTokenOutForTheWholeHour() {
+        AtomicLong now = new AtomicLong(1_800_000_000_000L);
+        TokenPool pool = new TokenPool(TimeUnit.MINUTES.toMillis(60), now::get);
+        pool.offer("alice", "waf-hit", false);
+        pool.offer("bob", "expired-401", false);
+        pool.remove("waf-hit", false);
+        pool.remove("expired-401", true);
+
+        now.addAndGet(TokenPool.FORBIDDEN_COOLDOWN_MS + 1);
+
+        assertThat(pool.offer("alice", "waf-hit", false)).isTrue();
+        assertThat(pool.offer("bob", "expired-401", false)).isFalse();
+        assertThat(pool.size()).isEqualTo(1);
+    }
+
+    @Test
     void emptyPoolHandsOutNull() {
         assertThat(new TokenPool(TimeUnit.MINUTES.toMillis(60)).next()).isNull();
     }

@@ -381,8 +381,8 @@
         .steps, .step-panel, #runsRow, #freshness { font-variant-numeric: tabular-nums; }
         .step-detail { min-height: 1.4em; }
         .result-scope { margin: 0 0 0.4rem; color: var(--muted); font-size: 0.82rem; font-weight: 600; }
-        .card.verdict.is-previous { border-left-color: var(--line-strong); }
-        .card.verdict.is-previous > h2 { color: var(--fg); }
+        .card.verdict.is-previous:not(.blockers) { border-left-color: var(--line-strong); }
+        .card.verdict.is-previous:not(.blockers) > h2 { color: var(--fg); }
         .run-menu { position: relative; }
         .run-menu > summary { cursor: pointer; list-style-position: inside; }
         .run-menu-items { position: absolute; z-index: 4; inset-inline-end: 0; top: calc(100% + 0.25rem);
@@ -767,7 +767,7 @@
                         <span id="runs" class="runs muted"></span>
                         <span id="runActs" class="run-acts hidden">
                             <button id="cancelMine" class="cancel hidden" type="button" title="Cancel the runs you started; other people's runs keep going">Cancel my runs</button>
-                            <button class="help meaning-help" type="button" title="The chips show queued and running builds. Commit tags identify the code they test. Wait for these builds before treating the verdict as final." aria-label="What the run chips and commit tags mean">?</button>
+                            <button id="runsHelp" class="help meaning-help" type="button" title="The chips show queued and running builds. Commit tags identify the code they test. Wait for these builds before treating the verdict as final." aria-label="What the run chips and commit tags mean">?</button>
                         </span>
                     </div>
                 </div>

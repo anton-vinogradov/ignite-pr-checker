@@ -85,4 +85,45 @@ class PrCheckStatusPageTest {
         assertThat(out.path("unknown").asText()).isEqualTo("unknown");
         assertThat(out.path("end").asText()).isEqualTo("cancelled");
     }
+
+    @Test
+    void staleRunningRunAllWarnsAtOnceAndFoldedBlockersKeepTheirRedFrame() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/analyze', { body: verdict({ buildId: 9001, live: true, liveBuildId: 9001,
+                blockers: [], standing: 'UNPROVEN' }) });
+            page.route('/api/runs', { body: [{ buildId: 9001, state: 'running', runAll: true, rev: '1f93640',
+                onHead: false, mine: true }] });
+            page.route('/api/pending', { body: { pending: true, ahead: 2, builtSha: '1f93640', headSha: '6573622',
+                caveat: '2 commits pushed since this run' } });
+            await page.load('?pr=13575');
+            const staleLive = {
+                state: page.el('prCheckStatus').dataset.state,
+                next: page.el('prCheckNext').textContent,
+                pendingShown: !page.el('pendingRow').classList.contains('hidden'),
+                pendingText: page.el('pending').textContent,
+                rerunShown: !page.el('pendingRerun').classList.contains('hidden')
+            };
+            const foldedBlocker = Object.assign(blocker('CacheTest.testNewBreak', 'occ-2'), { suiteBuildId: 9125 });
+            page.route('/api/analyze', { body: verdict({ buildId: 9001, live: true, liveBuildId: 9120,
+                blockers: [foldedBlocker], standing: 'BLOCKERS' }) });
+            page.route('/api/runs', { body: [{ buildId: 9120, state: 'running', runAll: true, mine: true }] });
+            await page.run('loadRuns')(13575);
+            await page.run('analyze')(13575, true);
+            const folded = {
+                scope: page.el('resultRunScope').textContent,
+                next: page.el('prCheckNext').textContent,
+                hasBlockers: page.el('verdictCard').classList.contains('blockers')
+            };
+            report({ staleLive, folded });
+            """);
+
+        assertThat(out.at("/staleLive/state").asText()).isEqualTo("unknown");
+        assertThat(out.at("/staleLive/next").asText()).contains("Started on older commit 1f93640");
+        assertThat(out.at("/staleLive/pendingShown").asBoolean()).isTrue();
+        assertThat(out.at("/staleLive/pendingText").asText()).contains("RunAll #9001 is still testing older code.");
+        assertThat(out.at("/staleLive/rerunShown").asBoolean()).isTrue();
+        assertThat(out.at("/folded/scope").asText()).isEqualTo("Preliminary result · RunAll #9001 + #9120");
+        assertThat(out.at("/folded/next").asText()).contains("Includes failures already seen in RunAll #9120");
+        assertThat(out.at("/folded/hasBlockers").asBoolean()).isTrue();
+    }
 }

@@ -270,7 +270,7 @@ public class TriggerController {
         m.put("webUrl", b.webUrl() == null ? "" : b.webUrl());
         m.put("pct", ri != null && ri.percentageComplete() != null ? ri.percentageComplete() : -1);
         m.put("leftSec", left);
-        m.put("startSec", left < 0 && start > 0 ? Math.max(0, start - now) : -1);
+        m.put("startSec", start > 0 ? Math.max(0, start - now) : -1);
         // How long it has been in this state — an estimate says when it ends, this says what it has
         // already cost. A chain sitting an hour in the agent queue looks identical to a fresh one
         // without it.

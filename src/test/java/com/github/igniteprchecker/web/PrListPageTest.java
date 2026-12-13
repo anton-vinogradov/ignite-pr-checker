@@ -303,6 +303,42 @@ class PrListPageTest {
     }
 
     @Test
+    void syncListBadgeUpdatesAcrossAllStandingTransitionsAndSurvivesRunStepsRedraw() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/prs', { body: [
+                { number: 13575, title: 'IGNITE-1 x', url: 'u', triggeredBy: 'alice', blockers: 2, proven: false,
+                    standing: 'BLOCKERS' }] });
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'CLEAN', caveats: [] }) });
+            page.route('/api/pending', { body: { pending: false, checked: true } });
+            await page.load('');
+            page.el('prList').children = [...page.el('prList').innerHTML.matchAll(
+                /<li data-num="(\\d+)"[\\s\\S]*?<span class="pr-line">([\\s\\S]*?)<\\/span>\\s*<span class="pr-ttl">/g)]
+                .map(m => {
+                    const li = page.el('li-' + m[1]), line = page.el('line-' + m[1]);
+                    li.dataset.num = m[1];
+                    line.innerHTML = m[2];
+                    li.querySelector = sel => (sel === '.pr-line' ? line : null);
+                    return li;
+                });
+            await page.run('openPr')(13575, false);
+            await page.settle();
+            const cleared = page.el('line-13575').innerHTML;
+            page.route('/api/runs', { body: [{ buildId: 9200, state: 'running', runAll: true, leftSec: 1800 }] });
+            await page.run('loadRuns')(13575);
+            const liveStep = page.el('line-13575').innerHTML;
+            page.route('/api/runs', { body: [] });
+            await page.run('loadRuns')(13575);
+            page.route('/api/run-steps', { body: {} });
+            await page.tick(60000);
+            report({ cleared, liveStep, afterSteps: page.el('line-13575').innerHTML });
+            """);
+
+        assertThat(out.get("cleared").asText()).contains("pr-badge ok").doesNotContain("pr-badge bad");
+        assertThat(out.get("liveStep").asText()).contains("2/4 · ~30m");
+        assertThat(out.get("afterSteps").asText()).contains("pr-badge ok").doesNotContain("2/4", "pr-badge bad");
+    }
+
+    @Test
     void theRowsAndMyRunsSpeakRussian() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + "const CATALOG = "
             + Files.readString(Path.of("src/main/resources/static/ru.json"), UTF_8) + ";\n" + """

@@ -1322,9 +1322,12 @@ public class StandingVisas implements SnapshotCache {
             return new Phase(Phase.RUNNING, wave, MAX_RERUNS,
                 r == null ? null : inPresentWords(r.what()), null, rerunBuildIds, skipped ? r.reason() : null);
 
-        if (r != null)
+        if (r != null) {
+            if (wavePausedOrDone(pr, buildId, r))
+                return finalPhase(MAX_RERUNS, r.history() == null ? 0 : r.history().size(), r.reason());
             return new Phase(Phase.SETTLING, wave, MAX_RERUNS, inPresentWords(r.what()), activeEtaEpoch(pr),
                 rerunBuildIds, skipped ? r.reason() : null);
+        }
         if (Long.valueOf(buildId).equals(deciding.get(pr)))
             return new Phase(Phase.SETTLING, 0, MAX_RERUNS, null, null);
 
@@ -1381,8 +1384,16 @@ public class StandingVisas implements SnapshotCache {
                 running ? chain.get().leftSec() : chain.get().startSec()));
         }
 
-        long settled = Math.max(deciding.getOrDefault(pr, 0L),
-            waves.values().stream().filter(r -> r.pr() == pr).mapToLong(Retry::buildId).max().orElse(0));
+        long decidingBuild = deciding.getOrDefault(pr, 0L);
+        if (decidingBuild > 0) {
+            Retry dr = waves.get(decidingBuild);
+            if (dr != null && wavePausedOrDone(pr, decidingBuild, dr))
+                decidingBuild = 0;
+        }
+        long settled = Math.max(decidingBuild,
+            waves.values().stream()
+                .filter(r -> r.pr() == pr && !wavePausedOrDone(pr, r.buildId(), r))
+                .mapToLong(Retry::buildId).max().orElse(0));
         if (settled == 0)
             return Optional.empty();
 
@@ -1390,6 +1401,19 @@ public class StandingVisas implements SnapshotCache {
 
         return Optional.of(new PrSummary.RunStep(3,
             eta == null ? null : Math.max(0, eta - System.currentTimeMillis() / 1000)));
+    }
+
+    private boolean hasActiveReruns(int pr) {
+        return rerunTracker.hasActive(pr) || rerunTracker.active().stream().anyMatch(a -> a.pr() == pr);
+    }
+
+    private boolean wavePausedOrDone(int pr, long buildId, Retry r) {
+        if (hasActiveReruns(pr))
+            return false;
+        Enrollment owner = r.by() == null ? null : enrolled.get(r.by());
+        if (owner == null || owner.tc().rejected() || owner.tc().waits())
+            return true;
+        return "too-many-suites".equals(r.reason()) && !Long.valueOf(buildId).equals(deciding.get(pr));
     }
 
     /**
@@ -3230,6 +3254,7 @@ public class StandingVisas implements SnapshotCache {
                 Optional<String> jiraToken = decrypt(e.jira());
                 if (tcToken.isEmpty() || (e.options().autoVisa() && jiraToken.isEmpty() && !e.jira().waits())) {
                     enrolled.remove(who);
+                    waves.remove(buildId);
                     log.warn("standing options for {} dropped: no TeamCity token, or no JIRA token for auto-visa", who);
                     rests = true;
                     return 0;
@@ -3267,10 +3292,11 @@ public class StandingVisas implements SnapshotCache {
             }
             catch (RuntimeException ex) {
                 // Lookups never get here with a refusal; what does came from the triggerer's own token.
-                if (who != null && tcRefused(ex))
+                boolean refused = who != null && tcRefused(ex);
+                if (refused)
                     markTcRejected(who);
                 log.warn("standing auto-visa sweep: PR {} skipped: {}", pr.number(), ex.toString());
-                undecided = true; // nothing was decided: the page goes on saying what it said
+                undecided = !refused; // a refused token pauses the owner until a working one comes
                 rests = false;
 
                 return 0;

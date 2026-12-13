@@ -32,9 +32,12 @@ final class TokenPool {
     /** Bounds the memory of revoked tokens; past it the oldest is forgotten first. */
     static final int REVOKED_MAX = 10_000;
 
+    /** Short cooldown after a 403 (often ci2's WAF, not a dead token), so valid tokens are not benched for an hour. */
+    static final long FORBIDDEN_COOLDOWN_MS = Duration.ofMinutes(2).toMillis();
+
     /** The pooled tokens: who offered each, when last, and from which logins. */
     private final Map<String, Offer> offers = new ConcurrentHashMap<>();
-    /** Hashes of tokens TeamCity rejected, with when — re-donating one before its cooldown ends is pointless. */
+    /** Hashes of tokens TeamCity rejected, mapped to cooldown expiry epoch-ms. */
     private final Map<String, Long> rejected = new ConcurrentHashMap<>();
     /**
      * Hashes of tokens TeamCity answered 401 for, oldest first. A session carrying one stays refused until a login
@@ -124,10 +127,11 @@ final class TokenPool {
     /** Same, and with {@code revoked} (a 401, TeamCity's verdict on the token itself) also refuse its sessions. */
     void remove(String token, boolean revoked) {
         long now = nowMs.getAsLong();
+        long cooldownMs = revoked ? ttlMs : Math.min(ttlMs, FORBIDDEN_COOLDOWN_MS);
         String key = hash(token);
         offers.remove(token);
-        rejected.values().removeIf(at -> now - at > ttlMs);
-        rejected.put(key, now);
+        rejected.values().removeIf(until -> now > until);
+        rejected.merge(key, now + cooldownMs, Math::max);
         if (!revoked)
             return;
 
@@ -158,11 +162,11 @@ final class TokenPool {
 
     private boolean inCooldown(String token) {
         String key = hash(token);
-        Long at = rejected.get(key);
-        if (at == null)
+        Long until = rejected.get(key);
+        if (until == null)
             return false;
 
-        if (nowMs.getAsLong() - at <= ttlMs)
+        if (nowMs.getAsLong() <= until)
             return true;
 
         rejected.remove(key); // cooled down: worth another try (a revoked one just gets rejected again)

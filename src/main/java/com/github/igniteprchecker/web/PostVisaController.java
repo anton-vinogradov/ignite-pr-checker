@@ -227,7 +227,7 @@ public class PostVisaController {
 
         boolean going = !StandingVisas.Phase.FINAL.equals(commands.clientPhase(spec, pr, build).phase())
             || tc.currentUserBuilds(tcToken, spec.branch(pr)).stream()
-                .anyMatch(b -> spec.suite().equals(b.buildTypeId()));
+                .anyMatch(b -> spec.ownsBuildType(b.buildTypeId()));
 
         return finalOrNot(verdict.get().result(), verdict.get().run(), going);
     }

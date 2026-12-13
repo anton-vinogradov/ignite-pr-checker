@@ -1764,14 +1764,22 @@ public class TcClient {
     }
 
     private List<TcModel.Build> userBuildsInState(String token, String branch, String state) {
-        String locator = "branch:(name:" + branch + ")"
-            + ",triggered:(type:user),state:" + state + ",count:50";
+        String locator = "branch:(name:" + branch + "),state:" + state + ",count:250";
 
         TcModel.BuildList list = get("userBuilds", token, url("app/rest/builds", query(
             "locator", locator,
             "fields", "build(id,state,status,webUrl,buildTypeId,queuedDate,startDate,startEstimate,finishEstimate,buildType(name),triggered(type,user(username)),running-info(percentageComplete,elapsedSeconds,estimatedTotalSeconds))")), TcModel.BuildList.class);
 
-        return list == null || list.build() == null ? List.of() : list.build();
+        return list == null || list.build() == null ? List.of()
+            : list.build().stream().filter(this::standaloneOrTopChain).toList();
+    }
+
+    private boolean standaloneOrTopChain(TcModel.Build b) {
+        if (b.buildTypeId() != null && b.buildTypeId().equals(analysis.runAllBuildType()))
+            return true;
+        String type = b.triggered() == null ? null : b.triggered().type();
+        return type == null || !"unknown".equalsIgnoreCase(type) && !"snapshotDependency".equalsIgnoreCase(type)
+            && !"buildDependency".equalsIgnoreCase(type);
     }
 
     /** The VCS revision (git SHA) a build was run on — to tell whether the PR head has moved since. */
@@ -1780,6 +1788,20 @@ public class TcClient {
             "fields", "revisions(revision(version))")), TcModel.Build.class);
 
         return revisionOf(b);
+    }
+
+    /** The VCS revision of a specific VCS root on a build (used for multi-root thin client and Extensions builds). */
+    public Optional<String> buildRootRevision(String token, long buildId, String vcsRootId) {
+        TcModel.RootedBuild b = get("revision", token, url("app/rest/builds/id:" + buildId, query(
+            "fields", "revisions(revision(version,vcs-root-instance(vcs-root-id)))")), TcModel.RootedBuild.class);
+        if (b == null || b.revisions() == null || b.revisions().revision() == null)
+            return Optional.empty();
+
+        return b.revisions().revision().stream()
+            .filter(r -> r.vcsRootInstance() != null && vcsRootId.equals(r.vcsRootInstance().vcsRootId()))
+            .map(TcModel.RootedRevision::version)
+            .filter(v -> v != null && !v.isBlank())
+            .findFirst();
     }
 
     /**
@@ -1826,15 +1848,30 @@ public class TcClient {
      */
     public long chainRemainingSeconds(String token, long buildId, Map<String, Long> typicalDurations) {
         TcModel.Build b = get("chainEta", token, url("app/rest/builds/id:" + buildId, query(
-            "fields", "snapshot-dependencies(build(buildTypeId,state,finishEstimate,"
+            "fields", "branchName,snapshot-dependencies(build(id,buildTypeId,state,finishEstimate,"
                 + "running-info(elapsedSeconds,estimatedTotalSeconds)))")), TcModel.Build.class);
 
         if (b == null || b.snapshotDependencies() == null || b.snapshotDependencies().build() == null)
             return -1;
 
+        List<TcModel.Build> deps = new ArrayList<>(b.snapshotDependencies().build());
+        if (b.branchName() != null && !b.branchName().isBlank()) {
+            Set<Long> seen = deps.stream().map(TcModel.Build::id).collect(java.util.stream.Collectors.toSet());
+            try {
+                for (TcModel.Build q : queuedBuilds(token)) {
+                    if (b.branchName().equals(q.branchName())
+                        && !analysis.runAllBuildType().equals(q.buildTypeId()) && seen.add(q.id()))
+                        deps.add(q);
+                }
+            }
+            catch (RuntimeException ignore) {
+                // fall back to snapshot-dependencies if the queue scan fails
+            }
+        }
+
         long now = System.currentTimeMillis() / 1000;
         long max = -1;
-        for (TcModel.Build dep : b.snapshotDependencies().build()) {
+        for (TcModel.Build dep : deps) {
             if ("finished".equalsIgnoreCase(dep.state()))
                 continue;
 
@@ -1858,7 +1895,8 @@ public class TcClient {
 
     public TcModel.Build getChainDepStates(String token, long buildId) {
         return get("buildState", token, url("app/rest/builds/id:" + buildId, query(
-            "fields", "id,state,status,"
+            "fields", "id,state,status,queuedDate,startDate,startEstimate,finishEstimate,"
+                + "running-info(percentageComplete,elapsedSeconds,estimatedTotalSeconds),"
                 + "snapshot-dependencies(build(id,buildTypeId,state,status,webUrl,queuedDate,startDate,startEstimate,finishEstimate,buildType(name),running-info(percentageComplete,elapsedSeconds,estimatedTotalSeconds)))")), TcModel.Build.class);
     }
 
