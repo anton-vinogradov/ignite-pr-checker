@@ -30,8 +30,8 @@ class VerdictCardPageTest {
     void theVerdictCardComesFirstAndTheOtherCardsFollowInOrder() throws IOException {
         String results = Files.readString(PAGE, UTF_8);
         results = results.substring(results.indexOf("<div id=\"results\""));
-        List<String> ids = List.of("verdictCard", "interruptedBanner", "brokenCard", "shrunkCard", "blockersCard",
-            "watchCard", "unverifiedCard", "prTestsCard", "unstableCard", "filteredCard");
+        List<String> ids = List.of("verdictCard", "blockersCard", "brokenCard", "unverifiedCard", "watchCard",
+            "interruptedBanner", "shrunkCard", "prTestsCard", "unstableCard", "filteredCard");
 
         int at = -1;
         for (String id : ids) {

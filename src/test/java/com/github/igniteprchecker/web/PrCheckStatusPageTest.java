@@ -126,4 +126,70 @@ class PrCheckStatusPageTest {
         assertThat(out.at("/folded/next").asText()).contains("Includes failures already seen in RunAll #9120");
         assertThat(out.at("/folded/hasBlockers").asBoolean()).isTrue();
     }
+
+    @Test
+    void incompleteHistoryShowsAmberStatusAndRechecksHistory() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            const unv = [Object.assign(blocker('CacheTest.testTimeout', 'occ-9'), { blocker: false,
+                reason: 'could not verify (TeamCity error: 502)' })];
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'UNPROVEN',
+                incompleteSince: page.now() - 5 * 60000, unverified: unv }) });
+            page.route('/api/refresh', { body: verdict({ blockers: [], standing: 'CLEAN', caveats: [] }) }, 'POST');
+            await page.load('?pr=13575');
+            const openIncomplete = {
+                state: page.el('prCheckStatus').dataset.state,
+                headline: page.el('prCheckHeadline').textContent,
+                note: page.el('prCheckNext').textContent,
+                recheckShown: !page.el('unverifiedActs').classList.contains('hidden'),
+                cardNote: page.el('unverifiedText').textContent
+            };
+            await page.el('unverifiedRefresh').onclick();
+            report({ openIncomplete, refreshes: page.fetches('/api/refresh').length });
+            """);
+
+        assertThat(out.at("/openIncomplete/state").asText()).isEqualTo("unknown");
+        assertThat(out.at("/openIncomplete/headline").asText()).isEqualTo("TeamCity errors prevented full verification");
+        assertThat(out.at("/openIncomplete/note").asText()).contains("retrying automatically");
+        assertThat(out.at("/openIncomplete/recheckShown").asBoolean()).isTrue();
+        assertThat(out.at("/openIncomplete/cardNote").asText()).contains("The checker tries again by itself.");
+        assertThat(out.path("refreshes").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void mergedPrWithIncompleteHistoryOmitsRecheckAndAutoRetryPromise() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            const unv = [Object.assign(blocker('CacheTest.testTimeout', 'occ-9'), { blocker: false,
+                reason: 'could not verify (TeamCity error: 502)' })];
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'UNPROVEN',
+                mergedAt: Math.floor(page.now() / 1000) - 3600, incompleteSince: page.now() - 5 * 60000,
+                unverified: unv }) });
+            await page.load('?pr=13575');
+            report({
+                recheckShown: !page.el('unverifiedActs').classList.contains('hidden'),
+                cardNote: page.el('unverifiedText').textContent
+            });
+            """);
+
+        assertThat(out.path("recheckShown").asBoolean()).isFalse();
+        assertThat(out.path("cardNote").asText()).doesNotContain("tries again by itself");
+    }
+
+    @Test
+    void unavailableVerdictTakesPrecedenceOverUnconfirmedRunsWhenTeamCityIsUnreachable() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/analyze', { status: 503, body: { error: 'TeamCity did not respond' } });
+            page.route('/api/runs', { status: 503, body: {} });
+            await page.load('?pr=13575');
+            await page.tick(30000);
+            report({
+                retryShown: !page.el('statusRetry').classList.contains('hidden'),
+                state: page.el('prCheckStatus').dataset.state,
+                headline: page.el('prCheckHeadline').textContent
+            });
+            """);
+
+        assertThat(out.path("retryShown").asBoolean()).isTrue();
+        assertThat(out.path("state").asText()).isEqualTo("unknown");
+        assertThat(out.path("headline").asText()).isEqualTo("The verdict is unavailable");
+    }
 }

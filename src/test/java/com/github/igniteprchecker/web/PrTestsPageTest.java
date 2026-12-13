@@ -401,4 +401,36 @@ class PrTestsPageTest {
 
         assertThat(out.get("shown").asBoolean()).isFalse();
     }
+
+    @Test
+    void abandonedPrTestClassesFrameTheCardInAmberAndBlockACleanVerdict() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + SSL_TESTS + """
+            const row = { innerHTML: '', querySelector: sel => sel === '.pr-line' ? row : null };
+            page.el('prList').children = [{ dataset: { num: '13575', title: 'IGNITE-29049 Add SSL renewal', url: 'u' },
+                classList: { toggle() {}, remove() {} }, querySelector: sel => sel === '.pr-line' ? row : null }];
+            page.route('/api/prs', { body: [{ number: 13575, title: 'IGNITE-29049 Add SSL renewal', url: 'u',
+                blockers: 0, proven: true, standing: 'CLEAN' }] });
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'CLEAN', caveats: [] }) });
+            page.route('/api/pending', { body: { pending: false, checked: true } });
+            page.route('/api/pr-tests', { body: sslTests('FAILED', { notInSuite: true }) });
+            await page.load('?pr=13575');
+            report({
+                cardWarn: page.el('prTestsCard').classList.contains('watch'),
+                verdictText: page.el('verdictText').textContent,
+                verdictUnproven: page.el('verdictCard').classList.contains('unproven'),
+                verdictLines: page.el('verdictLines').textContent,
+                verdictHelp: page.el('verdictHelp').title,
+                listRow: row.innerHTML
+            });
+            """);
+
+        assertThat(out.get("cardWarn").asBoolean()).isTrue();
+        assertThat(out.get("verdictText").asText()).isEqualTo("No blockers found — not proven clean");
+        assertThat(out.get("verdictUnproven").asBoolean()).isTrue();
+        assertThat(out.get("verdictLines").asText())
+            .contains("1 new or changed test class is in no test suite, so CI never ran it");
+        assertThat(out.get("verdictHelp").asText())
+            .contains("Add the missing test classes to a test suite or mark them @Ignore");
+        assertThat(out.get("listRow").asText()).contains("pr-badge unproven").doesNotContain("pr-badge ok");
+    }
 }

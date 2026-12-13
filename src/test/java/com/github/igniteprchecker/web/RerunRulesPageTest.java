@@ -28,7 +28,7 @@ class RerunRulesPageTest {
     /** Gives a section's pair real buttons, which the harness's elements lack. */
     private static final String PAIRS = """
         const pairs = {};
-        for (const id of ['brokenActs', 'blockerActs', 'oneRunActs', 'cancelledActs', 'shrunkActs']) {
+        for (const id of ['brokenActs', 'blockerActs', 'oneRunActs', 'cancelledActs', 'shrunkActs', 'watchActs']) {
             const rerun = page.el(id + '-rerun'), top = page.el(id + '-top');
             rerun.dataset.top = 'false';
             top.dataset.top = 'true';
@@ -133,7 +133,8 @@ class RerunRulesPageTest {
 
         assertThat(one.get("sectionSuites").toString()).isEqualTo("[\"IgniteTests24Java8_Cache\"]");
         assertThat(one.get("blockers").asText()).as("the card's pair re-runs this one suite").doesNotContain("suite-rerun");
-        assertThat(one.get("unverified").asText()).as("no pair stands above Could not be checked").contains(quietRerun);
+        assertThat(one.get("unverified").asText()).as("history lookup errors recheck history instead of re-running agents")
+            .doesNotContain("suite-rerun");
         assertThat(two.get("blockers").asText()).contains(quietRerun)
             .contains("data-suite=\"IgniteTests24Java8_Pds\" data-top=\"true\" title=\"" + ROW_TOP + "\">"
                 + "Rerun at top</button>")
@@ -412,5 +413,141 @@ class RerunRulesPageTest {
             + "[^>]*>\\?</button></summary> <p class=\"muted filtered-line\">Nothing to do for this PR. Re-run only to double-check "
             + "the flaky ones. <span class=\"sect-act hidden\" id=\"filteredActs\">");
         assertThat(page).doesNotContainPattern("<button class=\"help meaning-help\" [^>]*title=\"([^\"]+)\" aria-label=\"\\1\"");
+    }
+
+    @Test
+    void brokenSuitesMatchingMasterDoNotGetAPrimaryRerun() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + PAIRS + """
+            const net = { suite: 'DotNet', suiteName: 'Platform .NET', suiteBuildId: 9003,
+                problems: ['execution timeout'], problemTypes: ['TC_EXECUTION_TIMEOUT'], tests: 0, baseline: 0 };
+            page.route('/api/master-suite', { body: { buildId: 8800, status: 'FAILURE',
+                problemTypes: ['TC_EXECUTION_TIMEOUT'] } });
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'UNPROVEN', brokenSuites: [net] }) });
+            await page.load('?pr=13575');
+            await page.settle();
+            report({ primary: primary() });
+            """);
+
+        assertThat(out.path("primary").toString()).isEqualTo("[]");
+    }
+
+    @Test
+    void watchVerdictHighlightsWatchSectionRerun() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + PAIRS + """
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'WATCH',
+                watch: [Object.assign(blocker('W.a', 'o1'), { blocker: false, watch: true })] }) });
+            await page.load('?pr=13575');
+            report({ primary: primary() });
+            """);
+
+        assertThat(out.path("primary").toString()).isEqualTo("[\"watchActs\"]");
+    }
+
+    @Test
+    void cancelledRunAllHighlightsTopRunButton() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + PAIRS + """
+            page.route('/api/settling', { body: { phase: 'final', reason: 'cancelled' } });
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'UNPROVEN', interrupted: true,
+                canceledSuites: 5, cancelledSuites: [{ suite: 'Cache1', suiteName: 'Cache 1', suiteBuildId: 9010 }] }) });
+            await page.load('?pr=13575');
+            report({ primary: page.el('runBtn').classList.contains('primary') });
+            """);
+
+        assertThat(out.path("primary").asBoolean()).isTrue();
+    }
+
+    @Test
+    void clientWatchVerdictHighlightsTopRunButton() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + PAIRS + """
+            page.route('/api/client/prs', { body: [{ number: 69, title: 'Python PR', url: 'u' }] });
+            page.route('/api/client/runs', { body: [] });
+            page.route('/api/client/analyze', { body: verdict({ repo: 'python', prNumber: 69, blockers: [],
+                standing: 'WATCH', watch: [Object.assign(blocker('Py.t', 'o2'), { blocker: false, watch: true })] }) });
+            await page.load('/python?pr=69');
+            report({ primary: page.el('runBtn').classList.contains('primary') });
+            """);
+
+        assertThat(out.path("primary").asBoolean()).isTrue();
+    }
+
+    @Test
+    void missingTargetBaselineDisablesRunWithExplanation() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/prs', { body: [{ number: 13575, title: 'release', targetBranch: 'ignite-2.19' }] });
+            page.route('/api/pr-baseline', { body: { baseline: 'missing', completedRuns: 0, threshold: 5,
+                targetBranch: 'ignite-2.19' } });
+            page.route('/api/analyze', { status: 404, body: { noRun: true } });
+            await page.load('?pr=13575');
+            await page.settle();
+            report({
+                disabled: page.el('runBtn').disabled,
+                title: page.el('runBtn').title,
+                primary: page.el('runBtn').classList.contains('primary')
+            });
+            """);
+
+        assertThat(out.path("disabled").asBoolean()).isTrue();
+        assertThat(out.path("title").asText()).contains("No completed RunAll on ignite-2.19");
+        assertThat(out.path("primary").asBoolean()).isFalse();
+    }
+
+    @Test
+    void questionMarkHelpTogglesInlineUnderItsHeadingWithoutWritingToTopStatus() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            await page.load('?pr=13575');
+            const heading = page.el('blockersTitle');
+            const inserted = [];
+            heading.insertAdjacentElement = (where, node) => { inserted.push({ where, text: node.textContent }); };
+            const helpBtn = page.el('testMeaningBtn');
+            helpBtn.title = 'Tests this PR most likely broke.';
+            helpBtn.closest = sel => sel.includes('button.meaning-help') ? helpBtn : heading;
+            await page.mouse('click', helpBtn, { stopPropagation() {} });
+            const statusAfterHelp = page.el('status').textContent;
+            const openAfterFirst = !!page.run('openMeaning');
+            await page.mouse('click', helpBtn, { stopPropagation() {} });
+            const openAfterSecond = !!page.run('openMeaning');
+            report({ inserted, statusAfterHelp, openAfterFirst, openAfterSecond });
+            """);
+
+        assertThat(out.at("/inserted/0/where").asText()).isEqualTo("afterend");
+        assertThat(out.at("/inserted/0/text").asText()).isEqualTo("Tests this PR most likely broke.");
+        assertThat(out.path("statusAfterHelp").asText()).isEmpty();
+        assertThat(out.path("openAfterFirst").asBoolean()).isTrue();
+        assertThat(out.path("openAfterSecond").asBoolean()).isFalse();
+    }
+
+    @Test
+    void actionsMenuClosesOnOutsideClick() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            await page.load('?pr=13575');
+            page.el('moreRunActions').open = true;
+            const outside = page.el('prTitle');
+            outside.closest = () => null;
+            await page.mouse('click', outside);
+            report({ open: page.el('moreRunActions').open });
+            """);
+
+        assertThat(out.path("open").asBoolean()).isFalse();
+    }
+
+    @Test
+    void armedNotificationMovesToHeaderAndReturnsToMenuWhenDisarmed() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.run('window').Notification = class { close() {} };
+            page.run('window').Notification.permission = 'granted';
+            page.route('/api/runs', { body: [{ buildId: 9100, runAll: true, state: 'running', name: 'RunAll',
+                mine: true, webUrl: 'https://ci2.example/build/9100' }] });
+            await page.load('?pr=13575');
+            const parentBefore = page.el('notifyBtn').parentNode?.id;
+            await page.el('notifyBtn').onclick();
+            const parentAfterArm = page.el('notifyBtn').parentNode?.id;
+            await page.el('notifyBtn').onclick();
+            const parentAfterDisarm = page.el('notifyBtn').parentNode?.id;
+            report({ parentBefore, parentAfterArm, parentAfterDisarm });
+            """);
+
+        assertThat(out.path("parentBefore").asText()).isEqualTo("moreRunActionsItems");
+        assertThat(out.path("parentAfterArm").asText()).isEqualTo("actions");
+        assertThat(out.path("parentAfterDisarm").asText()).isEqualTo("moreRunActionsItems");
     }
 }
