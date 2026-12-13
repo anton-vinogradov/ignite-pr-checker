@@ -716,9 +716,9 @@ public class VisaService {
                 : masters.onMaster(s.suite(), s.problemTypes());
         }
 
-        /** The suites a re-run can tell more of: one that failed to compile fails the same way again. */
+        /** The suites a re-run can tell more of: one that failed to compile or failed code checks fails the same way. */
         List<BrokenSuite> rerunnable() {
-            return rerun.stream().filter(s -> !s.compileError()).toList();
+            return rerun.stream().filter(s -> !s.needsCodeFix()).toList();
         }
 
         /** Whether a failed run and the suites it kept from running are all the chain had: nothing else to tell. */

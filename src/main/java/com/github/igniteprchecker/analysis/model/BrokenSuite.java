@@ -22,7 +22,7 @@ import java.util.List;
  */
 @JsonIgnoreProperties(value = "compileError", allowGetters = true)
 public record BrokenSuite(String suite, long suiteBuildId, String suiteName, List<String> problems,
-    int tests, int baseline, List<String> problemTypes, Upstream failedUpstream) {
+    int tests, int baseline, List<String> problemTypes, Upstream failedUpstream, boolean codeError) {
     /** TeamCity's problem type of a suite it could not hand the artifacts of a run it needs. */
     private static final String ARTIFACTS = "ARTIFACT_DEPENDENCY_ERROR";
 
@@ -30,10 +30,21 @@ public record BrokenSuite(String suite, long suiteBuildId, String suiteName, Lis
         problemTypes = problemTypes == null ? List.of() : problemTypes;
     }
 
+    public BrokenSuite(String suite, long suiteBuildId, String suiteName, List<String> problems,
+        int tests, int baseline, List<String> problemTypes, Upstream failedUpstream) {
+        this(suite, suiteBuildId, suiteName, problems, tests, baseline, problemTypes, failedUpstream, false);
+    }
+
     /** A broken suite whose problem types and upstream are not known, in the shape callers used before they were. */
     public BrokenSuite(String suite, long suiteBuildId, String suiteName, List<String> problems, int tests,
         int baseline) {
-        this(suite, suiteBuildId, suiteName, problems, tests, baseline, List.of(), null);
+        this(suite, suiteBuildId, suiteName, problems, tests, baseline, List.of(), null, false);
+    }
+
+    /** Marks a build step whose tested commit also failed Ignite's GitHub code/style check. */
+    public BrokenSuite withCodeError() {
+        return codeError ? this : new BrokenSuite(suite, suiteBuildId, suiteName, problems, tests, baseline,
+            problemTypes, failedUpstream, true);
     }
 
     /**
@@ -50,6 +61,11 @@ public record BrokenSuite(String suite, long suiteBuildId, String suiteName, Lis
     public boolean compileError() {
         return problemTypes.contains("TC_COMPILATION_ERROR")
             || problems != null && problems.contains("compilation error");
+    }
+
+    /** Whether no re-run of the same code gets past its failure: compilation or Ignite's code/style checks failed. */
+    public boolean needsCodeFix() {
+        return compileError() || codeError;
     }
 
     /**

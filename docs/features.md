@@ -555,6 +555,8 @@ gets a note on what it can push to. Choose an option below to open its token for
   violations in its changed files (imports, whitespace, modifier order…) are fixed and pushed before the run starts, as
   one commit from your account titled `Checkstyle autofix by Ignite PR Checker (requested via PR command)`. The run's
   story names the commit, reminds you to `git pull`, and lists what is left for a human (javadoc, naming, wrapping).
+  When violations remain on the branch because they need a human or your token could not push the fix, `/run-all`
+  queues nothing and lists them; add `force` to queue RunAll anyway.
   It uses your GitHub token, which the checker keeps only for such commits, and works on a PR with up to 50 changed
   Java files; a file over 400 KB, or past 5 MB in all, is not checked. It never touches anyone else's PR and never
   force-pushes. It runs only from a command, so it switches on only with **PR commands** on and goes off with them.

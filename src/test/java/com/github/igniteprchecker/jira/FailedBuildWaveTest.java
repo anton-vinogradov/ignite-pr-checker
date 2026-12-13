@@ -18,6 +18,7 @@ import com.github.igniteprchecker.analysis.BrokenRuns;
 import com.github.igniteprchecker.analysis.PendingCommits;
 import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.config.SessionProperties;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrSummary;
@@ -118,6 +119,44 @@ class FailedBuildWaveTest {
             r.brokenSuites().get(0).suiteBuildId(), "Suite 1"));
 
         verify(tc, never()).triggerBuildReplacingQueued(anyString(), anyString(), anyInt(), anyBoolean(), anyString());
+    }
+
+    @Test
+    void aBuildThatFailedCodeChecksIsNotReRunAtAll() {
+        AnalysisResult base = BrokenRuns.buildFailed(false);
+        List<BrokenSuite> marked = new java.util.ArrayList<>(base.brokenSuites());
+        marked.set(0, marked.get(0).withCodeError());
+        AnalysisResult codeFailed = BrokenRuns.withBroken(base, marked);
+
+        assertThat(StandingVisas.WaveSuites.of(codeFailed).all()).isEmpty();
+        assertThat(StandingVisas.worthRerunning(codeFailed, BrokenRuns.BUILD)).isFalse();
+    }
+
+    @Test
+    void aFailedBuildIsNotReRunASecondTimeAfterAnEarlierWave(@TempDir Path dir) throws Exception {
+        AnalysisResult r = BrokenRuns.buildFailed(false);
+        enrolledBeforeTheRun(dir);
+        when(tc.buildTriggeredBy(anyString(), eq(r.buildId()))).thenReturn(Optional.of(USER));
+        when(analyzer.analyze(anyString(), eq(r.prNumber()))).thenReturn(Optional.of(r));
+        when(analyzer.analyzeForAction(TOK, r.prNumber())).thenReturn(Optional.of(r));
+        when(tc.triggerBuildReplacingQueued(eq(TOK), anyString(), eq(r.prNumber()), anyBoolean(), anyString()))
+            .thenAnswer(inv -> new TcModel.Build(9384990L, "FAILURE", "finished", null, inv.getArgument(1), null, null,
+                null, TcDates.format(now - 300), null, null, null, null, null, null, null, null, null));
+        when(tc.getBuildState(eq(TOK), eq(9384990L))).thenReturn(new TcModel.Build(9384990L, "FAILURE", "finished",
+            null, BrokenRuns.BUILD, null, null, null, TcDates.format(now - 300), null, null, null, null, null, null,
+            null, null, null));
+        when(github.openPrs()).thenReturn(List.of(new PrSummary(r.prNumber(), "IGNITE-28890 Fix it", null, null, null,
+            null)));
+        when(tc.findRunAllBuildForPr(TOK, r.prNumber())).thenReturn(Optional.of(new TcModel.Build(r.buildId(),
+            "FAILURE", "finished", r.branchName(), null, null, null, null, TcDates.format(now - 100), null, null, null,
+            new TcModel.Triggered("user", new TcModel.User(USER)), null, null, null, null, null)));
+
+        standing.earlyRerun(new RerunTracker.SuiteFailedMidRun(r.prNumber(), r.buildId(), BrokenRuns.BUILD,
+            r.brokenSuites().get(0).suiteBuildId(), "> Build"));
+        standing.sweep();
+
+        verify(tc, org.mockito.Mockito.times(1)).triggerBuildReplacingQueued(eq(TOK), eq(BrokenRuns.BUILD),
+            eq(r.prNumber()), eq(true), anyString());
     }
 
     /** Restores the user, auto re-run on, from a snapshot taken a day before the run. */

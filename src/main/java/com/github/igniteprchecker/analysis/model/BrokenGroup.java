@@ -143,7 +143,7 @@ public record BrokenGroup(Kind kind, String title, BrokenSuite root, Upstream up
         else
             title = name + " failed — " + suites(n) + thatNeedIt(n) + " did not run; fix the build, then " + RUN_ALL;
 
-        List<String> rerun = root != null && !root.compileError() ? List.of(root.suite()) : List.of();
+        List<String> rerun = root != null && !root.needsCodeFix() ? List.of(root.suite()) : List.of();
 
         return new BrokenGroup(Kind.UPSTREAM, title, root, u, victims, neverRan, rerun);
     }
@@ -210,7 +210,7 @@ public record BrokenGroup(Kind kind, String title, BrokenSuite root, Upstream up
 
     /** The suites a re-run of a group re-queues. */
     private static List<String> suitesOf(List<BrokenSuite> suites) {
-        return suites.stream().filter(s -> !s.compileError()).map(BrokenSuite::suite)
+        return suites.stream().filter(s -> !s.needsCodeFix()).map(BrokenSuite::suite)
             .filter(s -> s != null && !s.isBlank()).distinct().toList();
     }
 

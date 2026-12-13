@@ -118,24 +118,25 @@ public final class AbandonedTestsCheck {
             return Outcome.unknown(sha, url, "GitHub could not be asked", false);
         }
         boolean jobDone = "completed".equals(steps.status());
+        boolean codeFailed = codeStepFailed(steps);
         Optional<GithubClient.Job.Step> step = steps.steps().stream()
             .filter(s -> s.name() != null && s.name().startsWith(STEP)).findFirst();
         if (step.isEmpty()) {
-            return jobDone ? Outcome.unknown(sha, url, "its job has no step \"" + STEP + "\"", false)
-                : new Outcome(State.RUNNING, sha, url, null, List.of(), false);
+            return jobDone ? Outcome.unknown(sha, url, "its job has no step \"" + STEP + "\"", false, codeFailed)
+                : new Outcome(State.RUNNING, sha, url, null, List.of(), false, codeFailed);
         }
         if (!"completed".equals(step.get().status()))
-            return new Outcome(State.RUNNING, sha, url, null, List.of(), false);
+            return new Outcome(State.RUNNING, sha, url, null, List.of(), false, codeFailed);
 
         String conclusion = String.valueOf(step.get().conclusion());
 
         return switch (conclusion) {
-            case "success" -> new Outcome(State.PASSED, sha, url, null, List.of(), true);
-            case "skipped" -> skipped(sha, url, "an earlier step of its job failed");
-            case "cancelled" -> skipped(sha, url, "its job was cancelled");
+            case "success" -> new Outcome(State.PASSED, sha, url, null, List.of(), true, codeFailed);
+            case "skipped" -> skipped(sha, url, "an earlier step of its job failed", codeFailed);
+            case "cancelled" -> skipped(sha, url, "its job was cancelled", codeFailed);
             case "failure" -> jobDone ? failed(sha, url, job.get().id())
-                : new Outcome(State.RUNNING, sha, url, null, List.of(), false);
-            default -> Outcome.unknown(sha, url, "its step ended as " + conclusion, false);
+                : new Outcome(State.RUNNING, sha, url, null, List.of(), false, codeFailed);
+            default -> Outcome.unknown(sha, url, "its step ended as " + conclusion, false, codeFailed);
         };
     }
 
@@ -159,8 +160,20 @@ public final class AbandonedTestsCheck {
             + " (Ignite's workflow does not run on a PR that conflicts with master)", false);
     }
 
-    private static Outcome skipped(String sha, String url, String reason) {
-        return new Outcome(State.SKIPPED, sha, url, reason, List.of(), true);
+    private static Outcome skipped(String sha, String url, String reason, boolean codeFailed) {
+        return new Outcome(State.SKIPPED, sha, url, reason, List.of(), true, codeFailed);
+    }
+
+    /** Whether an earlier compile, codestyle or license step of Ignite's Check java code job failed. */
+    private static boolean codeStepFailed(GithubClient.Job steps) {
+        if (steps == null || steps.steps() == null)
+            return false;
+
+        return steps.steps().stream()
+            .filter(s -> "failure".equals(s.conclusion()) && s.name() != null && !s.name().startsWith(STEP))
+            .map(s -> s.name().toLowerCase(java.util.Locale.ROOT))
+            .anyMatch(n -> n.contains("codestyle") || n.contains("checkstyle") || n.contains("license")
+                || n.contains("compile"));
     }
 
     /** The step failed: its log names the classes in no suite. */
@@ -237,12 +250,20 @@ public final class AbandonedTestsCheck {
     /**
      * What the check says of commit {@code sha}: FAILED with the {@code classes} in no suite, or why it says nothing
      * ({@code reason}). {@code url} is the job on GitHub, null when not known. {@code settled}: asking again would
-     * get the same.
+     * get the same. {@code codeFailed}: a compile, codestyle or license step of the same job failed on {@code sha}.
      */
     public record Outcome(State state, String sha, String url, String reason, List<String> classes,
-        boolean settled) {
+        boolean settled, boolean codeFailed) {
+        public Outcome(State state, String sha, String url, String reason, List<String> classes, boolean settled) {
+            this(state, sha, url, reason, classes, settled, false);
+        }
+
         static Outcome unknown(String sha, String url, String reason, boolean settled) {
-            return new Outcome(State.UNKNOWN, sha, url, reason, List.of(), settled);
+            return unknown(sha, url, reason, settled, false);
+        }
+
+        static Outcome unknown(String sha, String url, String reason, boolean settled, boolean codeFailed) {
+            return new Outcome(State.UNKNOWN, sha, url, reason, List.of(), settled, codeFailed);
         }
 
         /** Whether the check tells of every class: it passed, or it failed naming the ones in no suite. */

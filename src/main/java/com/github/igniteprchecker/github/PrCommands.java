@@ -374,6 +374,11 @@ public class PrCommands implements SnapshotCache {
                 if (actor.get().ghToken() != null) {
                     StyleFixService.CommandFix fix = styleFix.fixCommand(number, actor.get(), c.user().login());
                     styleNote = fix == null ? null : fix.note();
+                    if (fix != null && fix.violationsRemain() && !cmd.force()) {
+                        unfixedStyle(pr, c, user, cmd, styleNote);
+
+                        return;
+                    }
                     target = checkedTarget(actor.get(), number, before.branch());
                     if (fix != null && fix.pushedSha() != null
                         && (Objects.equals(target.headSha(), before.headSha())
@@ -645,6 +650,22 @@ public class PrCommands implements SnapshotCache {
             + " on the PR as it is."
             + (typo == null ? "" : " " + Markup.code(typo) + " does not count as `force`.") + "_");
         log.info("{} by {} for PR {} not run: GitHub reports merge conflicts", cmd.name(), c.user().login(), pr);
+    }
+
+    /**
+     * When checkstyle violations remain on the PR branch (unfixable or autofix could not push), /run-all queues nothing
+     * unless {@code force} was given: TeamCity's Build step would fail on maven-checkstyle-plugin.
+     */
+    private void unfixedStyle(PrRef pr, GithubClient.IssueComment c, String user, Cmd cmd, String styleNote) {
+        String again = cmd.top() ? "/run-all top" : "/run-all";
+        String typo = forceTypo(c.body());
+        react(pr, user, c.id(), "confused");
+        explain(pr, user, c, (styleNote == null ? "" : styleNote + "\n\n")
+            + "🚀 _Nothing was queued: checkstyle violations remain on this PR's branch, so TeamCity's **Build** step"
+            + " would fail. Fix them (or update your GitHub token in ⚙ so autofix can push) and post `" + again
+            + "` again, or post `" + again + " force` to queue RunAll on the PR as it is."
+            + (typo == null ? "" : " " + Markup.code(typo) + " does not count as `force`.") + "_");
+        log.info("{} by {} for PR {} not run: checkstyle violations remain", cmd.name(), c.user().login(), pr);
     }
 
     /**

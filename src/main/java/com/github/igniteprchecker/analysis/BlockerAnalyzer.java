@@ -1,6 +1,7 @@
 package com.github.igniteprchecker.analysis;
 
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.analysis.model.FailedTest;
@@ -44,6 +45,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -126,6 +128,7 @@ public class BlockerAnalyzer {
     private final RunDeltaStore deltas;
     private final MergedVerdicts merged;
     private final GithubClient github;
+    private final PrTestRuns prTests;
     private final TtlCache<Integer, Target> targets = new TtlCache<>(LOOK_EVERY_MS);
 
     private final Set<Long> refreshing = ConcurrentHashMap.newKeySet();
@@ -159,8 +162,24 @@ public class BlockerAnalyzer {
         @Qualifier("backgroundExecutor") ExecutorService bgPool,
         @Qualifier("recomputeExecutor") ExecutorService recomputePool,
         @Qualifier("recomputeFanOutExecutor") ExecutorService recomputeFanOut,
+        AnalysisCache cache, RunDeltaStore deltas, MergedVerdicts merged, GithubClient github,
+        ObjectProvider<PrTestRuns> prTests) {
+        this(tc, chains, cfg, pool, bgPool, recomputePool, recomputeFanOut, cache, deltas, merged, github,
+            prTests == null ? null : prTests.getIfAvailable());
+    }
+
+    public BlockerAnalyzer(TcClient tc, ChainCollector chains, AnalysisProperties cfg,
+        ExecutorService pool, ExecutorService bgPool, ExecutorService recomputePool, ExecutorService recomputeFanOut,
         AnalysisCache cache, RunDeltaStore deltas, MergedVerdicts merged, GithubClient github) {
+        this(tc, chains, cfg, pool, bgPool, recomputePool, recomputeFanOut, cache, deltas, merged, github,
+            (PrTestRuns)null);
+    }
+
+    public BlockerAnalyzer(TcClient tc, ChainCollector chains, AnalysisProperties cfg, ExecutorService pool,
+        ExecutorService bgPool, ExecutorService recomputePool, ExecutorService recomputeFanOut, AnalysisCache cache,
+        RunDeltaStore deltas, MergedVerdicts merged, GithubClient github, PrTestRuns prTests) {
         this.github = github;
+        this.prTests = prTests;
         this.tc = tc;
         this.chains = chains;
         this.cfg = cfg;
@@ -682,9 +701,9 @@ public class BlockerAnalyzer {
                 judged.failedLookups().first());
         }
 
-        AnalysisResult result = againstTarget(token, judged.result(prNumber, chain, now, watermarkAt, incompleteSince,
-            chain.revision() != null ? chain.revision() : chainRevision(token, buildId), 0, List.of()),
-            targetBranch, chain, judged.read());
+        String revision = chain.revision() != null ? chain.revision() : chainRevision(token, buildId);
+        AnalysisResult result = againstTarget(token, withCodeCheckErrors(judged, revision).result(prNumber, chain, now,
+            watermarkAt, incompleteSince, revision, 0, List.of()), targetBranch, chain, judged.read());
 
         cache.putResult(buildId, result);
         rememberVerdict(prNumber, result);
@@ -693,6 +712,44 @@ public class BlockerAnalyzer {
             deltas.onResult(prNumber, buildId, result.blockers(), result.brokenSuites().size(), targetBranch);
 
         return result;
+    }
+
+    /**
+     * Marks a Build step that failed with TC_EXIT_CODE as {@code codeError} when GitHub's Check java code job on the
+     * same commit failed a compile, codestyle or license step: re-running the same commit would fail the same way.
+     */
+    private Judged withCodeCheckErrors(Judged judged, String revision) {
+        if (prTests == null || revision == null || judged.broken().stream().noneMatch(BlockerAnalyzer::isBuildExitFailure))
+            return judged;
+
+        String sha = revision.split("\\+")[0];
+        boolean codeFailed;
+        try {
+            codeFailed = !sha.isBlank() && prTests.suiteCheck(sha).codeFailed();
+        }
+        catch (RuntimeException e) {
+            return judged;
+        }
+        if (!codeFailed)
+            return judged;
+
+        List<BrokenSuite> marked = judged.broken().stream()
+            .map(s -> isBuildExitFailure(s) ? s.withCodeError() : s).toList();
+
+        return new Judged(judged.blockers(), judged.watch(), judged.filtered(), judged.unverified(), marked,
+            judged.unstable(), judged.cancelled(), judged.shrunk(), judged.read(), judged.failedLookups());
+    }
+
+    private static boolean isBuildExitFailure(BrokenSuite s) {
+        if (s.tests() != 0 || s.baseline() != 0 || s.compileError() || s.keptFromRunning() || s.artifactsUnavailable())
+            return false;
+        List<String> types = s.problemTypes();
+        if (!types.contains("TC_EXIT_CODE") || types.contains("TC_EXECUTION_TIMEOUT") || types.contains("TC_JVM_CRASH")
+            || types.contains("TC_OOM"))
+            return false;
+
+        return BrokenGroup.nameOf(s.suiteName(), s.suite()).startsWith("Build")
+            || s.suite() != null && s.suite().endsWith("_Build");
     }
 
     /**

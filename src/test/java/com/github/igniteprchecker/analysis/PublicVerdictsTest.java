@@ -413,6 +413,22 @@ class PublicVerdictsTest {
             .containsExactly(new PublicVerdicts.Item("Cache", 45, null, "ran 33 of 67 tests on ignite-2.19"));
     }
 
+    @Test
+    void aFailedBuildFoldsItsVictimsOutOfBrokenAndCancelledInGuestReports() {
+        AnalysisResult run = BrokenRuns.buildFailed(false);
+
+        PublicVerdicts.Report saved = reports.report("ignite", SHA, run.buildId(), run);
+
+        assertThat(saved.failedBuild()).isEqualTo("Build");
+        assertThat(saved.interrupted()).isFalse();
+        assertThat(saved.brokenSuites())
+            .containsExactly(new PublicVerdicts.Item("> Build", 9384622L, null, "non-zero exit code"));
+        assertThat(saved.cancelledSuites()).isEmpty();
+        assertThat(saved.skippedSuites()).hasSize(145);
+        assertThat(saved.skippedSuites().stream().map(PublicVerdicts.Item::reason).filter(java.util.Objects::nonNull))
+            .hasSize(8).containsOnly("failed dependency");
+    }
+
     private static AnalysisResult result(long build, long at, String sha, boolean live) {
         return result(build, at, sha, live, 0);
     }

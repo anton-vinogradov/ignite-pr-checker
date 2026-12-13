@@ -133,6 +133,29 @@ class AbandonedTestsCheckTest {
 
         assertThat(outcome.state()).isEqualTo(State.SKIPPED);
         assertThat(outcome.reason()).isEqualTo("an earlier step of its job failed");
+        assertThat(outcome.codeFailed()).isFalse();
+    }
+
+    @Test
+    void aFailedCodestyleStepMarksCodeCheckFailureWhileACheckoutFailureDoesNot() {
+        when(github.checkRuns(SHA)).thenReturn(List.of(
+            new GithubClient.CheckRun(JOB, "Check java code on JDK 17", "completed", "failure", JOB_URL)));
+        when(github.job(JOB)).thenReturn(new GithubClient.Job("completed", List.of(
+            new GithubClient.Job.Step("Checkout", "completed", "success"),
+            new GithubClient.Job.Step("Run codestyle and licenses checks", "completed", "failure"),
+            new GithubClient.Job.Step("Run abandoned tests checks.", "completed", "skipped"))));
+
+        assertThat(check.of(SHA).codeFailed()).isTrue();
+
+        String otherSha = "1".repeat(40);
+        when(github.checkRuns(otherSha)).thenReturn(List.of(
+            new GithubClient.CheckRun(JOB + 1, "Check java code on JDK 17", "completed", "failure", JOB_URL)));
+        when(github.job(JOB + 1)).thenReturn(new GithubClient.Job("completed", List.of(
+            new GithubClient.Job.Step("Checkout", "completed", "failure"),
+            new GithubClient.Job.Step("Run codestyle and licenses checks", "completed", "skipped"),
+            new GithubClient.Job.Step("Run abandoned tests checks.", "completed", "skipped"))));
+
+        assertThat(check.of(otherSha).codeFailed()).isFalse();
     }
 
     /**

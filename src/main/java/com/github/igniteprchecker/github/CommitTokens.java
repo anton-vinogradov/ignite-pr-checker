@@ -127,7 +127,7 @@ public final class CommitTokens {
         boolean fine = isFineGrainedRefusal(token, e);
         boolean own = ownRepo(repo, authorLogin);
         String lead = "🎨 _Checkstyle autofix: your " + (fine && own ? "fine-grained " : "")
-            + "GitHub token may not push to `" + repo + "`, so the fix was not pushed — running as-is. ";
+            + "GitHub token may not push to `" + repo + "`, so the fix was not pushed. ";
         if (fine && own) {
             return lead + "Give the token access to `" + repo + "` under Only select repositories and set Repository"
                 + " permissions → Contents to Read and write._";

@@ -58,7 +58,7 @@ class CommitTokensTest {
 
         assertThat(CommitTokens.styleCannotPush("ghp_x", forbidden, "alice", "alice/ignite", "main"))
             .isEqualTo("🎨 _Checkstyle autofix: your GitHub token may not push to `alice/ignite`, so the fix was not"
-                + " pushed — running as-is. Check that branch `main` is not protected and `alice/ignite` is writable._");
+                + " pushed. Check that branch `main` is not protected and `alice/ignite` is writable._");
         assertThat(CommitTokens.suiteCannotPush("ghp_x", forbidden, "alice", "other/ignite", "main", 403))
             .isEqualTo("your GitHub token may not push to `other/ignite` (403): check that your GitHub account has"
                 + " write access to `other/ignite` and branch `main` is not protected");
