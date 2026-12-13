@@ -193,6 +193,38 @@ class CancelledSuitesTest {
     }
 
     @Test
+    void unfinishedSuitesOfAFinishedChainCountAsNeverRun() {
+        TcModel.Build queued = new TcModel.Build(9393100L, null, "queued", "pull/13583/head", "QueuedSuite", null,
+            CHAIN_QUEUED, null, null, null, null, new TcModel.BuildType("QueuedSuite", "Queued Suite"), null, null,
+            null, null, null, null);
+        TcModel.Build stillRunning = new TcModel.Build(9393101L, "SUCCESS", "running", "pull/13583/head", "RunningSuite",
+            null, CHAIN_QUEUED, null, null, null, null, new TcModel.BuildType("RunningSuite", "Running Suite"), null,
+            null, null, null, null, null);
+        when(tc.getBuildWithDeps(TOK, CHAIN)).thenReturn(chainBuild("UNKNOWN", List.of(queued, stillRunning)));
+        SuiteBaseline baseline = mock(SuiteBaseline.class);
+        when(baseline.counts(anyString())).thenReturn(Map.of());
+
+        ChainCollector.Chain chain = new ChainCollector(tc, baseline)
+            .collectForBuild(TOK, 13583, CHAIN, Executors.newSingleThreadExecutor());
+
+        assertThat(chain.cancelledSuites()).extracting(CancelledSuite::suite)
+            .containsExactly("QueuedSuite", "RunningSuite");
+        assertThat(chain.interrupted()).isTrue();
+    }
+
+    @Test
+    void aCancelledSuiteNeitherClosesItselfNorClosesOnAnUncollectedZeroTestError() {
+        when(tc.finishedBuildsSince(eq(TOK), eq(PR), anyString())).thenReturn(List.of(
+            run(9392010L, CANCELLED.get(0), "UNKNOWN", 0),
+            run(9392501L, CANCELLED.get(1), "ERROR", 0)));
+
+        AnalysisResult r = analyze();
+
+        assertThat(r.cancelledSuites()).extracting(CancelledSuite::suite).containsExactlyElementsOf(CANCELLED);
+        assertThat(Caveats.proven(r)).isFalse();
+    }
+
+    @Test
     void nothingCancelledCostsNoRequest() {
         ChainCollector chains = mock(ChainCollector.class);
         when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));

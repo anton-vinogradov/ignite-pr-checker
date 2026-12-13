@@ -3525,10 +3525,10 @@ public class StandingVisas implements SnapshotCache {
      * does not say.
      */
     private String visaText(int pr, AnalysisResult res, PendingCommits.Ahead ahead, String sha) {
-        Integer commitsAhead = ahead == null ? null : Math.max(ahead.commits(), 1);
+        Integer commitsAhead = ahead == null ? null : ahead.unknown() ? -1 : Math.max(ahead.commits(), 1);
         String body = visas.compose(pr, res, commitsAhead, sha);
 
-        return ahead == null ? body : body + "\n\n_" + revisions(res, ahead, "{{", "}}") + "_";
+        return ahead == null || ahead.unknown() ? body : body + "\n\n_" + revisions(res, ahead, "{{", "}}") + "_";
     }
 
     /**
@@ -3537,10 +3537,10 @@ public class StandingVisas implements SnapshotCache {
      */
     private String commentText(int pr, AnalysisResult res, PendingCommits.Ahead ahead, String sha,
         boolean showSettingsHint) {
-        Integer commitsAhead = ahead == null ? null : Math.max(ahead.commits(), 1);
+        Integer commitsAhead = ahead == null ? null : ahead.unknown() ? -1 : Math.max(ahead.commits(), 1);
         String md = visas.composeMarkdown(pr, res, commitsAhead, sha, showSettingsHint);
 
-        return ahead == null ? md : md + "\n\n_" + revisions(res, ahead, "`", "`") + "_";
+        return ahead == null || ahead.unknown() ? md : md + "\n\n_" + revisions(res, ahead, "`", "`") + "_";
     }
 
     /**

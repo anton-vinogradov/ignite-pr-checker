@@ -91,7 +91,8 @@ class SettlingBannerTest {
 
         assertThat(out.get("waiting").asText()).contains("TeamCity errors", "retrying", "~1m")
             .startsWith("Preliminary verdict — wait").doesNotContain("Final verdict.");
-        assertThat(out.get("after").asText()).startsWith("Final verdict.");
+        assertThat(out.get("after").asText()).startsWith("Final verdict.")
+            .contains("TeamCity errors left part of the analysis unchecked.");
     }
 
     /** Given an early auto re-run, the still-running chain and queued repeat are both named. */

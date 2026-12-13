@@ -23,10 +23,12 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -475,11 +477,34 @@ public class BlockerAnalyzer {
             Map<String, TcModel.Build> bySuite = tc.chainSuiteRuns(token, chain.baselineBuildId(), targetBranch).stream()
                 .filter(run -> run.buildTypeId() != null)
                 .collect(Collectors.toMap(TcModel.Build::buildTypeId, run -> run, (a, b) -> a.id() > b.id() ? a : b));
-            matching = result.brokenSuites().stream().filter(s -> MasterSuites.sameFailure(s, bySuite.get(s.suite())))
+            matching = result.brokenSuites().stream()
+                .filter(s -> sameFailureOnTarget(token, s, bySuite.get(s.suite()), targetBranch, chain.baselineAt()))
                 .map(BrokenSuite::suite).collect(Collectors.toSet());
         }
         return result.withBaseline(targetBranch, chain.missingBaselineSuites(), matching, chain.baselineAt(),
             chain.baselineBuildId(), read.fingerprint(chain));
+    }
+
+    private boolean sameFailureOnTarget(String token, BrokenSuite suite, TcModel.Build baselineRun, String targetBranch,
+        long cutoff) {
+        if (!MasterSuites.sameFailure(suite, baselineRun))
+            return false;
+        boolean exitCodeOnly = MasterSuites.exitCodeOnly(suite);
+        try {
+            List<TcModel.Build> recent = tc.latestBaseSuiteRuns(token, suite.suite(), targetBranch, cutoff,
+                exitCodeOnly ? 2 : 1);
+            if (!recent.isEmpty() && recent.get(0).id() > baselineRun.id()
+                && !MasterSuites.sameFailure(suite, recent.get(0)))
+                return false;
+            if (exitCodeOnly) {
+                return recent.size() >= 2 && MasterSuites.sameFailure(suite, recent.get(0))
+                    && MasterSuites.sameFailure(suite, recent.get(1));
+            }
+            return true;
+        }
+        catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** The caller already looked up the latest finished, non-cancelled chain in TeamCity. */
@@ -745,7 +770,7 @@ public class BlockerAnalyzer {
             return false;
         List<String> types = s.problemTypes();
         if (!types.contains("TC_EXIT_CODE") || types.contains("TC_EXECUTION_TIMEOUT") || types.contains("TC_JVM_CRASH")
-            || types.contains("TC_OOM"))
+            || types.contains("TC_OOME") || types.contains("TC_OOM"))
             return false;
 
         return BrokenGroup.nameOf(s.suiteName(), s.suite()).startsWith("Build")
@@ -823,8 +848,8 @@ public class BlockerAnalyzer {
                 .thenComparingLong(TcModel.Build::id).reversed()).toList();
         ChainCollector.LaterRuns later = new ChainCollector.LaterRuns(
             byStart.stream().filter(b -> cfg.runAllBuildType().equals(b.buildTypeId())).limit(3).toList(),
-            byStart.stream().filter(b -> "FAILURE".equals(b.status()) && b.canceledInfo() == null
-                && TcDates.epochSeconds(b.startDate()) >= queuedAt).limit(100).toList());
+            byStart.stream().filter(b -> ChainCollector.failedStatus(b)
+                && TcDates.epochSeconds(b.startDate()) >= queuedAt).limit(1000).toList());
         Map<FailedTest, List<TcModel.TestOccurrence>> runs = new ConcurrentHashMap<>();
         Function<FailedTest, List<TcModel.TestOccurrence>> prRuns = test -> runs.computeIfAbsent(test,
             t -> tc.prBranchRuns(token, pr, t.testId(), t.suite(), evidenceAt).stream()
@@ -911,6 +936,7 @@ public class BlockerAnalyzer {
             (blamed.contains(s.suite()) ? chainBroken : unstable).add(s);
 
         List<ShrunkSuite> shortReruns = new ArrayList<>();
+        noteShortPassingReruns(suites, chain, filtered, chainBroken, shortReruns, failedLookups, subject.read());
         List<BrokenSuite> broken = withoutHealed(suites, chainBroken, shortReruns, failedLookups, subject.read());
         List<BrokenSuite> stillUnstable = withoutFullPass(suites, unstable, failedLookups, subject.read());
         List<CancelledSuite> cancelled = notRunSince(suites, chain, broken, shortReruns, failedLookups, subject.read());
@@ -919,6 +945,47 @@ public class BlockerAnalyzer {
 
         return new Judged(blockers, watch, filtered, unverified, broken, stillUnstable, cancelled, shrunk,
             subject.read(), failedLookups);
+    }
+
+    /**
+     * A failed test cleared by a newer passing suite run (PASSED_LATER) leaves its suite out of broken, cancelled and
+     * chain-shrunk lists when the chain's own run of the suite was full. Check the passing re-run's test count too, so
+     * a single-test (-Dtest) green re-run cannot clear a blocker into a clean verdict.
+     */
+    private void noteShortPassingReruns(SuiteRuns suites, ChainCollector.Chain chain, List<TestVerdict> filtered,
+        List<BrokenSuite> chainBroken, List<ShrunkSuite> shortReruns, FailedLookups failedLookups, RunsRead read) {
+        if (filtered.isEmpty() || chain.baselineCounts().isEmpty())
+            return;
+
+        Set<String> checked = new HashSet<>();
+        chainBroken.forEach(s -> checked.add(s.suite()));
+        chain.cancelledSuites().forEach(s -> checked.add(s.suite()));
+        chain.shrunkSuites().forEach(s -> checked.add(s.suite()));
+
+        Map<String, Long> chainBuildBySuite = new HashMap<>();
+        for (FailedTest ft : chain.failedTests())
+            chainBuildBySuite.merge(ft.suite(), ft.suiteBuildId(), Math::min);
+
+        for (TestVerdict v : filtered) {
+            if (v.filterReason() != FilterReason.PASSED_LATER || v.suite() == null || !checked.add(v.suite()))
+                continue;
+            int baseline = chain.baselineCounts().getOrDefault(v.suite(), 0);
+            if (baseline < ChainCollector.SHRINK_MIN_BASELINE)
+                continue;
+            try {
+                Optional<TcModel.Build> last = suites.latest().apply(v.suite());
+                long chainRunId = chainBuildBySuite.getOrDefault(v.suite(), 0L);
+                if (last.isPresent() && last.get().id() > chainRunId && "SUCCESS".equals(last.get().status())) {
+                    read.note(v.suite(), v.suiteName(), last.get());
+                    int tests = last.get().testOccurrences() == null ? 0 : last.get().testOccurrences().count();
+                    if (!ChainCollector.isFullRun(tests, baseline))
+                        shortReruns.add(ChainCollector.shrunk(v.suite(), v.suiteName(), last.get().id(), tests, baseline));
+                }
+            }
+            catch (RuntimeException e) {
+                failedLookups.add("latest run of " + v.suite(), e);
+            }
+        }
     }
 
     /**
@@ -949,7 +1016,7 @@ public class BlockerAnalyzer {
             : chains.collectForSuiteRun(token, run, rerun);
         // The PHP client's PR branch is named as Ignite's are, pull/N/head: its runs are not those of another PR.
         Subject subject = new Subject(("pull/" + prNumber + "/head").equals(branch) ? prNumber : 0,
-            suite.failedTests().isEmpty() ? t -> List.of() : clientRuns(token, branch, run), true);
+            suite.failedTests().isEmpty() ? t -> List.of() : clientRuns(token, branch, run, rerun), true);
         FailedLookups failedLookups = new FailedLookups();
         List<Classified> classified = Parallel.run(bgPool, suite.failedTests().stream()
             .<Callable<Classified>>map(t -> () -> classify(token, subject, t, failedLookups)).toList());
@@ -990,6 +1057,8 @@ public class BlockerAnalyzer {
         Map<String, Integer> masterCounts = tc.masterSuiteStats(token, project.suite()).counts();
         ChainCollector.Chain chain = chains.collectForCompositeRun(token, run, rerun, masterCounts,
             project.igniteSuite(), bgPool);
+        String igniteCommit = compositeIgniteCommit(rerun != null ? rerun : run, project.igniteSuite());
+        Map<String, TcModel.TestOccurrence> latestOccurrences = new ConcurrentHashMap<>();
         Subject subject = new Subject(prNumber, test -> {
             List<TcModel.TestOccurrence> runs = tc.branchRuns(token, branch, test.testId(), test.suite(), true);
             boolean missingDependency = runs.stream().anyMatch(o -> {
@@ -1008,8 +1077,14 @@ public class BlockerAnalyzer {
             });
             if (missingDependency)
                 throw new IllegalStateException("TeamCity did not name both project commits for " + test.suite());
+            List<TcModel.TestOccurrence> decided = withResult(runs);
+            if (!decided.isEmpty() && test.suite() != null) {
+                latestOccurrences.merge(test.suite(), decided.get(decided.size() - 1),
+                    (a, b) -> a.build().id() >= b.build().id() ? a : b);
+            }
             return runs;
         }, true, "/");
+        chain.newerRuns().forEach(subject.read()::note);
         FailedLookups failedLookups = new FailedLookups();
         List<Classified> classified = Parallel.run(bgPool, chain.failedTests().stream()
             .<Callable<Classified>>map(test -> () -> classify(token, subject, test, failedLookups)).toList());
@@ -1025,23 +1100,59 @@ public class BlockerAnalyzer {
                 .anyMatch(test -> suite.suite().equals(test.suite()));
             (blamed ? broken : unstable).add(suite);
         }
+        if (igniteCommit != null && chain.revision() != null) {
+            latestOccurrences.forEach((suite, occ) -> {
+                String own = firstRevision(occ.build().revisions());
+                String depIgnite = dependencyRootCommit(occ.build().snapshotDependencies(), project.igniteVcsRoot());
+                if (chain.revision().equalsIgnoreCase(own) && depIgnite != null
+                    && !igniteCommit.equalsIgnoreCase(depIgnite)) {
+                    String name = occ.build().buildType() != null && occ.build().buildType().name() != null
+                        ? occ.build().buildType().name() : suite;
+                    subject.read().note(new RunRef(suite, name, occ.build().id(), depIgnite));
+                }
+            });
+        }
         long now = System.currentTimeMillis();
         return new AnalysisResult(prNumber, buildId, branch, now, blockers, watch, filtered, broken,
             chain.shrunkSuites(), chain.suitesRan(), chain.suitesReused(), chain.interrupted(), chain.canceledSuites(),
             false, 0, chain.queuedAt(), chain.startedAt(), chain.finishedAt(), 0, unstable,
-            chain.cancelledSuites(), unverified, failedLookups.count() == 0 ? 0 : now, chain.revision(), 0);
+            chain.cancelledSuites(), unverified, failedLookups.count() == 0 ? 0 : now, chain.revision(), 0,
+            subject.read().otherThan(chain.revision()), List.of());
+    }
+
+    private static String compositeIgniteCommit(TcModel.Build composite, String igniteSuite) {
+        if (composite.snapshotDependencies() == null || composite.snapshotDependencies().build() == null)
+            return null;
+        return composite.snapshotDependencies().build().stream()
+            .flatMap(b -> Stream.concat(Stream.of(b), b.snapshotDependencies() == null
+                || b.snapshotDependencies().build() == null ? Stream.empty() : b.snapshotDependencies().build().stream()))
+            .filter(b -> igniteSuite.equals(b.buildTypeId()))
+            .map(ChainCollector::revisionOf)
+            .filter(Objects::nonNull)
+            .findFirst().orElse(null);
+    }
+
+    private static String dependencyRootCommit(TcModel.RootedBuilds dependencies, String vcsRoot) {
+        if (dependencies == null || dependencies.build() == null)
+            return null;
+        return dependencies.build().stream().flatMap(b -> b.allRevisions().stream())
+            .filter(r -> r.vcsRootInstance() != null && vcsRoot.equals(r.vcsRootInstance().vcsRootId()))
+            .map(TcModel.RootedRevision::version)
+            .filter(Objects::nonNull)
+            .findFirst().orElse(null);
     }
 
     /**
      * The runs of each failed test of {@code run} on its branch of the Python thin client, oldest first: only those
-     * that tested the client at one of their own commits (see {@link #testedItsCommit}). One request lists the
+     * that tested the client at one of their own commits (see {@link #testedItsCommit}), and past {@code run} (or its
+     * {@code rerun}) only those on the exact same commits. One request lists the
      * suite's builds on the branch. While the list is the one the last try of this run's verdict read, the runs that
      * try read are reused. A verdict TeamCity errors left incomplete is tried again every few minutes while ci2 fails,
      * and asking again for the runs of every failed test would add one request per test each time. When the list
      * fails, every test is left unchecked.
      */
     private Function<FailedTest, List<TcModel.TestOccurrence>> clientRuns(String token, String branch,
-        TcModel.Build run) {
+        TcModel.Build run, TcModel.Build rerun) {
         Map<Long, String> checkouts;
         try {
             checkouts = tc.finishedRunsParameter(token, run.buildTypeId(), branch, TcModel.OVERRIDDEN_BRANCH);
@@ -1052,15 +1163,20 @@ public class BlockerAnalyzer {
             };
         }
 
-        KeptRuns kept = keptRuns.peek(run.id()).filter(k -> k.builds().equals(checkouts.keySet()))
+        long newestId = rerun == null ? run.id() : Math.max(run.id(), rerun.id());
+        String pinnedCode = everyRevision((rerun != null && rerun.revisions() != null ? rerun : run).revisions());
+        KeptRuns kept = keptRuns.peek(newestId).filter(k -> k.builds().equals(checkouts.keySet()))
             .orElseGet(() -> new KeptRuns(Set.copyOf(checkouts.keySet()), new ConcurrentHashMap<>()));
-        keptRuns.put(run.id(), kept);
+        keptRuns.put(newestId, kept);
 
         return t -> {
             List<TcModel.TestOccurrence> runs = kept.runs().get(t.testId());
             if (runs == null) {
                 runs = tc.branchRuns(token, branch, t.testId(), t.suite()).stream()
-                    .filter(o -> testedItsCommit(o.build(), checkouts)).toList();
+                    .filter(o -> testedItsCommit(o.build(), checkouts)
+                        && (o.build().id() <= newestId
+                            || pinnedCode != null && pinnedCode.equals(everyRevision(o.build().revisions()))))
+                    .toList();
                 kept.runs().put(t.testId(), runs);
             }
 
@@ -1227,14 +1343,19 @@ public class BlockerAnalyzer {
             List<CancelledSuite> open = new ArrayList<>();
             for (CancelledSuite c : chain.cancelledSuites()) {
                 TcModel.Build run = newestRuns.get(c.suite());
-                if (run == null || run.id() < c.suiteBuildId()) {
+                if (run == null || run.id() <= c.suiteBuildId()) {
+                    open.add(c);
+                    continue;
+                }
+
+                int tests = run.testOccurrences() == null ? 0 : run.testOccurrences().count();
+                boolean brokeSince = broken.stream().anyMatch(b -> b.suite().equals(c.suite()));
+                if (!"SUCCESS".equals(run.status()) && !brokeSince && tests == 0) {
                     open.add(c);
                     continue;
                 }
 
                 read.note(c.suite(), c.suiteName(), run);
-                int tests = run.testOccurrences() == null ? 0 : run.testOccurrences().count();
-                boolean brokeSince = broken.stream().anyMatch(b -> b.suite().equals(c.suite()));
                 if (!brokeSince && !ChainCollector.isFullRun(tests, c.baseline()))
                     shortReruns.add(ChainCollector.shrunk(c.suite(), c.suiteName(), run.id(), tests, c.baseline()));
             }
@@ -1262,7 +1383,7 @@ public class BlockerAnalyzer {
 
     private Classified classify(String token, Subject subject, FailedTest t, FailedLookups failedLookups) {
         try {
-            return new Classified(classifyVerified(token, subject, t, failedLookups), true);
+            return new Classified(classifyVerified(token, subject, t), true);
         }
         catch (RuntimeException e) {
             // A transient TeamCity error for one test must not fail the whole analysis (Parallel.run would
@@ -1290,7 +1411,7 @@ public class BlockerAnalyzer {
                 () -> RunHistory.ofMaster(tc.getBaseBranchHistory(token, t.testId(), t.suite(), branch)));
     }
 
-    private TestVerdict classifyVerified(String token, Subject subject, FailedTest t, FailedLookups failedLookups) {
+    private TestVerdict classifyVerified(String token, Subject subject, FailedTest t) {
         RunHistory master = baseHistory(token, subject, t);
         boolean release = !TcClient.isMaster(subject.targetBranch());
         String base = release ? subject.targetBranch() : "master";
@@ -1352,7 +1473,7 @@ public class BlockerAnalyzer {
             reason = "rare on " + base + ": fails " + h.fails() + "/" + h.runs() + onJdk + ", passed the last "
                 + h.greenStreak();
         else {
-            scaleOnlyBar = release ? null : scaleOnlyOnMaster(token, subject, t, master, env, h, failedLookups);
+            scaleOnlyBar = release ? null : scaleOnlyOnMaster(token, subject, t, master, env, h);
             if (scaleOnlyBar == null)
                 return filtered(t, lastRun, h.masterFailure(), preExisting, branchRuns, 0);
 
@@ -1457,18 +1578,11 @@ public class BlockerAnalyzer {
      * 95 runs in PRs at 0.1. A comparison with master alone would miss a regression at 0.1.
      */
     private HistoryStats scaleOnlyOnMaster(String token, Subject subject, FailedTest t, RunHistory master,
-        RunEnv env, HistoryStats h, FailedLookups failedLookups) {
+        RunEnv env, HistoryStats h) {
         if (masterScaleOfFailures(master, env, h) == null)
             return null;
 
-        HistoryStats others;
-        try {
-            others = otherPrs(token, subject, t, env);
-        }
-        catch (RuntimeException e) {
-            failedLookups.add("other PRs' runs of " + t.name(), e);
-            return null;
-        }
+        HistoryStats others = otherPrs(token, subject, t, env);
         if (others.runs() < MIN_OTHER_PR_RUNS || others.failingPrs() >= OTHER_PR_FAILURE_THRESHOLD)
             return null;
 

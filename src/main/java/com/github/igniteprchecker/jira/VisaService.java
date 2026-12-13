@@ -194,14 +194,22 @@ public class VisaService {
         Found found = found(ink, r, broken);
         // A mixed run says of itself which commits it tested: its suites may have run on the PR's head.
         boolean old = r.otherCodeRuns().isEmpty() && commitsAhead != null && commitsAhead > 0;
+        boolean unknownHead = r.otherCodeRuns().isEmpty() && commitsAhead != null && commitsAhead < 0;
 
         List<String> blocks = new ArrayList<>();
         if (old) {
             blocks.add(head(ink, pr, page, "⏩", "(!)", "Outdated: " + count(commitsAhead, "commit") + " pushed since this run"));
             blocks.add("Of the code it tested: " + found.text() + ".");
         }
-        else
+        else if (unknownHead && Caveats.standing(r, commitsAhead) == Caveats.Standing.UNKNOWN_CODE) {
+            blocks.add(head(ink, pr, page, "🔎", "(?)", "No blockers on tested commit (PR head not verified)"));
+            blocks.add("Could not verify whether new commits were pushed since this run.");
+        }
+        else {
             blocks.add(head(ink, pr, page, found.icon(), found.wikiIcon(), found.text()));
+            if (unknownHead)
+                blocks.add("Could not verify whether new commits were pushed since this run.");
+        }
 
         for (BrokenGroup g : broken.roots()) {
             String lines = rootLines(ink, g, Caveats.comparisonBranch(r));
@@ -224,6 +232,8 @@ public class VisaService {
             blocks.add(under(found.said() == Said.UNVERIFIED ? null : count(r.unverified().size(), "failed test")
                 + " could not be checked (TeamCity errors)", list(ink, tests, r.unverified(), false)));
         }
+        else if (r.incompleteSince() > 0 && found.said() != Said.UNVERIFIED)
+            blocks.add("TeamCity errors prevented verifying part of this run.");
         if (!broken.rerun().isEmpty()) {
             blocks.add(under(found.said() == Said.RERUN ? null : count(broken.rerun().size(), "suite")
                 + " gave no result", suiteLines(ink, broken, broken.rerun())));
@@ -337,6 +347,10 @@ public class VisaService {
             return new Found("⚠️", "(!)", said + count(r.unverified().size(), "failed test")
                 + " could not be checked", Said.UNVERIFIED);
         }
+        if (r.incompleteSince() > 0) {
+            return new Found("⚠️", "(!)", said + "TeamCity errors prevented verifying part of this run",
+                Said.UNVERIFIED);
+        }
         if (!r.missingBaselineSuites().isEmpty())
             return new Found("⚠️", "(!)", "No blockers found, comparison incomplete", Said.NOTHING);
         if (!r.otherCodeRuns().isEmpty())
@@ -397,7 +411,7 @@ public class VisaService {
             return "run RunAll again to cover the suites that never ran.";
         if (!r.shrunkSuites().isEmpty())
             return "find out why they ran fewer tests: a test that never ran can't fail.";
-        if (!r.unverified().isEmpty())
+        if (!r.unverified().isEmpty() || r.incompleteSince() > 0)
             return "ask for the verdict again later, with ↻ on the checker's page.";
         if (!r.otherCodeRuns().isEmpty())
             return "run RunAll on the PR's head.";

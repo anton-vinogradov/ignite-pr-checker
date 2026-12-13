@@ -21,6 +21,9 @@ import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.config.TeamcityProperties;
+import com.github.igniteprchecker.jira.ClientVerdict;
+import com.github.igniteprchecker.jira.VisaService;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.dto.TcModel;
 import java.util.Collections;
@@ -159,6 +162,35 @@ class IncompleteResultTest {
         assertThat(r.shrunkSuites()).extracting(ShrunkSuite::suite).containsExactly(CACHE1);
         assertThat(r.unverified()).isEmpty();
         assertThat(r.incompleteSince()).isPositive();
+    }
+
+    /** An unstable suite lookup failure leaves unverified empty while incompleteSince > 0: it still blocks CLEAN. */
+    @Test
+    void anIncompleteResultWithNoUncheckedTestsStaysUnproven() {
+        BrokenSuite crashNote = new BrokenSuite(CACHE1, 9391901L, "Cache 1", List.of("JVM crash / out of memory"),
+            298, 300);
+        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
+            "pull/13654/head", List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 100, 100, 200,
+            List.of(crashNote), List.of()));
+        when(tc.latestSuiteRun(TOK, PR, CACHE1)).thenThrow(badGateway());
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+        VisaService visas = new VisaService(new TeamcityProperties("https://ci2/"), "https://checker");
+        String clientMd = ClientVerdict.markdown("https://ci2/", "alice",
+            new ClientVerdict.Run(CHAIN, "Cache 1", "apache/ignite", "1".repeat(40),
+                "apache/ignite-python-thin-client", 69, "2".repeat(40)), r);
+
+        assertThat(r.unverified()).isEmpty();
+        assertThat(r.brokenSuites()).isEmpty();
+        assertThat(r.incompleteSince()).isPositive();
+        assertThat(Caveats.standing(r, null)).isEqualTo(Caveats.Standing.UNPROVEN);
+        assertThat(Caveats.onPage(r)).containsExactly("TeamCity errors prevented verifying part of this run");
+        assertThat(Caveats.keyOf(r)).containsExactly("TeamCity errors prevented verifying part of this run");
+        assertThat(visas.composeMarkdown(PR, r)).doesNotContain("✅")
+            .contains("TeamCity errors prevented verifying part of this run")
+            .contains("ask for the verdict again later");
+        assertThat(clientMd).doesNotContain("✅")
+            .contains("TeamCity errors prevented verifying part of this run");
     }
 
     @Test

@@ -237,10 +237,12 @@ public class ClientVerdicts {
         if (checkout != null && revisions.stream().noneMatch(r -> checkout.equals(r.version())))
             return null;
 
-        String client = checkout != null ? checkout : commitOf(revisions, spec.clientVcsRoot(), spec.composite());
-        String ignite = commitOf(revisions, spec.igniteVcsRoot(), spec.composite());
-        if (spec.composite() && (client == null || !client.matches("[0-9a-f]{40}")
-            || ignite == null || !ignite.matches("[0-9a-f]{40}")))
+        String client = checkout != null ? checkout : commitOf(revisions, spec.clientVcsRoot(), true);
+        boolean hasIgniteRoot = revisions.stream().anyMatch(r -> r.vcsRootInstance() != null
+            && spec.igniteVcsRoot().equals(r.vcsRootInstance().vcsRootId()));
+        String ignite = commitOf(revisions, spec.igniteVcsRoot(), true);
+        if (client == null || !client.matches("[0-9a-f]{40}")
+            || (spec.composite() || hasIgniteRoot) && (ignite == null || !ignite.matches("[0-9a-f]{40}")))
             return null;
         String name = b.buildType() == null || b.buildType().name() == null ? spec.suiteLabel() : b.buildType().name();
         String starter = b.triggered() == null || b.triggered().user() == null ? null

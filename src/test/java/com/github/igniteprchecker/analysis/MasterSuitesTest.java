@@ -480,22 +480,33 @@ class MasterSuitesTest {
      */
     @ParameterizedTest
     @ValueSource(strings = {"same", "no-master", "master-fine", "different-kind", "no-types", "artifacts",
+        "compile-error", "code-error", "exit-code", "exit-code-twice",
         "partial", "unknown-kind", "upstream", "blocker", "watch", "interrupted", "shrunk", "unchecked", "running",
-        "mixed", "no-broken"})
+        "mixed", "no-broken", "incomplete"})
     void thePageMarksOnlyGapsExplainedByMaster(String scenario) {
+        String masterProblem = switch (scenario) {
+            case "unknown-kind" -> "UNRECOGNIZED_MASTER";
+            case "compile-error" -> "TC_COMPILATION_ERROR";
+            case "exit-code", "exit-code-twice" -> "TC_EXIT_CODE";
+            default -> "TC_EXECUTION_TIMEOUT";
+        };
+        if (scenario.equals("exit-code-twice"))
+            ci.chain(100, failed(10, CACHE, 0, 0, 0, masterProblem));
         ci.chain(101, scenario.equals("master-fine") ? ok(11, CACHE, 1)
-            : failed(11, CACHE, 1, 0, 0, scenario.equals("unknown-kind") ? "UNRECOGNIZED_MASTER" : "TC_EXECUTION_TIMEOUT"));
+            : failed(11, CACHE, 1, 0, 0, masterProblem));
         MasterSuites masters = suites(100);
         if (!scenario.equals("no-master"))
             masters.scan();
         List<String> types = switch (scenario) {
-            case "different-kind" -> List.of("TC_EXIT_CODE");
+            case "different-kind", "exit-code", "exit-code-twice" -> List.of("TC_EXIT_CODE");
+            case "compile-error" -> List.of("TC_COMPILATION_ERROR", "TC_EXIT_CODE");
             case "no-types" -> List.of();
             case "unknown-kind" -> List.of("UNRECOGNIZED_PR");
             case "artifacts" -> List.of("TC_EXECUTION_TIMEOUT", "ARTIFACT_DEPENDENCY_ERROR");
             default -> List.of("TC_EXECUTION_TIMEOUT", "TC_EXIT_CODE");
         };
-        BrokenSuite broken = new BrokenSuite(CACHE, 9000, "Cache 1", List.of("execution timeout"), 0, 100, types, null);
+        BrokenSuite raw = new BrokenSuite(CACHE, 9000, "Cache 1", List.of("execution timeout"), 0, 100, types, null);
+        BrokenSuite broken = scenario.equals("code-error") ? raw.withCodeError() : raw;
         verdict(13854, 1, List.of(broken), List.of());
         ObjectNode data = mapper.valueToTree(cache.peekResult(13854).orElseThrow());
         switch (scenario) {
@@ -519,6 +530,7 @@ class MasterSuitesTest {
                     new RunRef(CACHE, "Cache 1", 9002, "2".repeat(40))));
             }
             case "no-broken" -> data.putArray("brokenSuites");
+            case "incomplete" -> data.put("incompleteSince", System.currentTimeMillis());
             default -> { }
         }
         AnalysisResult result = mapper.treeToValue(data, AnalysisResult.class);
@@ -528,10 +540,11 @@ class MasterSuitesTest {
         AnalyzeController controller = new AnalyzeController(analyzer, mock(RunDeltaStore.class),
             mock(PendingCommits.class), mock(PrHeads.class), masters);
 
+        boolean expectedSame = scenario.equals("same") || scenario.equals("exit-code-twice");
         for (var response : List.of(controller.analyze(13854, "token"), controller.refresh(13854, "token"))) {
             JsonNode served = mapper.valueToTree(response.getBody());
-            assertThat(served.get("onlyMasterFailures").asBoolean()).isEqualTo(scenario.equals("same"));
-            if (scenario.equals("same")) {
+            assertThat(served.get("onlyMasterFailures").asBoolean()).isEqualTo(expectedSame);
+            if (expectedSame) {
                 assertThat(served.get("standing").asText()).isEqualTo("UNPROVEN");
                 assertThat(served.get("caveats")).hasSize(1);
             }
@@ -541,6 +554,76 @@ class MasterSuitesTest {
                 "https://checker.example", new GithubProperties(null, null, null), null, masters);
             assertThat(visas.composeMarkdown(13854, result)).contains("same as on master:")
                 .contains("**Next:** nothing to do for this PR.");
+        }
+    }
+
+    @Test
+    void aStandalonePassingMasterRunPreventsTargetExcuse() {
+        TcClient mockTc = mock(TcClient.class);
+        ChainCollector mockChains = mock(ChainCollector.class);
+        BrokenSuite timedOut = new BrokenSuite(CACHE, 9050, "Cache 1", List.of("execution timeout"), 0, 100,
+            List.of("TC_EXECUTION_TIMEOUT", "TC_EXIT_CODE"), null);
+        long cutoff = at(5);
+        when(mockChains.findBuildId("token", 13854)).thenReturn(Optional.of(9100L));
+        when(mockChains.collectForBuild(org.mockito.ArgumentMatchers.eq("token"), org.mockito.ArgumentMatchers.eq(13854),
+            org.mockito.ArgumentMatchers.eq(9100L), org.mockito.ArgumentMatchers.any()))
+            .thenReturn(new ChainCollector.Chain(9100L, "pull/13854/head", List.of(), List.of(timedOut), List.of(), 1, 0,
+                false, 0, false, 0, at(3), at(4), cutoff, List.of(), List.of(), "1".repeat(40), List.of(), List.of(),
+                cutoff, 9000L));
+        TcModel.Build baselineFailed = mapper.treeToValue(failed(8900, CACHE, 2, 0, 0, "TC_EXECUTION_TIMEOUT"),
+            TcModel.Build.class);
+        TcModel.Build standalonePassed = mapper.treeToValue(ok(8950, CACHE, 3), TcModel.Build.class);
+        when(mockTc.chainSuiteRuns("token", 9000L, "master")).thenReturn(List.of(baselineFailed));
+        when(mockTc.latestBaseSuiteRuns("token", CACHE, "master", cutoff, 1))
+            .thenReturn(List.of(standalonePassed));
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            BlockerAnalyzer analyzer = new BlockerAnalyzer(mockTc, mockChains, analysis(100), pool, pool, pool,
+                cache, new RunDeltaStore(mapper));
+
+            AnalysisResult analyzed = analyzer.analyze("token", 13854).orElseThrow();
+
+            assertThat(analyzed.sameOnTarget()).isEmpty();
+            assertThat(Caveats.onlyMasterFailures(analyzed, suites(100))).isFalse();
+        }
+        finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aGenericExitCodeOnTargetRequiresTwoConsecutiveTargetFailures(boolean consecutiveOnTarget) {
+        TcClient mockTc = mock(TcClient.class);
+        ChainCollector mockChains = mock(ChainCollector.class);
+        BrokenSuite exitCode = new BrokenSuite(CACHE, 9050, "Platform .NET", List.of("non-zero exit code"), 0, 100,
+            List.of("TC_EXIT_CODE"), null);
+        long cutoff = at(5);
+        when(mockChains.findBuildId("token", 13770)).thenReturn(Optional.of(9100L));
+        when(mockChains.collectForBuild(org.mockito.ArgumentMatchers.eq("token"), org.mockito.ArgumentMatchers.eq(13770),
+            org.mockito.ArgumentMatchers.eq(9100L), org.mockito.ArgumentMatchers.any()))
+            .thenReturn(new ChainCollector.Chain(9100L, "pull/13770/head", List.of(), List.of(exitCode), List.of(), 1, 0,
+                false, 0, false, 0, at(3), at(4), cutoff, List.of(), List.of(), "1".repeat(40), List.of(), List.of(),
+                cutoff, 9000L));
+        TcModel.Build baselineFailed = mapper.treeToValue(failed(8900, CACHE, 2, 0, 0, "TC_EXIT_CODE"),
+            TcModel.Build.class);
+        TcModel.Build olderTarget = mapper.treeToValue(consecutiveOnTarget
+            ? failed(8850, CACHE, 1, 0, 0, "TC_EXIT_CODE") : ok(8850, CACHE, 1), TcModel.Build.class);
+        when(mockTc.chainSuiteRuns("token", 9000L, "master")).thenReturn(List.of(baselineFailed));
+        when(mockTc.latestBaseSuiteRuns("token", CACHE, "master", cutoff, 2))
+            .thenReturn(List.of(baselineFailed, olderTarget));
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            BlockerAnalyzer analyzer = new BlockerAnalyzer(mockTc, mockChains, analysis(100), pool, pool, pool,
+                cache, new RunDeltaStore(mapper));
+
+            AnalysisResult analyzed = analyzer.analyze("token", 13770).orElseThrow();
+
+            assertThat(analyzed.sameOnTarget().contains(CACHE)).isEqualTo(consecutiveOnTarget);
+            assertThat(Caveats.onlyMasterFailures(analyzed, suites(100))).isEqualTo(consecutiveOnTarget);
+        }
+        finally {
+            pool.shutdownNow();
         }
     }
 

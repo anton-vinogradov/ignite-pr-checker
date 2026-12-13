@@ -241,6 +241,11 @@ public final class ClientVerdict {
                 .append(" — TeamCity errors kept them from being compared with master and the branch; not counted as"
                     + " blockers.\n").append(list(ink, tcBase, r.unverified(), tests)).append('\n');
         }
+        else if (r.incompleteSince() > 0) {
+            b.append(ink.icon("❔", "(?)")).append(' ')
+                .append(ink.bold("TeamCity errors prevented verifying part of this run"))
+                .append(" — ask for the verdict again later on the checker's page.\n\n");
+        }
 
         Caveats.Standing standing = Caveats.standing(r, null);
         if (standing == Caveats.Standing.CLEAN) {
