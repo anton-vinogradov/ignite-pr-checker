@@ -145,6 +145,24 @@ class NarrationEditsTest {
         assertThat(PrCommands.readsAsCommand(body.getValue())).isFalse();
     }
 
+    @Test
+    void repeatedTeamCityErrorsNotePausedEstimateInsteadOfFreezingOldTime() {
+        when(tc.getBuildState("commands-tc", CHAIN))
+            .thenReturn(build("running", null))
+            .thenThrow(new HttpServerErrorException(HttpStatus.BAD_GATEWAY))
+            .thenThrow(new HttpServerErrorException(HttpStatus.BAD_GATEWAY));
+        when(tc.chainRemainingSeconds(eq("commands-tc"), eq(CHAIN), any())).thenReturn(4 * 3600L);
+
+        commands.updateEtas();
+        commands.updateEtas();
+        commands.updateEtas();
+
+        ArgumentCaptor<String> bodies = ArgumentCaptor.forClass(String.class);
+        verify(github, times(2)).appEdit(anyInt(), any(), eq(NARRATION), bodies.capture());
+        assertThat(bodies.getAllValues().get(0)).contains("Running — expected to finish **≈ ");
+        assertThat(bodies.getAllValues().get(1)).contains("TeamCity did not answer — finish estimate paused.");
+    }
+
     private static TcModel.Build build(String state, String status) {
         return new TcModel.Build(CHAIN, status, state, "pull/13800/head", "IgniteTests24Java8_RunAll", null, null,
             null, null, null, null, null, null, null, null, null, null, null);

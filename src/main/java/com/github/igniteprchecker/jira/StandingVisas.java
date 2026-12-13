@@ -1540,9 +1540,16 @@ public class StandingVisas implements SnapshotCache {
         }
     }
 
+    private final ConcurrentMap<Long, AnalysisResult> commandIncomplete = new ConcurrentHashMap<>();
+
     /** A fresh verdict for the commanded chain, after its automatic waves, if it is still the PR's run. */
     public Optional<AnalysisResult> commandVerdict(String token, int pr, long buildId) {
-        if (runEnd(pr, buildId).isPresent() || !latestChain(token, pr, buildId))
+        if (runEnd(pr, buildId).isPresent() || !latestChain(token, pr, buildId)) {
+            commandIncomplete.remove(buildId);
+            return Optional.empty();
+        }
+        AnalysisResult prev = commandIncomplete.get(buildId);
+        if (prev != null && analyzer.stillRetrying(prev) && !BlockerAnalyzer.retryDue(prev))
             return Optional.empty();
 
         AnalysisResult res = analyzer.analyzeAfterNow(token, pr, buildId);
@@ -1553,8 +1560,15 @@ public class StandingVisas implements SnapshotCache {
         long newer = newerRunGoing(pr, buildId, res, token);
         if (newer > buildId)
             newestSeen.merge(pr, newer, Math::max);
-        if (newer > buildId || res.live() || analyzer.stillRetrying(res) || !latestChain(token, pr, buildId))
+        if (newer > buildId || res.live() || !latestChain(token, pr, buildId)) {
+            commandIncomplete.remove(buildId);
             return Optional.empty();
+        }
+        if (analyzer.stillRetrying(res)) {
+            commandIncomplete.put(buildId, res);
+            return Optional.empty();
+        }
+        commandIncomplete.remove(buildId);
 
         return Optional.of(res);
     }
@@ -1616,6 +1630,31 @@ public class StandingVisas implements SnapshotCache {
 
         return t != null && t.buildId() == buildId ? java.util.OptionalLong.of(t.commentId())
             : java.util.OptionalLong.empty();
+    }
+
+    /** Records the PR comment that carries the updated verdict of the user's build after a manual suite wave. */
+    public void rememberVerdictComment(String username, int pr, long buildId, long commentId) {
+        if (commentId <= 0)
+            return;
+        Enrollment e = enrolled.get(username);
+        if (e == null)
+            return;
+        synchronized (commentPosts) {
+            GhThread prev = e.handled().ghThreads().get(pr);
+            List<Long> unmarked = prev != null && prev.buildId() == buildId ? prev.unmarked() : List.of();
+            e.handled().ghThreads().put(pr, GhThread.posted(buildId, commentId, unmarked));
+            keepRunComment(buildId, new RunComment(null, pr, commentId, github.commentUrl(pr, commentId), null, null));
+        }
+    }
+
+    /** The PR comment carrying the verdict of {@code buildId}, whether posted by {@code username} or on the page. */
+    public java.util.OptionalLong sharedVerdictCommentId(String username, int pr, long buildId) {
+        java.util.OptionalLong own = verdictCommentId(username, pr, buildId);
+        if (own.isPresent())
+            return own;
+        RunComment shared = runComment(null, pr, buildId);
+
+        return shared != null ? java.util.OptionalLong.of(shared.commentId()) : java.util.OptionalLong.empty();
     }
 
     /**

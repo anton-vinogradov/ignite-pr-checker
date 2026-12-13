@@ -113,7 +113,7 @@ On the master board the row of a problem suite names the same causes with tags: 
 | `flaky?` | The test failed and then passed on the same code. | Look for a race or a timing problem. |
 | `1 run` | The test ran once on this code and failed. The tag is not shown under **Not confirmed: 1 run** and **Not confirmed yet**. Both say that each test there failed its only run on this branch. | **Rerun** the suite: it confirms or clears it. |
 | `new test / no master history` | Master has no runs of the test on this JDK to compare with: a new test, or one master does not run. | Make sure the test is stable. |
-| `not in any suite` (on a test class) | Ignite's own check (GitHub Actions job Check java code, step "Run abandoned tests checks.") finds the class in no test suite, so CI never runs it. Shown in **This PR's tests**; the PR comment and the visa say it too, and the verdict stays as it is. | Add it to a test suite or mark it `@Ignore`, or switch on **Add my PR's tests that no suite runs** in ⚙. |
+| `not in any suite` (on a test class) | Ignite's own check (GitHub Actions job Check java code, step "Run abandoned tests checks.") finds the class in no test suite, so CI never runs it. Shown in **This PR's tests**; the PR comment and the visa say it too, and the verdict is not marked clean. | Add it to a test suite or mark it `@Ignore`, or switch on **Add my PR's tests that no suite runs** in ⚙. |
 | `unverified` | In older verdicts, TeamCity could not supply the counts from other PRs. Missing optional counts no longer delay the verdict. | Check the latest result. |
 | `⚖ assertion — likely a real logic failure` (in **failure ▸**) | A failed check. | Fix the code. |
 | `environment/timing — a re-run may pass` | Environment or timing trouble. | Re-run. |

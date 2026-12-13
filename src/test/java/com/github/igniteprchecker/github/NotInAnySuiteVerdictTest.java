@@ -40,15 +40,27 @@ class NotInAnySuiteVerdictTest {
         String md = visas.composeMarkdown(PR, clean(), null, null);
         String wiki = visas.compose(PR, clean(), null, null);
 
-        assertThat(md).startsWith("✅ **No blockers** · ")
+        assertThat(md).startsWith("⚠️ **No blockers found, 2 test classes are in no test suite** · ")
             .contains("\n\n⚠️ **2 test classes are in no test suite**, so CI never runs them: `SslContextReloadTest`, "
                 + "`SslRenewalTest` ([Ignite's abandoned-tests check](" + JOB + ") on `9a8b7c6`). Add each to a "
                 + "test suite or mark it `@Ignore`.\n\n<sub>");
-        assertThat(wiki).contains("(/) *No blockers*")
+        assertThat(wiki).contains("(!) *No blockers found, 2 test classes are in no test suite*")
+            .doesNotContain("(/) *No blockers*")
             .contains("\n\n(!) *2 test classes are in no test suite*, so CI never runs them: {{SslContextReloadTest}}, "
                 + "{{SslRenewalTest}} ([Ignite's abandoned-tests check|" + JOB + "] on {{9a8b7c6}}). Add each to a "
                 + "test suite or mark it {{@Ignore}}.\n\n_RunAll ");
         assertThat(PrCommands.readsAsCommand(md)).isFalse();
+    }
+
+    @Test
+    void testedCommitShaIsCheckedInsteadOfCurrentHead() {
+        String testedSha = "1111111111111111111111111111111111111111";
+        when(prTests.notInAnySuite(PR, "master", testedSha)).thenReturn(Optional.of(new AbandonedTestsCheck.Outcome(
+            State.FAILED, testedSha, JOB, null, List.of("org.apache.ignite.ssl.SslRenewalTest"), true)));
+
+        String wiki = visas.compose(PR, clean(), null, testedSha);
+
+        assertThat(wiki).contains("ignite?pr=13335&build=9389046", "1 test class is in no test suite", "on {{1111111}}");
     }
 
     @Test

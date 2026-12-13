@@ -517,4 +517,48 @@ class PublicVerdictPageTest {
             .contains("<details open><summary>Broken suites (1)</summary>")
             .contains("<details><summary>Did not run (2)</summary>");
     }
+
+    @Test
+    void brokenSuitesSharingACauseAreGroupedInGuestReports() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/public/verdict', { body: { ...saved, blockers: [], standing: 'UNPROVEN',
+                brokenSuites: [{ suiteName: 'Cache 1', suiteBuildId: 9101, reason: 'artifacts unavailable' },
+                    { suiteName: 'Cache 2', suiteBuildId: 9102, reason: 'artifacts unavailable' }] } });
+            await page.load('/ignite?pr=13575');
+            report({ text: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("text").asText()).contains("Broken suites (2)", "artifacts unavailable (2):",
+            "Cache 1, Cache 2", "Next:");
+    }
+
+    @Test
+    void unstableSuitesRenderInGuestReports() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/public/verdict', { body: { ...saved, blockers: [], standing: 'CLEAN',
+                brokenSuites: [],
+                unstableSuites: [{ suiteName: 'PDS 1', suiteBuildId: 9103,
+                    reason: "execution timeout · ran 95 of master's 100 tests" }] } });
+            await page.load('/ignite?pr=13575');
+            report({ text: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("text").asText()).contains("Crashed near the end of the run (1)", "PDS 1");
+    }
+
+    @Test
+    void clientGuestReportShowsIgniteCommitAndRerunWhileOmittingSingleSuiteCounts() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            saved.project = 'python';
+            saved.igniteSha = 'c'.repeat(40);
+            saved.rerunId = 9009;
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/python?pr=13575');
+            report({ text: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("text").asText())
+            .contains("#9001 + #9009", "Ignite master ccccccc")
+            .doesNotContain("Suites run:");
+    }
 }

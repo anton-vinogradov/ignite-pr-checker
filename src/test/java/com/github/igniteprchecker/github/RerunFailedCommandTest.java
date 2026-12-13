@@ -386,6 +386,51 @@ class RerunFailedCommandTest {
         nothingQueued("**PR commands** are off");
     }
 
+    @Test
+    void incompleteFinishWaitsForBackoffInsteadOfRecomputingEveryMinute() {
+        long now = System.currentTimeMillis();
+        AnalysisResult incomplete = new AnalysisResult(42, 100, BRANCH, now, List.of(), List.of(), List.of(),
+            List.of(), List.of(), 10, 0, false, 0, false, 0, 0, 0, 10, 0, List.of(), List.of(), List.of(),
+            now, HEAD, 0);
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("Cache"))), incomplete);
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+
+        commands.poll();
+        commands.updateEtas();
+        commands.updateEtas();
+        commands.updateEtas();
+
+        verify(analyzer, times(2)).analyzeAfterNow(TOKEN, 42, 100);
+    }
+
+    @Test
+    void rerunFailedUpdatesExistingVerdictCommentInPlace() {
+        when(github.appComment(eq(42), eq("alice"), anyString()))
+            .thenReturn(new GithubClient.PostedComment(501L, URL + 501));
+        when(github.appEdit(eq(42), eq("alice"), eq(501L), anyString())).thenReturn(true);
+        standing.rememberVerdictComment("alice", 42, 100, 501L);
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("Cache"))), verdict(List.of()));
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+
+        commands.poll();
+        commands.updateEtas();
+
+        verify(github).appComment(eq(42), eq("alice"), contains("1 of 1 queued"));
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), contains("Updated after `/rerun-failed`"));
+    }
+
+    @Test
+    void watchOnlyVerdictExplainsWhyNoSuitesWereQueued() {
+        TestVerdict watch = new TestVerdict(9L, "WatchTest.run", "Cache", 119L, "Cache", null, false, true, "", "PF", 1);
+        AnalysisResult watchOnly = new AnalysisResult(42, 100, BRANCH, 0, List.of(), List.of(watch), List.of(),
+            List.of(), List.of(), 10, 0, false, 0, false, 0, 0, 0, 10, 0, List.of(), List.of(), List.of(), 0, HEAD, 0);
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(watchOnly);
+
+        commands.poll();
+
+        nothingQueued("1 test to watch needs a suite re-run");
+    }
+
     private void nothingQueued(String reason) {
         verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
         verify(github).appComment(eq(42), eq("alice"), contains(reason));

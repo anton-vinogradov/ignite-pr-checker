@@ -155,16 +155,20 @@ public class PrTestRuns {
      * finds none, says nothing yet, or the PR adds and changes no test class.
      */
     public Optional<AbandonedTestsCheck.Outcome> notInAnySuite(int pr) {
-        return notInAnySuite(pr, "master");
+        return notInAnySuite(pr, "master", null);
     }
 
     public Optional<AbandonedTestsCheck.Outcome> notInAnySuite(int pr, String targetBranch) {
+        return notInAnySuite(pr, targetBranch, null);
+    }
+
+    public Optional<AbandonedTestsCheck.Outcome> notInAnySuite(int pr, String targetBranch, String sha) {
         try {
             if (files.get(new FileKey(pr, targetBranch), () -> github.prTestFiles(pr)).isEmpty())
                 return Optional.empty();
 
-            String head = head(pr);
-            AbandonedTestsCheck.Outcome check = head == null ? null : suites.of(head);
+            String commit = sha != null && !sha.isBlank() ? sha : head(pr);
+            AbandonedTestsCheck.Outcome check = commit == null ? null : suites.of(commit);
 
             return check != null && check.state() == PrTests.SuiteCheck.State.FAILED ? Optional.of(check)
                 : Optional.empty();

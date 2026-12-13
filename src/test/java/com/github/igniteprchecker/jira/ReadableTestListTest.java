@@ -151,7 +151,7 @@ class ReadableTestListTest {
 
         assertThat(visas.compose(PR, result(blockers), null)).contains("- Cache 9 · {{Test9.testIt}}")
             .doesNotContain("Test10")
-            .contains("… and 2 more tests in 2 classes on [the checker's page|https://checker.example/ignite?pr=13583]");
+            .contains("… and 2 more tests in 2 classes on [the checker's page|https://checker.example/ignite?pr=13583&build=9500000]");
     }
 
     /** IGNITE-28877: "[sqlTxMode=NONE]" inside {{…}} was read as a link and shown as a red error. */

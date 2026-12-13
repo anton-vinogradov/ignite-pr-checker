@@ -77,23 +77,34 @@ public class PublicVerdicts implements SnapshotCache {
     }
 
     public void remember(String project, String sha, long build, AnalysisResult r) {
+        remember(project, sha, build, r, null, null);
+    }
+
+    public void remember(String project, String sha, long build, AnalysisResult r, String igniteSha, Long rerunId) {
         if (!supports(project) || r.live() || r.finishedAt() <= 0 || r.prNumber() <= 0 || build <= 0)
             return;
 
-        keep(report(project, sha, build, r), false);
+        keep(report(project, sha, build, r, igniteSha, rerunId), false);
     }
 
     /** Builds the guest view without replacing the original when a reader compares another baseline. */
     public Report report(String project, String sha, long build, AnalysisResult r) {
+        return report(project, sha, build, r, null, null);
+    }
+
+    public Report report(String project, String sha, long build, AnalysisResult r, String igniteSha, Long rerunId) {
         boolean same = "ignite".equals(project) && r.mergedAt() == 0 && !r.brokenSuites().isEmpty()
             && Caveats.onlyMasterFailures(r, masters);
         List<BrokenGroup> groups = BrokenGroup.of(r);
         List<Item> broken = new ArrayList<>();
         List<Item> skipped = new ArrayList<>();
+        String recoveredBuild = null;
         for (BrokenGroup g : groups) {
             if (g.kind() == BrokenGroup.Kind.UPSTREAM) {
                 if (g.root() != null)
                     broken.add(new Item(g.root().suiteName(), g.root().suiteBuildId(), null, cause(g.root(), r)));
+                else if (recoveredBuild == null && g.upstream() != null)
+                    recoveredBuild = BrokenGroup.nameOf(g.upstream().name(), g.upstream().suite());
                 for (BrokenSuite s : g.suites())
                     skipped.add(new Item(s.suiteName(), s.suiteBuildId(), null, cause(s, r)));
                 for (CancelledSuite c : g.cancelled())
@@ -108,17 +119,20 @@ public class PublicVerdicts implements SnapshotCache {
             .map(c -> new Item(c.suiteName(), c.suiteBuildId(), null, null)).toList();
         boolean interrupted = Caveats.neverRan(r) > 0;
         String failedBuild = failedRootOnly(r, groups, cancelled, interrupted);
+        List<Item> unstable = r.unstableSuites().stream()
+            .map(s -> new Item(s.suiteName(), s.suiteBuildId(), null, cause(s, r))).toList();
 
         return new Report(project, r.prNumber(), build, revision(sha), r.computedAt(), r.finishedAt(),
             Caveats.standing(r, null), r.suitesRan(), r.suitesReused(), !r.otherCodeRuns().isEmpty(), interrupted,
-            same, r.incompleteSince() > 0, tests(r.blockers()), tests(r.watch()), tests(r.unverified()),
-            List.copyOf(broken),
+            same, r.incompleteSince() > 0, testsWithDoubts(r.blockers()), testsWithDoubts(r.watch()),
+            tests(r.unverified()), List.copyOf(broken),
             r.shrunkSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null,
                 shrunkReason(s, r))).toList(),
             cancelled,
-            r.filtered().stream().map(t -> test(t, filterReason(t))).toList(), TC,
+            r.filtered().stream().map(t -> test(t, filterReasonName(t))).toList(), TC,
             "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites(),
-            r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash(), r.mergedAt(), failedBuild, List.copyOf(skipped));
+            r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash(), r.mergedAt(), failedBuild, List.copyOf(skipped),
+            unstable, revision(igniteSha), rerunId != null && rerunId > 0 ? rerunId : null, recoveredBuild);
     }
 
     private static String failedRootOnly(AnalysisResult r, List<BrokenGroup> groups, List<Item> cancelled,
@@ -195,10 +209,32 @@ public class PublicVerdicts implements SnapshotCache {
         return tests.stream().map(t -> test(t, null)).toList();
     }
 
-    private static Item test(TestVerdict t, FilterReason reason) {
+    private static List<Item> testsWithDoubts(List<TestVerdict> tests) {
+        return tests.stream().map(t -> test(t, doubtReason(t))).toList();
+    }
+
+    private static String doubtReason(TestVerdict t) {
+        if (t.doubts().isEmpty())
+            return null;
+        List<String> parts = new ArrayList<>();
+        if (t.doubts().contains(TestVerdict.Doubt.ONE_RUN))
+            parts.add("1 run");
+        if (t.doubts().contains(TestVerdict.Doubt.NO_MASTER_HISTORY))
+            parts.add("no master history");
+
+        return parts.isEmpty() ? null : String.join(" · ", parts);
+    }
+
+    private static Item test(TestVerdict t, String reason) {
         String name = t.name() == null ? null : CauseClusters.AGENT_WORK_DIR.matcher(t.name()).replaceAll("");
 
-        return new Item(t.suiteName(), t.suiteBuildId(), name, reason == null ? null : reason.name());
+        return new Item(t.suiteName(), t.suiteBuildId(), name, reason);
+    }
+
+    private static String filterReasonName(TestVerdict t) {
+        FilterReason reason = filterReason(t);
+
+        return reason == null ? null : reason.name();
     }
 
     // Before the category was saved, the analysis cache still held the explanation. Never copy it to a guest
@@ -241,6 +277,19 @@ public class PublicVerdicts implements SnapshotCache {
 
     // TeamCity messages can contain checkout commands, paths and credentials. Only publish known categories.
     private static String cause(BrokenSuite s, AnalysisResult r) {
+        String target = Caveats.comparisonBranch(r);
+        String base = primaryCause(s);
+        String shortfall = s.forTarget(s.shortfall(), target);
+        if (base != null)
+            return shortfall == null ? base : base + " · " + shortfall;
+        String ran = s.forTarget(BrokenSuite.ran(s.tests(), s.baseline()), target);
+        if (ran != null)
+            return ran;
+
+        return s.tests() == 0 ? "failed without running tests" : "suite failed";
+    }
+
+    private static String primaryCause(BrokenSuite s) {
         if (s.compileError())
             return ProblemKind.COMPILATION.said();
         if (s.keptFromRunning())
@@ -256,7 +305,8 @@ public class PublicVerdicts implements SnapshotCache {
                     return p;
             }
         }
-        return s.forTarget(BrokenSuite.ran(s.tests(), s.baseline()), Caveats.comparisonBranch(r));
+
+        return null;
     }
 
     @Override public String fileName() {
@@ -286,13 +336,27 @@ public class PublicVerdicts implements SnapshotCache {
         boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch, List<Item> unverified,
         List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered, String tcBase,
         String targetBranch, List<String> missingBaselineSuites, long baselineBuildId, long baselineAt,
-        String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites) {
+        String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites, List<Item> unstableSuites,
+        String igniteSha, Long rerunId, String recoveredBuild) {
         public Report {
             // Ignite archives written before release-branch comparisons always used master.
             if (targetBranch == null && "ignite".equals(project))
                 targetBranch = "master";
             missingBaselineSuites = missingBaselineSuites == null ? List.of() : List.copyOf(missingBaselineSuites);
             skippedSuites = skippedSuites == null ? List.of() : List.copyOf(skippedSuites);
+            unstableSuites = unstableSuites == null ? List.of() : List.copyOf(unstableSuites);
+        }
+
+        public Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
+            Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
+            boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch, List<Item> unverified,
+            List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered,
+            String tcBase, String targetBranch, List<String> missingBaselineSuites, long baselineBuildId,
+            long baselineAt, String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites) {
+            this(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused, mixed,
+                interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites, shrunkSuites,
+                cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId, baselineAt,
+                prEvidenceHash, mergedAt, failedBuild, skippedSuites, List.of(), null, null, null);
         }
 
         public Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
@@ -304,14 +368,15 @@ public class PublicVerdicts implements SnapshotCache {
             this(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused, mixed,
                 interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites, shrunkSuites,
                 cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId, baselineAt,
-                prEvidenceHash, mergedAt, null, List.of());
+                prEvidenceHash, mergedAt, null, List.of(), List.of(), null, null, null);
         }
 
         private Report withRevision(String sha) {
             return new Report(project, pr, buildId, sha, computedAt, finishedAt, standing, suitesRan, suitesReused,
                 mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
                 shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
-                baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites);
+                baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
+                recoveredBuild);
         }
 
         private boolean sameBaseline(Report other) {
@@ -330,7 +395,9 @@ public class PublicVerdicts implements SnapshotCache {
                 && sameItems(blockers, replay.blockers()) && sameItems(watch, replay.watch())
                 && sameItems(unverified, replay.unverified()) && sameItems(brokenSuites, replay.brokenSuites())
                 && sameItems(shrunkSuites, replay.shrunkSuites()) && sameItems(cancelledSuites, replay.cancelledSuites())
-                && sameItems(skippedSuites, replay.skippedSuites()) && sameItems(filtered, replay.filtered())
+                && sameItems(skippedSuites, replay.skippedSuites())
+                && (unstableSuites.isEmpty() || sameItems(unstableSuites, replay.unstableSuites()))
+                && sameItems(filtered, replay.filtered())
                 && sameItems(missingBaselineSuites, replay.missingBaselineSuites());
         }
 

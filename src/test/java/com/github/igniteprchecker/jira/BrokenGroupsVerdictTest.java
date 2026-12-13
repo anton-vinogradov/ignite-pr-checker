@@ -40,7 +40,7 @@ class BrokenGroupsVerdictTest {
             .endsWith("""
             </details>
 
-            **Next:** fix the build and run RunAll again.
+            **Next:** run RunAll again (or re-run Build first to check).
 
             <sub>RunAll [9384769](https://ci2.ignite.apache.org/build/9384769) · Compared with master</sub>""" + VisaService.HELP);
         assertThat(md).doesNotContain("- > Build", "compilation error, timeout, crash", "never ran", "No blockers");
@@ -62,8 +62,9 @@ class BrokenGroupsVerdictTest {
         String wiki = visas.compose(BrokenRuns.PR_13583, BrokenRuns.buildFailed(true));
 
         assertThat(wiki).startsWith("(x) *No verdict: Build failed* — [Ignite PR Checker|https://ignite-pr-checker.is-a.dev/"
-            + "ignite?pr=13583] verdict for PR 13583\n\n- Build: compilation error\n- Did not run: ")
-            .contains("Platform .NET (Windows) and 140 more").doesNotContain("<details>", "build/9384622");
+            + "ignite?pr=13583&build=9384769] verdict for PR 13583\n\n- Build: compilation error\n- Did not run: ")
+            .contains("Platform .NET (Windows) and 140 more", "*Next:* fix the build and run RunAll again.")
+            .doesNotContain("<details>", "build/9384622");
     }
 
     @Test

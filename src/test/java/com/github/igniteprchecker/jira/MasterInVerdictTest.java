@@ -92,8 +92,8 @@ class MasterInVerdictTest {
             [1f16ac0](https://github.com/apache/ignite/pull/13860/commits/%s) · Compared with master</sub>"""
             .formatted(SHA) + VisaService.HELP);
         assertThat(visas.compose(PR, r, null, SHA))
-            .startsWith("(?) *No blockers found* — [Ignite PR Checker|https://checker.example/ignite?pr=13860] verdict "
-                + "for PR 13860\n\n3 suites gave no result, same as on master:\n"
+            .startsWith("(?) *No blockers found* — [Ignite PR Checker|https://checker.example/ignite?pr=13860&build=9505015]"
+                + " verdict for PR 13860\n\n3 suites gave no result, same as on master:\n"
                 + "- [Thin client: Node.js|https://ci2.example/build/9505101] — execution timeout · non-zero exit code\n")
             .contains("\n\n*Next:* nothing to do for this PR.\n\n_RunAll [9505015|https://ci2.example/build/9505015] · ");
     }

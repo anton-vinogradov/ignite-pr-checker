@@ -1857,6 +1857,7 @@ public class TcClient {
         List<TcModel.Build> deps = new ArrayList<>(b.snapshotDependencies().build());
         if (b.branchName() != null && !b.branchName().isBlank()) {
             Set<Long> seen = deps.stream().map(TcModel.Build::id).collect(java.util.stream.Collectors.toSet());
+            seen.add(buildId);
             try {
                 for (TcModel.Build q : queuedBuilds(token)) {
                     if (b.branchName().equals(q.branchName())

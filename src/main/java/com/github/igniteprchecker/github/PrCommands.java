@@ -146,6 +146,7 @@ public class PrCommands implements SnapshotCache {
     private final ConcurrentMap<Long, CommandRun> watching = new ConcurrentHashMap<>();
 
     private final ConcurrentMap<Long, ManualWave> manualWaves = new ConcurrentHashMap<>();
+    private final ConcurrentMap<Long, Integer> etaFailures = new ConcurrentHashMap<>();
     /**
      * The replies on what a commander lacks, by "login#pr#case", and when they went: one per person, PR and case.
      * Survives restarts, as what they lack does.
@@ -509,9 +510,50 @@ public class PrCommands implements SnapshotCache {
 
         outbox.remove("explain:" + commentId);
         // A deferred verdict may be stale by the next poll. Keep the IDs and recheck instead of saving the text.
-        String body = "@" + wave.login() + " " + outcome;
-        if (sent(new Reply("rerun-result:" + commentId, pr, wave.user(), 0, null, body, wave.queuedAt(), null)))
+        if (deliverManualWave(commentId, wave, outcome))
             manualWaves.remove(commentId, wave);
+    }
+
+    private boolean deliverManualWave(long commentId, ManualWave wave, String outcome) {
+        int pr = wave.batch().pr();
+        String body = "@" + wave.login() + " " + outcome;
+        if (!outcome.endsWith("_Updated after `/rerun-failed`._"))
+            return sent(new Reply("rerun-result:" + commentId, pr, wave.user(), 0, null, body, wave.queuedAt(), null));
+
+        try {
+            java.util.OptionalLong existing = standing.sharedVerdictCommentId(wave.user(), pr, wave.batch().run());
+            if (existing.isPresent()) {
+                try {
+                    if (github.appEdit(pr, wave.user(), existing.getAsLong(), body)) {
+                        standing.rememberVerdictComment(wave.user(), pr, wave.batch().run(), existing.getAsLong());
+                        return true;
+                    }
+                }
+                catch (org.springframework.web.client.HttpClientErrorException.NotFound ignored) {
+                    // The earlier verdict comment was deleted on GitHub; post a fresh one below.
+                }
+            }
+            GithubClient.PostedComment posted = comment(new PrRef(null, pr), wave.user(), body);
+            if (posted != null && posted.id() > 0)
+                standing.rememberVerdictComment(wave.user(), pr, wave.batch().run(), posted.id());
+
+            return true;
+        }
+        catch (GithubClient.WriteDeferred e) {
+            log.info("rerun-result:{} on PR {} waits: {}", commentId, pr, e.getMessage());
+
+            return false;
+        }
+        catch (org.springframework.web.client.HttpClientErrorException e) {
+            log.warn("rerun-result:{} on PR {} dropped: GitHub answered {}", commentId, pr, e.getStatusCode().value());
+
+            return true;
+        }
+        catch (RuntimeException e) {
+            log.warn("rerun-result:{} on PR {} failed, tried again at the next poll: {}", commentId, pr, e.toString());
+
+            return false;
+        }
     }
 
     /**
@@ -1352,12 +1394,17 @@ public class PrCommands implements SnapshotCache {
 
             long left = tc.chainRemainingSeconds(actor.get().tcToken(), run.buildId(),
                 baseline.durations(actor.get().tcToken()));
-            tellProgress(run, "queued".equalsIgnoreCase(b.state()),
-                left < 0 ? -1 : System.currentTimeMillis() / 1000 + left, actor.get().tz());
+            etaFailures.remove(run.commentId());
+            boolean isQueued = "queued".equalsIgnoreCase(b.state());
+            Optional<StandingVisas.WaveStatus> midWave = isQueued ? Optional.empty()
+                : standing.waveStatus(pr, run.buildId());
+            tellProgress(run, isQueued,
+                left < 0 ? -1 : System.currentTimeMillis() / 1000 + left, actor.get().tz(), midWave.orElse(null));
         }
         catch (RestClientResponseException e) {
             if (e.getStatusCode().value() != 404) {
                 log.warn("ETA update for PR {} failed: {}", pr, e.toString());
+                noteEtaPaused(run);
 
                 return;
             }
@@ -1366,6 +1413,27 @@ public class PrCommands implements SnapshotCache {
         }
         catch (RuntimeException e) {
             log.warn("ETA update for PR {} failed: {}", pr, e.toString());
+            noteEtaPaused(run);
+        }
+    }
+
+    private void noteEtaPaused(CommandRun run) {
+        if (run.onPage())
+            return;
+        if (standing.tcTokenRejected(run.username())) {
+            waitForToken(run);
+            return;
+        }
+        if (etaFailures.merge(run.commentId(), 1, Integer::sum) < 2)
+            return;
+        String stage = "tc-unavailable";
+        if (!worthEditing(run, stage, -1))
+            return;
+        String status = "\n⚠️ _TeamCity did not answer — finish estimate paused._";
+        synchronized (posting) {
+            CommandRun live = watching.get(run.commentId());
+            if (live != null && live.ending() == null && narrate(live, live.baseBody() + status))
+                shown.put(live.commentId(), new Shown(live.buildId(), stage, -1));
         }
     }
 
@@ -1374,13 +1442,21 @@ public class PrCommands implements SnapshotCache {
      * seconds; -1 when unknown) in the commander's time zone.
      */
     private void tellProgress(CommandRun observed, boolean queued, long finishAt, String tz) {
-        String stage = queued ? "queued" : "running";
+        tellProgress(observed, queued, finishAt, tz, null);
+    }
+
+    private void tellProgress(CommandRun observed, boolean queued, long finishAt, String tz,
+        StandingVisas.WaveStatus midWave) {
+        String stage = (queued ? "queued" : "running")
+            + (midWave == null ? "" : ":wave" + midWave.wave() + ":" + midWave.what());
         if (!worthEditing(observed, stage, finishAt))
             return;
 
         // /top may have changed the story while TeamCity calculated the estimate.
         String status = "\n⏱ _" + (queued ? "Queued" : "Running") + (finishAt < 0 ? " — no finish estimate yet._"
-            : " — expected to finish **≈ " + wallClock(finishAt, tz) + "**._");
+            : " — expected to finish **≈ " + wallClock(finishAt, tz) + "**._")
+            + (midWave == null ? ""
+                : " ♻️ _Early auto re-run **#" + midWave.wave() + "** — " + midWave.what() + "._");
         synchronized (posting) {
             CommandRun run = watching.get(observed.commentId());
             if (run != null && run.ending() == null && narrate(run, run.baseBody() + status, queued))
@@ -1401,10 +1477,12 @@ public class PrCommands implements SnapshotCache {
                 lookRun(now, actor);
             else
                 lookRerun(now, actor);
+            etaFailures.remove(run.commentId());
         }
         catch (RestClientResponseException e) {
             if (e.getStatusCode().value() != 404) {
                 log.warn("ETA update for PR {} failed: {}", run.of(), e.toString());
+                noteEtaPaused(run);
 
                 return;
             }
@@ -1413,6 +1491,7 @@ public class PrCommands implements SnapshotCache {
         }
         catch (RuntimeException e) {
             log.warn("ETA update for PR {} failed: {}", run.of(), e.toString());
+            noteEtaPaused(run);
         }
     }
 
@@ -1428,7 +1507,8 @@ public class PrCommands implements SnapshotCache {
 
         if (!"finished".equalsIgnoreCase(b.state())) {
             if (!run.onPage())
-                tellProgress(run, "queued".equalsIgnoreCase(b.state()), clientFinishAt(actor.tcToken(), b), actor.tz());
+                tellProgress(run, "queued".equalsIgnoreCase(b.state()),
+                    clientFinishAt(actor.tcToken(), client(run.repo()), b), actor.tz());
         }
         else if ("UNKNOWN".equalsIgnoreCase(b.status()))
             runCancelled(run, actor);
@@ -1470,7 +1550,7 @@ public class PrCommands implements SnapshotCache {
         TcModel.Build b = rerun.get();
         if (!"finished".equalsIgnoreCase(b.state())) {
             if (!run.onPage())
-                tellRerun(run, b, clientFinishAt(actor.tcToken(), b), actor.tz());
+                tellRerun(run, b, clientFinishAt(actor.tcToken(), client(run.repo()), b), actor.tz());
         }
         else if ("UNKNOWN".equalsIgnoreCase(b.status()))
             settleRerun(run, actor, b, ClientVerdict.Rerun.cancelled(rerunId));
@@ -1542,11 +1622,17 @@ public class PrCommands implements SnapshotCache {
      * When a run of one suite is expected to finish, epoch seconds: TeamCity's estimate, else what is left of the
      * suite's typical master duration; -1 when neither is known.
      */
-    private long clientFinishAt(String token, TcModel.Build b) {
+    private long clientFinishAt(String token, ClientSpec spec, TcModel.Build b) {
         long now = System.currentTimeMillis() / 1000;
         long estimate = TcDates.epochSeconds(b.finishEstimate());
         if (estimate > 0)
             return Math.max(estimate, now);
+
+        if (spec != null && spec.composite()) {
+            long left = tc.chainRemainingSeconds(token, b.id());
+            if (left >= 0)
+                return now + left;
+        }
 
         TcModel.RunningInfo ri = b.runningInfo();
         long elapsed = ri != null && ri.elapsedSeconds() != null ? ri.elapsedSeconds() : 0;
@@ -1662,9 +1748,12 @@ public class PrCommands implements SnapshotCache {
      * {@code rerun}: what became of the re-run queued earlier, null when none was.
      */
     private Optional<Judged> judge(CommandRun run, StandingVisas.GhActor actor, ClientVerdict.Rerun rerun) {
-        long counted = rerun != null && rerun.counted() ? rerun.buildId() : 0;
+        ClientSpec spec = client(run.repo());
+        boolean standsInComposite = spec.composite() && rerun != null && rerun.standsIn();
+        long analyzed = standsInComposite ? rerun.buildId() : run.buildId();
+        long counted = rerun != null && rerun.counted() && !standsInComposite ? rerun.buildId() : 0;
         Optional<AnalysisResult> verdict = standing.asUser(run.username(),
-            () -> clientRuns.verdict(actor.tcToken(), client(run.repo()), run.pr(), run.buildId(), counted));
+            () -> clientRuns.verdict(actor.tcToken(), spec, run.pr(), analyzed, counted));
         if (verdict.isEmpty()) {
             if (worthEditing(run, ANALYSING, -1) && narrate(run, run.baseBody() + "\n🏁 _Run finished —"
                 + " analysing; the verdict follows in a new comment._"))
@@ -2010,6 +2099,7 @@ public class PrCommands implements SnapshotCache {
         visaTries.remove(run.commentId());
         tokenWaits.remove(run.commentId());
         heldVerdicts.remove(run.commentId());
+        etaFailures.remove(run.commentId());
     }
 
     /**

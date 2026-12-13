@@ -3,7 +3,9 @@ package com.github.igniteprchecker.jira;
 import com.github.igniteprchecker.analysis.CauseClusters;
 import com.github.igniteprchecker.analysis.Caveats;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
+import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import java.util.List;
@@ -162,6 +164,8 @@ public final class ClientVerdict {
     public static String wiki(String tcBase, Run run, AnalysisResult r, Rerun rerun) {
         Ink ink = Ink.WIKI;
         long ran = ran(run, rerun);
+        String page = run.composite() && run.page() != null
+            ? VisaService.reportUrl(run.page(), ran, run.clientSha()) : null;
         StringBuilder b = new StringBuilder();
         b.append("Ignite PR Checker verdict for ")
             .append(ink.link("PR " + run.pr() + " of " + run.clientRepo(), pullUrl(run)))
@@ -171,7 +175,10 @@ public final class ClientVerdict {
             .append(ink.link("build " + ran, tcBase + "build/" + ran))
             .append(" tested the PR's head ").append(clientCommit(ink, run))
             .append(" against Ignite master at ").append(igniteCommit(ink, run))
-            .append(run.composite() ? ". The verdict covers its dependent suites.\n\n" : ". No other suite ran.\n\n");
+            .append(run.composite() ? ". The verdict covers its dependent suites." : ". No other suite ran.");
+        if (page != null)
+            b.append(' ').append(ink.link("Full verdict", page)).append('.');
+        b.append("\n\n");
         body(ink, tcBase, ran, r, null, run.composite(), b);
         rerunLine(ink, tcBase, run, rerun, b);
 
@@ -208,10 +215,20 @@ public final class ClientVerdict {
      */
     private static void body(Ink ink, String tcBase, long ran, AnalysisResult r, String page, boolean composite,
         StringBuilder b) {
-        r.brokenSuites().forEach(s -> b.append(ink.icon("⚠️", "(!)")).append(' ')
-            .append(ink.bold("The suite has no reliable result:")).append(' ')
-            .append(composite ? ink.text(s.suiteName()) + " — " : "").append(ink.text(problems(s)))
-            .append(".\n\n"));
+        if (composite)
+            compositeBroken(ink, r, b);
+        else {
+            r.brokenSuites().forEach(s -> b.append(ink.icon("⚠️", "(!)")).append(' ')
+                .append(ink.bold("The suite has no reliable result:")).append(' ').append(ink.text(problems(s)))
+                .append(".\n\n"));
+        }
+        List<CancelledSuite> cancelled = r.cancelledSuites().stream().filter(c -> c.failedUpstream() == null).toList();
+        if (!cancelled.isEmpty()) {
+            b.append(ink.icon("⚠️", "(!)")).append(' ').append(ink.bold(count(cancelled.size(), "suite") + " never ran:"))
+                .append(' ').append(suiteNames(ink, cancelled.stream()
+                    .map(c -> BrokenGroup.nameOf(c.suiteName(), c.suite())).toList()))
+                .append(".\n\n");
+        }
         r.unstableSuites().forEach(s -> b.append(ink.icon("ℹ️", "(i)")).append(' ')
             .append(ink.bold("Crashed near the end of the run:")).append(' ')
             .append(composite ? ink.text(s.suiteName()) + " — " : "")
@@ -261,6 +278,12 @@ public final class ClientVerdict {
             b.append(ink.icon("🔎", "(?)")).append(' ')
                 .append(ink.bold("No blockers found — but this run can't prove the PR is clean:"))
                 .append(" see above.\n\n");
+        }
+
+        if (composite) {
+            String next = compositeNext(ink, r, standing, cancelled);
+            if (next != null)
+                b.append(ink.bold("Next:")).append(' ').append(next).append("\n\n");
         }
 
         if (!r.filtered().isEmpty()) {
@@ -406,5 +429,71 @@ public final class ClientVerdict {
 
     private static String count(int n, String noun) {
         return n + " " + noun + (n == 1 ? "" : "s");
+    }
+
+    private static void compositeBroken(Ink ink, AnalysisResult r, StringBuilder b) {
+        for (BrokenGroup g : BrokenGroup.of(r)) {
+            if (g.kind() == BrokenGroup.Kind.UPSTREAM) {
+                List<String> victims = Stream.concat(
+                    g.suites().stream().map(s -> BrokenGroup.nameOf(s.suiteName(), s.suite())),
+                    g.cancelled().stream().map(c -> BrokenGroup.nameOf(c.suiteName(), c.suite()))).toList();
+                b.append(ink.icon("⚠️", "(!)")).append(' ').append(ink.bold(ink.text(g.caveat()) + ":"));
+                if (g.root() != null) {
+                    b.append(' ').append(ink.text(BrokenGroup.nameOf(g.root().suiteName(), g.root().suite())))
+                        .append(" — ").append(ink.text(problems(g.root())));
+                    if (!victims.isEmpty())
+                        b.append("; did not run: ").append(suiteNames(ink, victims));
+                }
+                else if (!victims.isEmpty())
+                    b.append(" did not run: ").append(suiteNames(ink, victims));
+                b.append(".\n\n");
+            }
+            else if (g.suites().size() == 1) {
+                BrokenSuite s = g.suites().get(0);
+                b.append(ink.icon("⚠️", "(!)")).append(' ').append(ink.bold("The suite has no reliable result:"))
+                    .append(' ').append(ink.text(s.suiteName())).append(" — ").append(ink.text(problems(s)))
+                    .append(".\n\n");
+            }
+            else if (!g.suites().isEmpty()) {
+                List<String> names = g.suites().stream()
+                    .map(s -> BrokenGroup.nameOf(s.suiteName(), s.suite())).toList();
+                b.append(ink.icon("⚠️", "(!)")).append(' ')
+                    .append(ink.bold(count(g.suites().size(), "suite") + " have no reliable result:"))
+                    .append(' ').append(ink.text(g.title())).append(" — ").append(suiteNames(ink, names))
+                    .append(".\n\n");
+            }
+        }
+    }
+
+    private static String compositeNext(Ink ink, AnalysisResult r, Caveats.Standing standing,
+        List<CancelledSuite> cancelled) {
+        String runAll = ink.code("/run-all");
+        if (standing == Caveats.Standing.CLEAN)
+            return null;
+        if (standing == Caveats.Standing.BLOCKERS) {
+            return TestGroups.oneRun(r.blockers()) > 0
+                ? "comment " + runAll + " to confirm 1-run failures, or fix the blockers, push, and run " + runAll + "."
+                : "fix the blockers, push, and run " + runAll + ".";
+        }
+        if (standing == Caveats.Standing.WATCH)
+            return "comment " + runAll + " to re-run the chain on the same commits.";
+        if (r.brokenSuites().stream().anyMatch(BrokenSuite::needsCodeFix))
+            return "fix the build or compilation failure, push, and run " + runAll + ".";
+        if (!r.brokenSuites().isEmpty() || !cancelled.isEmpty())
+            return "run " + runAll + " again to cover the suites without a result.";
+        if (!r.shrunkSuites().isEmpty())
+            return "check why fewer tests ran and run " + runAll + " if unintentional.";
+        if (!r.unverified().isEmpty() || r.incompleteSince() > 0)
+            return "recheck the verdict later on the checker's page.";
+
+        return null;
+    }
+
+    private static String suiteNames(Ink ink, List<String> suites) {
+        List<String> clean = suites.stream().map(ink::text).toList();
+        int shown = Math.min(5, clean.size());
+        String head = String.join(", ", clean.subList(0, shown));
+
+        return clean.size() > shown ? head + " and " + (clean.size() - shown) + " more" : head;
     }
 }

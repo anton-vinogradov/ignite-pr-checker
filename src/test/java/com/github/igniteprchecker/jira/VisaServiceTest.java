@@ -3,6 +3,7 @@ package com.github.igniteprchecker.jira;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.TeamcityProperties;
@@ -121,5 +122,45 @@ class VisaServiceTest {
     private static TestVerdict verdict(long testId, String name) {
         return new TestVerdict(testId, name, "CalciteSql2", 9244697L, "Calcite SQL 2", "o1",
             false, false, "reason", "PF", 1);
+    }
+
+    @Test
+    void confirmedBlockersDoNotOfferRerunFailedOnTheSameCommit() {
+        String sha = "a".repeat(40);
+        TestVerdict confirmed = new TestVerdict(1L, "T.testJoin", "CalciteSql2", 9244697L, "Calcite SQL 2", "o1",
+            true, false, "reason", "FF", 2);
+        AnalysisResult r = new AnalysisResult(42, 9244731L, "pull/42/head", 1, List.of(confirmed), List.of(),
+            List.of(), List.of(), List.of(), 120, 9, false, 0, false, 0, 0, 0, 10, 0, List.of(), List.of(),
+            List.of(), 0, sha, 0);
+
+        assertThat(visas.composeMarkdown(42, r))
+            .doesNotContain("`/rerun-failed`")
+            .contains("**Next:** fix the blockers, push, and run RunAll again.");
+    }
+
+    @Test
+    void mixedCompileErrorAndTimeoutAdvisesBothCodeFixAndRerun() {
+        String sha = "a".repeat(40);
+        BrokenSuite compile = new BrokenSuite("Compile", 101L, "Compile", List.of("compilation error"), 0, 0);
+        BrokenSuite timeout = new BrokenSuite("Cache", 102L, "Cache", List.of("execution timeout"), 0, 0);
+        AnalysisResult r = new AnalysisResult(42, 9244731L, "pull/42/head", 1, List.of(), List.of(), List.of(),
+            List.of(compile, timeout), List.of(), 120, 9, false, 0, false, 0, 0, 0, 10, 0, List.of(), List.of(),
+            List.of(), 0, sha, 0);
+
+        assertThat(visas.composeMarkdown(42, r))
+            .contains("No blockers found, 2 suites gave no result")
+            .contains("`/rerun-failed`", "fix what fails to compile");
+    }
+
+    @Test
+    void codeCheckFailureNamesTheCodeCheckInsteadOfCompilation() {
+        BrokenSuite checkstyle = new BrokenSuite("Style", 101L, "Check Code Style", List.of("non-zero exit code"), 0, 0)
+            .withCodeError();
+        AnalysisResult r = new AnalysisResult(42, 9244731L, "pull/42/head", 1, List.of(), List.of(), List.of(),
+            List.of(checkstyle), List.of(), 120, 9, false, 0, false, 0, 0, 0, 10, 0, List.of(), List.of(), List.of(), 0);
+
+        assertThat(visas.composeMarkdown(42, r))
+            .contains("**Next:** fix the code check failure.")
+            .doesNotContain("fails to compile");
     }
 }
