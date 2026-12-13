@@ -1396,6 +1396,34 @@ class FlakyBoardPageTest {
             .doesNotContain("data-copy", "<pre>", "Failure message");
     }
 
+    @Test
+    void freshnessLineIncludesProblemSuiteFinishTimesEvenWithoutFlakyTests() throws Exception {
+        JsonNode out = PageScript.run("master.html", BOARD + """
+            const art = suite('ControlUtility', 'Control Utility', 'PPPA');
+            board([], { suites: [art] });
+            await page.load('');
+            report({ what: page.el('what').textContent });
+            """);
+
+        assertThat(out.get("what").asText()).contains("Up to 100 master runs per test or suite", "latest finished");
+    }
+
+    @Test
+    void artifactProblemSuiteShowsArtifactsTagAndLiveRerunSlot() throws Exception {
+        JsonNode out = PageScript.run("master.html", BOARD + """
+            const art = suite('ControlUtility', 'Control Utility', 'PPPA');
+            board([], { suites: [art] });
+            await page.load('');
+            await press({ row: key(art) });
+            report({ html: page.el('flaky').innerHTML, text: page.el('flaky').textContent });
+            """);
+
+        assertThat(out.get("text").asText()).contains("Control Utility", "artifacts");
+        assertThat(out.get("html").asText())
+            .contains("title=\"Artifacts unavailable: 1 of 4 master runs.\"")
+            .contains("<span class=\"lb-live\" data-suite=\"IgniteTests24Java8_ControlUtility\"></span>");
+    }
+
     /** The board's chip while PR 13655 re-runs the suite all its rows are in; {@code run} gives state and timings. */
     private static String boardWithReRun(String run) throws Exception {
         JsonNode out = PageScript.run("master.html", BOARD + "page.route('/api/reruns', { body: [{ buildTypeId: "
@@ -1446,33 +1474,5 @@ class FlakyBoardPageTest {
         Matcher m = Pattern.compile("(?m)^\\s*" + Pattern.quote(selector) + " \\{([^}]*)}").matcher(css);
         assertThat(m.find()).as(selector).isTrue();
         return m.group(1);
-    }
-
-    @Test
-    void freshnessLineIncludesProblemSuiteFinishTimesEvenWithoutFlakyTests() throws Exception {
-        JsonNode out = PageScript.run("master.html", BOARD + """
-            const art = suite('ControlUtility', 'Control Utility', 'PPPA');
-            board([], { suites: [art] });
-            await page.load('');
-            report({ what: page.el('what').textContent });
-            """);
-
-        assertThat(out.get("what").asText()).contains("Up to 100 master runs per test or suite", "latest finished");
-    }
-
-    @Test
-    void artifactProblemSuiteShowsArtifactsTagAndLiveRerunSlot() throws Exception {
-        JsonNode out = PageScript.run("master.html", BOARD + """
-            const art = suite('ControlUtility', 'Control Utility', 'PPPA');
-            board([], { suites: [art] });
-            await page.load('');
-            await press({ row: key(art) });
-            report({ html: page.el('flaky').innerHTML, text: page.el('flaky').textContent });
-            """);
-
-        assertThat(out.get("text").asText()).contains("Control Utility", "artifacts");
-        assertThat(out.get("html").asText())
-            .contains("title=\"Artifacts unavailable: 1 of 4 master runs.\"")
-            .contains("<span class=\"lb-live\" data-suite=\"IgniteTests24Java8_ControlUtility\"></span>");
     }
 }

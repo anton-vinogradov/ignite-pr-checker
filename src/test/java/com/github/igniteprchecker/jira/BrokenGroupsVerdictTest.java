@@ -3,12 +3,14 @@ package com.github.igniteprchecker.jira;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.igniteprchecker.analysis.BrokenRuns;
+import com.github.igniteprchecker.analysis.Caveats;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.config.TeamcityProperties;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 import org.commonmark.parser.Parser;
@@ -172,25 +174,34 @@ class BrokenGroupsVerdictTest {
             .doesNotContain("#1141", "#1142");
     }
 
+    @Test
+    void releaseBranchShortfallGroupNamesTargetBranchInMarkdown() {
+        AnalysisResult release = BrokenRuns.withBroken(BrokenRuns.artifactsGlitch(),
+            six(i -> new BrokenSuite("IgniteTests24Java8_Ml" + i, i, "Machine Learning " + i,
+                List.of("ran " + (10 + i) + " of master's 35 tests"), 10 + i, 35)))
+            .withBaseline("ignite-2.18", List.of(), Set.of(), 0, 0);
+
+        String md = visas.composeMarkdown(BrokenRuns.PR_13655, release);
+
+        assertThat(md).contains("- ran fewer tests than on ignite-2.18 (6 suites):");
+    }
+
+    @Test
+    void releaseBranchShortfallCaveatNamesTargetBranchOnPage() {
+        AnalysisResult release = BrokenRuns.withBroken(BrokenRuns.artifactsGlitch(),
+            six(i -> new BrokenSuite("IgniteTests24Java8_Ml" + i, i, "Machine Learning " + i,
+                List.of("ran " + (10 + i) + " of master's 35 tests"), 10 + i, 35)))
+            .withBaseline("ignite-2.18", List.of(), Set.of(), 0, 0);
+
+        assertThat(Caveats.onPage(release))
+            .anySatisfy(c -> assertThat(c).contains("ran fewer tests than on ignite-2.18"));
+    }
+
     private static String tc(String name, long build) {
         return "[" + name + "](https://ci2.ignite.apache.org/build/" + build + ")";
     }
 
     private static List<BrokenSuite> six(IntFunction<BrokenSuite> suite) {
         return IntStream.rangeClosed(1, 6).mapToObj(suite).toList();
-    }
-
-    @Test
-    void releaseBranchShortfallGroupNamesTargetBranchInsteadOfMaster() {
-        AnalysisResult release = BrokenRuns.withBroken(BrokenRuns.artifactsGlitch(),
-            six(i -> new BrokenSuite("IgniteTests24Java8_Ml" + i, i, "Machine Learning " + i,
-                List.of("ran " + (10 + i) + " of master's 35 tests"), 10 + i, 35)))
-            .withBaseline("ignite-2.18", List.of(), java.util.Set.of(), 0, 0);
-
-        String md = visas.composeMarkdown(BrokenRuns.PR_13655, release);
-
-        assertThat(md).contains("- ran fewer tests than on ignite-2.18 (6 suites):");
-        assertThat(com.github.igniteprchecker.analysis.Caveats.onPage(release))
-            .anySatisfy(c -> assertThat(c).contains("ran fewer tests than on ignite-2.18"));
     }
 }

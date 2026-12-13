@@ -42,7 +42,7 @@ class StatusPageTest {
     private static final Pattern HEX = Pattern.compile("#[0-9a-f]{6}");
 
     private static final String[] FUNCTIONS = {"card", "agoShort", "logTime", "renderLog", "healthProblems",
-        "healthTitle", "persistenceCard", "versionCard", "configRows", "warmerCard"};
+        "healthTitle", "persistenceCard", "versionCard", "configRows"};
 
     /** A signed-in viewer's status, which the scenario may add to before the page loads. */
     private static final String STATUS = """
@@ -367,6 +367,18 @@ class StatusPageTest {
             .doesNotContain("finish = eager re-analysis");
     }
 
+    @Test
+    void staleWarmerCycleTurnsWarmerCardAmber() throws Exception {
+        JsonNode out = PageScript.run("status.html", STATUS + """
+            status.app.lastWarmCycleAt = page.now() - 45 * 60e3;
+            status.app.cyclesCompleted = 4;
+            await page.load('');
+            report({ html: page.el('warmerCards').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).contains("no recent warm cycle", "v warn");
+    }
+
     /** Runs {@code script} after the page's functions; whatever it passes to {@code out} comes back. */
     private static JsonNode run(String script) throws Exception {
         return PageFunctions.run("status.js", script, FUNCTIONS);
@@ -496,17 +508,5 @@ class StatusPageTest {
 
     private static double linear(double v) {
         return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-    }
-
-    @Test
-    void staleWarmerCycleTurnsWarmerCardAmber() throws Exception {
-        String html = PageScript.run("status.html", STATUS + """
-            status.app.lastWarmCycleAt = page.now() - 45 * 60e3;
-            status.app.cyclesCompleted = 4;
-            await page.load('');
-            report(page.el('warmerCards').innerHTML);
-            """).asText();
-
-        assertThat(html).contains("no recent warm cycle", "v warn");
     }
 }

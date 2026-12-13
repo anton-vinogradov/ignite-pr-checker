@@ -301,15 +301,26 @@ class ServiceHealthTest {
     }
 
     @Test
-    void staleMasterCollectorsWarn() {
+    void staleMasterSuiteScanWarns() {
         ServiceHealth.Background bg = new ServiceHealth.Background(false, 0, ago(Duration.ofSeconds(10)),
-            ago(Duration.ofMinutes(20)), ago(Duration.ofMinutes(18)), 100, 0);
+            ago(Duration.ofMinutes(20)), ago(Duration.ofMinutes(2)), 100, 0);
 
         ServiceHealth.Report report = ServiceHealth.assess(CLEAN_LOG, onTime(), SAVING, List.of(), null, null, bg, NOW);
 
         assertThat(report.health()).isEqualTo("warn");
         assertThat(report.problems()).containsExactly(
-            new ServiceHealth.Problem("warn", "master suite scan last ran 20 min ago"),
+            new ServiceHealth.Problem("warn", "master suite scan last ran 20 min ago"));
+    }
+
+    @Test
+    void staleFlakyStatsHarvestWarns() {
+        ServiceHealth.Background bg = new ServiceHealth.Background(false, 0, ago(Duration.ofSeconds(10)),
+            ago(Duration.ofMinutes(2)), ago(Duration.ofMinutes(18)), 100, 0);
+
+        ServiceHealth.Report report = ServiceHealth.assess(CLEAN_LOG, onTime(), SAVING, List.of(), null, null, bg, NOW);
+
+        assertThat(report.health()).isEqualTo("warn");
+        assertThat(report.problems()).containsExactly(
             new ServiceHealth.Problem("warn", "flaky stats harvest last ran 18 min ago"));
     }
 
