@@ -351,6 +351,20 @@ class SettlingPhaseTest {
         assertThat(mapper.readTree(file.toFile()).get("waves").size()).isZero();
     }
 
+    @Test
+    void aRefusedTokenWithNoActiveBuildsDoesNotStickInSettlingOrStepThree() {
+        when(analyzer.analyzeForAction("tc", PR)).thenReturn(Optional.of(verdict(blocker())));
+        standing.sweep();
+        when(tracker.hasActive(PR)).thenReturn(true);
+        assertThat(standing.phase(PR, CHAIN).phase()).isEqualTo("settling");
+
+        standing.markTcRejected(USER);
+        when(tracker.hasActive(PR)).thenReturn(false);
+
+        assertThat(standing.phase(PR, CHAIN).phase()).isEqualTo("final");
+        assertThat(standing.runStep(PR)).isEmpty();
+    }
+
     /** Whether the verdict of the run reads final within a few seconds, once the settle thread is through. */
     private boolean finalWithin(long buildId) throws InterruptedException {
         long until = System.currentTimeMillis() + 5_000;

@@ -328,4 +328,25 @@ class RunStepsPageTest {
 
         assertThat(out.get("steps").asText()).isEqualTo("hidden");
     }
+
+    @Test
+    void cancelledRunAllHasNoCheckmarksAndManualSuiteRerunWaitsInStepFour() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + STEPS + """
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'UNPROVEN', interrupted: true,
+                canceledSuites: 10 }) });
+            page.route('/api/settling', { body: { phase: 'final', wave: 0, of: 2, reason: 'cancelled' } });
+            await page.load('?pr=13575');
+            const cancelledSteps = steps();
+            page.route('/api/settling', { body: { phase: 'final', wave: 0, of: 2, completedWaves: 1 } });
+            page.route('/api/runs', { body: [{ buildId: 9007, state: 'running', name: 'PDS 1', mine: true }] });
+            await page.run('loadSettling')(13575);
+            await page.run('loadRuns')(13575);
+            report({ cancelledSteps, manualSteps: steps() });
+            """);
+
+        assertThat(out.get("cancelledSteps").asText()).isEqualTo("done Queue|waited 20m; off RunAll|run cancelled;"
+            + " off Auto re-run|run cancelled; warn Final verdict|not proven clean");
+        assertThat(out.get("manualSteps").asText()).isEqualTo("done Queue|waited 20m; done RunAll|;"
+            + " done Auto re-run|1 wave; now ▸Final verdict|waiting for 1 suite");
+    }
 }

@@ -37,6 +37,10 @@ class TcClientTest {
 
     private volatile String occurrenceBody = "{\"count\":0,\"testOccurrence\":[]}";
 
+    private volatile String buildBody = "{\"id\":9384769}";
+
+    private volatile String queueBody = "{\"build\":[]}";
+
     private HttpServer server;
 
     @BeforeEach
@@ -54,7 +58,14 @@ class TcClientTest {
         server.createContext("/app/rest/builds", ex -> {
             buildFields.add(param(ex.getRequestURI().getRawQuery(), "fields"));
             buildLocators.add(param(ex.getRequestURI().getRawQuery(), "locator"));
-            byte[] body = "{\"id\":9384769}".getBytes(UTF_8);
+            byte[] body = buildBody.getBytes(UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, body.length);
+            ex.getResponseBody().write(body);
+            ex.close();
+        });
+        server.createContext("/app/rest/buildQueue", ex -> {
+            byte[] body = queueBody.getBytes(UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
             ex.sendResponseHeaders(200, body.length);
             ex.getResponseBody().write(body);
@@ -158,6 +169,28 @@ class TcClientTest {
         client().branchFinishedAfter("tok", 13335, 1_700_000_000L);
 
         assertThat(buildLocators).singleElement().asString().contains("failedToStart:any");
+    }
+
+    @Test
+    void chainRemainingSecondsIncludesQueuedSuitesWaitingForAgentsOnTheSameBranch() {
+        buildBody = """
+            {"id":9384769,"branchName":"pull/13335/head",
+             "snapshot-dependencies":{"build":[
+               {"id":9384770,"buildTypeId":"Cache1","state":"running",
+                "running-info":{"elapsedSeconds":300,"estimatedTotalSeconds":600}}
+             ]}}
+            """;
+        queueBody = """
+            {"build":[
+              {"id":9384771,"buildTypeId":"HeavySuite","branchName":"pull/13335/head","state":"queued"},
+              {"id":9384999,"buildTypeId":"RunAll","branchName":"pull/13335/head","state":"queued"}
+            ]}
+            """;
+
+        long remaining = client().chainRemainingSeconds("tok", 9384769L,
+            java.util.Map.of("HeavySuite", 2400L, "RunAll", 9999L));
+
+        assertThat(remaining).isEqualTo(2400L);
     }
 
     private TcClient client() {

@@ -15,8 +15,10 @@ import com.github.igniteprchecker.jira.StandingVisas;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcResponseException;
 import com.github.igniteprchecker.tc.PinnedRun;
+import com.github.igniteprchecker.tc.dto.TcModel;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -176,8 +178,16 @@ public class ClientPrsController {
             .orElseGet(() -> ResponseEntity.status(404).body(Map.of("error", NO_RUN, "noRun", true)));
     }
 
+    /** Cache of buildId -> pinned client VCS revision (immutable once queued), bounded so it never leaks. */
+    private final Map<Long, String> buildRevs = Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Long, String> eldest) {
+            return size() > 500;
+        }
+    });
+
     /**
-     * The runs of the client's suite people launched for the PR that are queued or running, each with who started it
+     * The runs of the client's suites people launched for the PR that are queued or running, each with who started it
      * ({@code by}) and whether that is the viewer ({@code mine}). Each is pinned to its commits when queued.
      */
     @GetMapping("/runs")
@@ -185,18 +195,32 @@ public class ClientPrsController {
         @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String token,
         @RequestAttribute(AuthInterceptor.USER_ATTR) String username) {
         ClientSpec spec = projects.require(repo);
-        return tc.currentUserBuilds(token, spec.branch(pr)).stream()
-            .filter(b -> spec.suite().equals(b.buildTypeId()))
-            .map(b -> {
-                Map<String, Object> m = TriggerController.brief(b);
-                String by = TcClient.starter(b);
-                m.put("by", by == null ? "" : by);
-                m.put("mine", username.equals(by));
-                m.put("runAll", true);
-                m.put("pinned", true);
+        List<TcModel.Build> active = tc.currentUserBuilds(token, spec.branch(pr)).stream()
+            .filter(b -> spec.ownsBuildType(b.buildTypeId()))
+            .toList();
+        String headSha = active.isEmpty() ? null : clients.head(spec, pr);
+        return active.stream().map(b -> {
+            Map<String, Object> m = TriggerController.brief(b);
+            String by = TcClient.starter(b);
+            m.put("by", by == null ? "" : by);
+            m.put("mine", username.equals(by));
+            m.put("runAll", spec.suite().equals(b.buildTypeId()));
+            m.put("pinned", true);
+            if (headSha != null) {
+                String rev = buildRevs.get(b.id());
+                if (rev == null) {
+                    rev = tc.buildRootRevision(token, b.id(), spec.clientVcsRoot()).orElse("");
+                    if (!rev.isEmpty())
+                        buildRevs.put(b.id(), rev);
+                }
+                if (!rev.isEmpty()) {
+                    m.put("rev", rev.substring(0, Math.min(7, rev.length())));
+                    m.put("onHead", rev.equalsIgnoreCase(headSha));
+                }
+            }
 
-                return m;
-            }).toList();
+            return m;
+        }).toList();
     }
 
     /**

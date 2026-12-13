@@ -791,14 +791,16 @@ async function loadPrs() {
 const RUN_STEPS_REFRESH_MS = 60000;
 
 async function loadRunSteps() {
+    if (selectedRepo) return;
     let steps;
     try {
         const r = await api('/api/run-steps');
-        if (!r.ok) return;
+        if (!r.ok || selectedRepo) return;
         steps = await r.json();
     } catch (e) {
         return; // the rows say what they said until the next minute
     }
+    if (selectedRepo) return;
     let drawn = false;
     for (const p of Object.values(tabPrs).flatMap(prs => prs || [])) {
         const was = runShort(p);
@@ -808,6 +810,36 @@ async function loadRunSteps() {
         if (!line) continue;
         line.innerHTML = prLine(p, selectedRepo);
         delete p.shown; // a line drawn anew shows the badge the server gave
+        delete p.shownKey;
+        drawn = true;
+    }
+    if (drawn) syncListBadge();
+}
+
+function syncOpenPrRunStep(number) {
+    if (selectedRepo || !runsKnown || number !== selectedPr) return;
+    const chain = runsNow.find(b => b.runAll);
+    const phase = lastResult?.prNumber === number && phaseNow?.pr === number && phaseNow.build === lastResult.buildId
+        ? phaseNow : null;
+    const next = chain
+        ? (chain.state === 'queued'
+            ? { step: 1, leftSec: chain.startSec >= 0 ? chain.startSec : null }
+            : { step: 2, leftSec: chain.leftSec >= 0 ? chain.leftSec : null })
+        : phase?.phase === 'settling'
+            ? { step: 3, leftSec: phase.etaEpochSec > Date.now() / 1000
+                ? Math.max(0, Math.round(phase.etaEpochSec - Date.now() / 1000)) : null }
+            : null;
+    let drawn = false;
+    for (const p of Object.values(tabPrs).flatMap(prs => prs || [])) {
+        if (p.number !== number) continue;
+        const was = runShort(p);
+        if (next) p.run = next;
+        else delete p.run;
+        const line = runShort(p) !== was && allPrs.includes(p) && findLi(number)?.querySelector('.pr-line');
+        if (!line) continue;
+        line.innerHTML = prLine(p, null);
+        delete p.shown;
+        delete p.shownKey;
         drawn = true;
     }
     if (drawn) syncListBadge();
@@ -1019,7 +1051,10 @@ function badgeWhy(standing) {
 function prLine(p, repo) {
     const key = (p.title || '').match(TITLE_KEY);
     // A "?" says the PR is not proven clean, which a run under way says already: the step stands in its place.
-    const drawn = blockerBadge(p.blockers, p.proven, p.standing);
+    const blockers = p.knownBlockers ?? p.blockers;
+    const standing = p.known || p.standing;
+    const proven = p.known ? p.known === 'CLEAN' : p.proven;
+    const drawn = blockerBadge(blockers, proven, standing);
     const badge = p.run && drawn.includes('pr-badge unproven') ? '' : drawn;
     return `<span class="pr-num">#${esc(p.number)}</span>${targetLabel(p.targetBranch, repo)}${key ? ` <span class="pr-key">${key[1]}</span>` : ''}${badge}${runShort(p)}${runStarter(p, repo)}`;
 }
@@ -1446,12 +1481,11 @@ function schedulePoll() {
 // rows: the name is a plain link, the state is a .live chip. A running build that started before the latest push tests
 // older code; a queued one has no commit yet (TeamCity picks it at the start).
 function runItem(b) {
-    const revTag = b => b.pinned ? ''
-        : b.onHead === true
+    const revTag = b => b.onHead === true
         ? `<span class="rev-ok" title="${T('This run tests the PR\'s latest commit.')}">${T('on latest commit')}</span>`
         : b.onHead === false
             ? `<span class="rev-stale" title="${T`Started on ${esc(b.rev)}. Commits were pushed after, so this run tests older code.`}">${T`⚠ old commit ${esc(b.rev)}`}</span>`
-            : b.state === 'queued'
+            : b.state === 'queued' && !b.pinned
                 ? `<span class="rev-queued" title="${T('TeamCity picks the commit when the run starts: the PR\'s latest commit at that moment.')}">${T('takes latest commit at start')}</span>`
                 : '';
     const byTag = b => {
@@ -1535,6 +1569,7 @@ async function loadRuns(number) {
     }
     paintTab();
     paintRunActivity();
+    syncOpenPrRunStep(number);
     loadSettling(number);
     loadVisaLine(number);
     schedulePoll();
@@ -1563,6 +1598,7 @@ async function loadSettling(number) {
     phaseNow = phase && ['running', 'settling', 'final'].includes(phase.phase)
         ? { ...phase, pr: number, build: res.buildId } : null;
     paintRunActivity();
+    syncOpenPrRunStep(number);
     paintPrimary();
     paintTab();
     paintVisaLine();
@@ -1617,6 +1653,9 @@ function prCheckStatus(st) {
     if (st?.kind === 'final') {
         if (phase?.reason === 'cancelled')
             return ['cancelled', T('RunAll was cancelled'), T('Only the available results are shown below.')];
+        if (phase?.reason === 'not-queued')
+            return ['unknown', T('Final result of RunAll #{0}', res.buildId),
+                T('Automatic re-run could not be queued on TeamCity.')];
         return ['final', T('Final result of RunAll #{0}', res.buildId), ''];
     }
     const waiting = (headline, note = '') => ['waiting', headline, note];
@@ -1625,11 +1664,16 @@ function prCheckStatus(st) {
         return ['unknown', T('Current runs could not be confirmed'), T('The checker will check TeamCity again.')];
     const chain = runsNow.find(b => b.runAll);
     if (chain) {
+        const stale = chain.onHead === false && chain.rev
+            ? T('⚠ Started on older commit {0} — newer commits were pushed.', chain.rev) : '';
+        const folded = res && chain.buildId > res.buildId && hasFoldedNewerFailures(res);
         const scope = !res ? T('The first results will appear here.')
+            : folded ? T('Includes failures already seen in RunAll #{0} (with earlier RunAll #{1}).',
+                chain.buildId, res.buildId)
             : chain.buildId > res.buildId ? T('The result below is from the previous RunAll #{0}.', res.buildId)
             : chain.buildId === res.buildId ? T('The result below is preliminary.') : '';
-        return waiting(chain.state === 'queued' ? T('RunAll #{0} is queued', chain.buildId)
-            : T('RunAll #{0} is running', chain.buildId), scope);
+        return [stale ? 'unknown' : 'waiting', chain.state === 'queued' ? T('RunAll #{0} is queued', chain.buildId)
+            : T('RunAll #{0} is running', chain.buildId), [stale, scope].filter(Boolean).join(' ')];
     }
     if (st?.kind === 'settling') {
         if (phase.wave > 0) return waiting(T('Automatic re-run {0} of {1}', phase.wave, phase.of));
@@ -1798,7 +1842,10 @@ function runSteps(res, phase) {
     // How long the run on screen waited for an agent. A newer chain's wait is not this run's.
     const waited = res && (!chain || chain.buildId === res.buildId) && res.startedAt > res.queuedAt
         ? T`waited ${fmtSpent(res.startedAt - res.queuedAt)}` : '';
-    if (res && verdictFinal(res)) return [done(queue, waited), done(runAll), autoStep(auto, phase), verdictStep(verdict, res)];
+    const runAllDone = phase?.reason === 'cancelled'
+        ? { state: 'off', name: runAll, detail: T('run cancelled') } : done(runAll);
+    if (res && verdictFinal(res))
+        return [done(queue, waited), runAllDone, autoStep(auto, phase), verdictStep(verdict, res)];
     if (chain && chain.state === 'queued')
         return [now(queue, has(chain.startSec) ? T`starts ${fmtLeft(chain.startSec)}` : ''), todo(runAll), todo(auto),
             todo(verdict)];
@@ -1812,7 +1859,9 @@ function runSteps(res, phase) {
     // While auto re-runs settle the run, a reason comes only with a re-run the checker skipped: no decision is pending.
     if (phase.phase === 'settling' && (wave || !phase.reason))
         return [done(queue, waited), done(runAll), now(auto, wave || T('deciding')), todo(verdict)];
-    return [done(queue, waited), done(runAll), autoStep(auto, phase), now(verdict, T('updating'))];
+    const manualDetail = runsNow.length === 1 ? T('waiting for 1 suite')
+        : runsNow.length > 1 ? T('waiting for {0} suites', runsNow.length) : T('updating');
+    return [done(queue, waited), runAllDone, autoStep(auto, phase), now(verdict, manualDetail)];
 }
 
 // "wave 1 of 2 · 1 running, 1 queued · ~25m left": the wave of auto re-runs under way, with its builds and its estimate.
@@ -1832,6 +1881,7 @@ function autoStep(name, phase) {
     const waves = phase ? phase.completedWaves : null;
     if (waves > 0) return { state: 'done', name, detail: waves === 1 ? T('1 wave') : T`${waves} waves` };
     const none = { off: T('off for this run'), 'before-option': T('off for this run'),
+        cancelled: T('run cancelled'),
         'too-many-suites': T('skipped: too many suites'), 'not-queued': T('could not be queued') }[phase && phase.reason];
     return { state: none ? 'off' : 'done', name, detail: none || (waves === 0 ? T('none started') : '') };
 }
@@ -1874,6 +1924,8 @@ function paintSteps(steps, phase) {
     $('steps').classList.toggle('hidden', !steps);
     const alongsideVerdict = steps && !$('settlingRow').classList.contains('hidden');
     $('runsRow').classList.toggle('hidden', !!alongsideVerdict || runsNow.length === 0);
+    $('runsHelp')?.classList.toggle('hidden', !!alongsideVerdict);
+    $('runActs').classList.toggle('hidden', runsNow.length === 0 || !!alongsideVerdict && !runsNow.some(b => b.mine));
     const row = $(alongsideVerdict ? 'settlingRow' : 'runsRow');
     if ($('runActs').parentNode !== row) row.appendChild($('runActs'));
     const builds = steps ? stepBuilds(steps, phase) : [];
@@ -3097,6 +3149,12 @@ function masterFailureDetails(n, target) {
     return `<p>${esc(cause)}</p><p><strong>${esc(T('Nothing to fix or re-run for this PR.'))}</strong></p>`;
 }
 
+function hasFoldedNewerFailures(res) {
+    if (!res || !res.live || !(res.liveBuildId > res.buildId)) return false;
+    return [res.blockers, res.watch, res.brokenSuites, res.unverified]
+        .some(list => (list || []).some(item => item.suiteBuildId > res.buildId));
+}
+
 function resultRunScope(res) {
     if (res.repo || res.mergedAt) return '';
     const chain = runsNow.find(b => b.runAll);
@@ -3110,10 +3168,13 @@ function renderVerdictHead(res) {
     const standing = standingOf(res);
     const master = masterOnlyVerdict(res);
     const scope = resultRunScope(res);
+    const folded = scope === 'previous' && hasFoldedNewerFailures(res);
     const label = $('resultRunScope');
     label.dataset.scope = scope;
     label.classList.toggle('hidden', !scope);
-    label.textContent = scope === 'previous' ? T('Previous result · RunAll #{0}', res.buildId)
+    label.textContent = scope === 'previous'
+        ? (folded ? T('Preliminary result · RunAll #{0} + #{1}', res.buildId, res.liveBuildId)
+            : T('Previous result · RunAll #{0}', res.buildId))
         : scope ? T('Preliminary result · RunAll #{0}', res.buildId) : '';
     $('verdictCard').classList.toggle('is-previous', scope === 'previous');
     const pendingClean = scope && standing === 'CLEAN' && !res.blockers.length;
@@ -3261,7 +3322,7 @@ function pendingFor(res) {
 }
 
 function aheadOf(res) {
-    return !res.live && pendingFor(res) ? pendingOf.ahead : null;
+    return (!res.live || chainRunning(res)) && pendingFor(res) ? pendingOf.ahead : null;
 }
 
 function codeOf(res) {
@@ -3297,15 +3358,19 @@ function paintPending() {
         return;
     }
     const chain = runsNow.find(b => b.runAll);
+    const staleChain = chain && (chain.onHead === false || res && chain.buildId === res.buildId && p.pending);
     const now = p.rewritten ? T`the PR branch was rebased or force-pushed to ${esc(p.headSha)}`
         : p.ahead > 0 ? T`the PR is now at ${esc(p.headSha)}, ${p.ahead} commit${p.ahead === 1 ? '' : 's'} later`
         : T`the PR is now at ${esc(p.headSha)}`;
-    const going = !chain ? '' : selectedRepo
-        ? (chain.state === 'running' ? T('A new run of the suite is running.') : T('A new run of the suite is queued.'))
-        : chain.state === 'running' ? T('A new RunAll is running.') : T('A new RunAll is queued.');
+    const going = !chain ? '' : staleChain
+        ? (selectedRepo ? T('The current run is still testing older code.')
+            : T('RunAll #{0} is still testing older code.', chain.buildId))
+        : selectedRepo
+            ? (chain.state === 'running' ? T('A new run of the suite is running.') : T('A new run of the suite is queued.'))
+            : chain.state === 'running' ? T('A new RunAll is running.') : T('A new RunAll is queued.');
     $('pending').innerHTML = T`<b>⚠ The verdict is for older code:</b> this run tested ${esc(p.builtSha)}, and ${now}.`
         + (going ? ' ' + going : '');
-    $('pendingRerun').classList.toggle('hidden', !!chain);
+    $('pendingRerun').classList.toggle('hidden', !!(chain && !staleChain));
     paintPrimary();
 }
 
@@ -3361,25 +3426,46 @@ function suiteNames(names) {
 const HEAD_STANDINGS = ['CLEAN', 'OLD_CODE', 'UNKNOWN_CODE'];
 
 function syncListBadge() {
-    const res = lastResult && lastResult.prNumber === selectedPr ? lastResult : null;
+    const res = lastResult && isOpen(lastResult.prNumber, lastResult.repo) ? lastResult : null;
     const page = res ? standingOf(res) : 'CHECKING';
-    for (const listed of allPrs) {
-        if (!HEAD_STANDINGS.includes(listed.standing)) continue;
+    const pageBlockers = res ? res.blockers.length : 0;
+    for (const listed of Object.values(tabPrs).flatMap(prs => prs || [])) {
         const open = listed.number === selectedPr;
-        if (open && HEAD_STANDINGS.includes(page)) listed.known = page;
+        if (open && res && page !== 'CHECKING' && (!res.live || pageBlockers > 0 || HEAD_STANDINGS.includes(page))) {
+            listed.known = page;
+            listed.knownBlockers = pageBlockers;
+        }
+        if (!allPrs.includes(listed)) continue;
         const known = listed.known || listed.standing;
-        showListBadge(listed, open && page === 'CHECKING' && known === 'CLEAN' ? 'CHECKING' : known);
+        const knownBlockers = listed.knownBlockers ?? listed.blockers;
+        const effective = known || (knownBlockers > 0 ? 'BLOCKERS' : null);
+        if (!effective) continue;
+        const shown = open && page === 'CHECKING' && effective === 'CLEAN' ? 'CHECKING' : effective;
+        const shownBlockers = shown === 'BLOCKERS' ? (knownBlockers || 1) : 0;
+        showListBadge(listed, shown, shownBlockers);
     }
 }
 
-function showListBadge(listed, standing) {
-    if (standing === (listed.shown || listed.standing)) return;
+function showListBadge(listed, standing, blockers = 0) {
+    const key = standing === 'BLOCKERS' ? `BLOCKERS:${blockers}` : standing;
+    const prev = listed.shownKey || ((listed.standing === 'BLOCKERS' || !listed.standing && listed.blockers > 0)
+        ? `BLOCKERS:${listed.blockers}` : listed.standing);
+    if (key === prev) return;
     const li = findLi(listed.number);
-    const badge = li && li.querySelector('.pr-badge');
-    if (!badge) return;
-    li.querySelector('.pr-short.why')?.remove();
-    badge.outerHTML = blockerBadge(0, standing === 'CLEAN', standing) + (listed.run ? '' : badgeWhy(standing));
+    if (!li) return;
+    const badge = li.querySelector('.pr-badge');
+    if (badge) {
+        li.querySelector('.pr-short.why')?.remove();
+        const drawn = blockerBadge(blockers, standing === 'CLEAN', standing);
+        badge.outerHTML = (listed.run && drawn.includes('pr-badge unproven') ? '' : drawn)
+            + (listed.run ? '' : badgeWhy(standing));
+    } else {
+        const line = li.querySelector('.pr-line');
+        if (!line) return;
+        line.innerHTML = prLine(listed, selectedRepo);
+    }
     listed.shown = standing;
+    listed.shownKey = key;
 }
 
 // How the PR's own new and changed test classes ran in this RunAll (PrTestRuns on the server). A new test
@@ -3845,7 +3931,7 @@ function fmtTestTime(ms) {
 // and offer a re-run.
 async function loadPending(res) {
     if (aheadOf(res) == null && !mixedRuns(res).length) $('pendingRow').classList.add('hidden');
-    if (res.live) return; // a newer run is already being folded in — not stale
+    if (res.live && !chainRunning(res)) return; // a newer run is already being folded in — not stale
     let p = null;
     try {
         const r = await api('/api/pending?pr=' + res.prNumber + '&build=' + res.buildId);

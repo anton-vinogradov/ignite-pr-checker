@@ -9,6 +9,12 @@ public record ClientSpec(String key, String label, String repo, String suite, St
         return key.equals("extensions");
     }
 
+    /** Whether a build configuration belongs to this project's active PR runs (composite root or child suite). */
+    public boolean ownsBuildType(String buildTypeId) {
+        return suite.equals(buildTypeId)
+            || composite() && buildTypeId != null && buildTypeId.startsWith("IgniteExtensions_");
+    }
+
     /** The configuration that owns the Ignite root, which Extensions takes through its Build dependency. */
     public String igniteSuite() {
         return composite() ? EXTENSIONS_BUILD : suite;

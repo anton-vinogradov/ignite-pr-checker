@@ -246,6 +246,31 @@ class ClientPrPageApiTest {
     }
 
     @Test
+    void extensionsRunsIncludeChildSuitesAndMarkOutdatedPinnedCommits() throws Exception {
+        ClientSpec extensions = PROJECTS.require("extensions");
+        String newerHead = "9999999999999999999999999999999999999999";
+        when(clients.head(extensions, PR)).thenReturn(newerHead);
+        when(tc.currentUserBuilds("tok", extensions.branch(PR))).thenReturn(List.of(
+            new TcModel.Build(9501001L, null, "running", extensions.branch(PR), extensions.suite(), "", null, null,
+                null, null, null, new TcModel.BuildType(extensions.suite(), "All Tests"),
+                new TcModel.Triggered("user", new TcModel.User("alice")), null, null, null, null, null),
+            new TcModel.Build(9501002L, null, "queued", extensions.branch(PR), "IgniteExtensions_Tests_Aop", "", null,
+                null, null, null, null, new TcModel.BuildType("IgniteExtensions_Tests_Aop", "AOP"),
+                new TcModel.Triggered("user", new TcModel.User("alice")), null, null, null, null, null)));
+        when(tc.buildRootRevision("tok", 9501001L, extensions.clientVcsRoot())).thenReturn(Optional.of(CLIENT));
+        when(tc.buildRootRevision("tok", 9501002L, extensions.clientVcsRoot())).thenReturn(Optional.of(newerHead));
+
+        asAlice(get("/api/client/runs").param("repo", "extensions"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[0].runAll").value(true))
+            .andExpect(jsonPath("$[0].rev").value("a1b2c3d"))
+            .andExpect(jsonPath("$[0].onHead").value(false))
+            .andExpect(jsonPath("$[1].runAll").value(false))
+            .andExpect(jsonPath("$[1].onHead").value(true));
+    }
+
+    @Test
     void aPrivateClientDoesNotAskForItsPrsForGuests() throws Exception {
         mvc.perform(get("/api/client/prs").param("repo", "python"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));

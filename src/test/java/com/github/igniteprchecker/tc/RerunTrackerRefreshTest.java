@@ -152,6 +152,51 @@ class RerunTrackerRefreshTest {
         assertThat(tracker.tracks(CHAIN)).isTrue();
     }
 
+    @Test
+    void a401RevokesTheDeadTokenAndFinishesTheRefreshOnTheNextOne() {
+        when(warmer.borrowToken()).thenReturn("dead-tc", "live-tc");
+        tracker.record(PR, build(RERUN, "IgniteTests24Java8_Cache1", "queued", null, null));
+        when(tc.getBuildState("dead-tc", RERUN)).thenThrow(HttpClientErrorException.create(
+            HttpStatusCode.valueOf(401), "Unauthorized", HttpHeaders.EMPTY, new byte[0], StandardCharsets.UTF_8));
+        when(tc.getBuildState("live-tc", RERUN)).thenReturn(build(RERUN, "IgniteTests24Java8_Cache1", "finished",
+            "SUCCESS", null));
+
+        tracker.refresh();
+
+        verify(warmer).revoke("dead-tc");
+        verify(warmer).refreshPr(PR);
+        assertThat(tracker.tracks(RERUN)).isFalse();
+    }
+
+    @Test
+    void queuedChainKeepsStartEstimateAlongsideFinishEstimateAndExcludesOtherRunAllFromChildren() {
+        long now = System.currentTimeMillis() / 1000;
+        String startEst = TcDates.format(now + 300);
+        String finishEst = TcDates.format(now + 3900);
+        TcModel.Build queuedChain = new TcModel.Build(CHAIN, null, "queued", "pull/13335/head", RUN_ALL,
+            "https://ci2.example/build/" + CHAIN, null, null, null, startEst, finishEst,
+            new TcModel.BuildType(RUN_ALL, "RunAll"), null, null, null, null, null, null);
+        tracker.record(PR, queuedChain);
+
+        assertThat(tracker.chainUnderWay(PR).orElseThrow().startSec()).isBetween(295L, 300L);
+
+        TcModel.Build otherQueuedRunAll = new TcModel.Build(CHAIN + 99, null, "queued", "pull/13335/head", RUN_ALL,
+            "https://ci2.example/build/" + (CHAIN + 99), null, null, null, null, TcDates.format(now + 9000),
+            new TcModel.BuildType(RUN_ALL, "RunAll"), null, null, null, null, null, null);
+        TcModel.Build queuedSuite = new TcModel.Build(CACHE1, null, "queued", "pull/13335/head",
+            "IgniteTests24Java8_Cache1", "https://ci2.example/build/" + CACHE1, null, null, null, null,
+            TcDates.format(now + 1200), new TcModel.BuildType("IgniteTests24Java8_Cache1", "Cache 1"), null, null,
+            null, null, null, null);
+        when(tc.queuedBuilds("tc")).thenReturn(List.of(otherQueuedRunAll, queuedSuite));
+        when(tc.getChainDepStates("tc", CHAIN)).thenReturn(build(CHAIN, RUN_ALL, "running", null,
+            new TcModel.SnapshotDeps(0, List.of())));
+
+        tracker.refresh();
+
+        assertThat(tracker.chainUnderWay(PR).orElseThrow().leftSec()).isBetween(1195L, 1200L);
+        assertThat(tracker.active()).extracting(RerunTracker.ActiveRerun::buildId).containsExactly(CHAIN, CACHE1);
+    }
+
     private static TcModel.Build build(long id, String type, String state, String status, TcModel.SnapshotDeps deps) {
         String name = type.equals(RUN_ALL) ? "RunAll" : "Cache " + type.charAt(type.length() - 1);
 
