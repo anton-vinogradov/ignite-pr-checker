@@ -13,8 +13,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -42,6 +44,7 @@ public class AnalysisCache implements SnapshotCache {
     private final TtlCache<HistoryKey, RunHistory> history;
     private final TtlCache<HistoryKey, RunHistory> prBranchHistory;
     private final TtlCache<Long, AnalysisResult> results;
+    private final TtlCache<Long, ChainReruns> chainReruns;
     private final TtlCache<Long, AnalysisResult> carriedOver;
     private final TtlCache<Long, String> revisions;
     private final BuildFacts facts = new BuildFacts();
@@ -60,6 +63,7 @@ public class AnalysisCache implements SnapshotCache {
         this.history = new TtlCache<>(ttlMs);
         this.prBranchHistory = new TtlCache<>(ttlMs);
         this.results = new TtlCache<>(ttlMs);
+        this.chainReruns = new TtlCache<>(ttlMs);
         this.carriedOver = new TtlCache<>(ttlMs);
         this.revisions = new TtlCache<>(ttlMs);
         this.mapper = mapper;
@@ -108,11 +112,20 @@ public class AnalysisCache implements SnapshotCache {
     /** Restarts a cached result's TTL — per-build results are immutable, so this is always safe. */
     public void touchResult(long buildId) {
         results.touch(buildId);
+        chainReruns.touch(buildId);
     }
 
     public void putResult(long buildId, AnalysisResult result) {
         results.put(buildId, result);
         publish(result);
+    }
+
+    Optional<ChainReruns> chainReruns(long buildId) {
+        return chainReruns.peek(buildId);
+    }
+
+    void putChainReruns(long buildId, ChainReruns reruns) {
+        chainReruns.put(buildId, reruns);
     }
 
     void publish(AnalysisResult result) {
@@ -171,6 +184,7 @@ public class AnalysisCache implements SnapshotCache {
         history.evictExpired();
         prBranchHistory.evictExpired();
         results.evictExpired();
+        chainReruns.evictExpired();
         carriedOver.evictExpired();
         revisions.evictExpired();
         facts.evictExpired();
@@ -182,9 +196,13 @@ public class AnalysisCache implements SnapshotCache {
      */
     public Cleared clear() {
         revisions.clear(); // an input to the results, not a result — nothing to report separately
+        chainReruns.clear();
         facts.clear();
 
         return new Cleared(results.clear(), history.clear() + prBranchHistory.clear());
+    }
+
+    record ChainReruns(Map<String, List<Long>> rerunBuildsBySuite, Set<String> incompleteWave0Suites) {
     }
 
     /** How many entries a {@link #clear()} removed. */

@@ -1,11 +1,14 @@
 package com.github.igniteprchecker.analysis;
 
+import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.PrTests;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.tc.TcClient;
+import com.github.igniteprchecker.tc.TcDates;
 import com.github.igniteprchecker.tc.dto.TcModel;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,10 +26,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * How the PR's own new and changed test classes ran in its RunAll: each test's status and duration there, and
- * whether master has any runs of it. TcpDiscoveryClientTopologyGapTest came in with PR 13327 taking 298 s and
- * passing once, and now fails 18 of 100 master runs, noise in 77 PRs; nothing showed a new test apart. Nothing here
- * makes a PR run anything again.
+ * How the PR's own new and changed test classes ran in its RunAll and its same-commit suite re-runs: each test's
+ * status and duration there, and whether master has any runs of it. TcpDiscoveryClientTopologyGapTest came in with PR
+ * 13327 taking 298 s and passing once, and now fails 18 of 100 master runs, noise in 77 PRs; nothing showed a new
+ * test apart. Nothing here makes a PR run anything again.
  *
  * <p>Asked when a PR is viewed: one GitHub call for the PR's files, one TeamCity call for the runs of its test
  * classes in the chain (more only for hundreds of classes), and the master history of up to 20 failed tests of the
@@ -70,6 +73,8 @@ public class PrTestRuns {
 
     private final AnalysisCache cache;
 
+    private final MergedVerdicts merged;
+
     private final AbandonedTestsCheck suites;
 
     private final Executor lookups;
@@ -86,23 +91,34 @@ public class PrTestRuns {
 
     @Autowired
     public PrTestRuns(GithubClient github, TcClient tc, AnalysisCache cache,
+        @Qualifier("prTestsExecutor") ExecutorService lookups, MergedVerdicts merged) {
+        this(github, tc, cache, lookups, System::currentTimeMillis, merged);
+    }
+
+    public PrTestRuns(GithubClient github, TcClient tc, AnalysisCache cache,
         @Qualifier("prTestsExecutor") ExecutorService lookups) {
-        this(github, tc, cache, lookups, System::currentTimeMillis);
+        this(github, tc, cache, lookups, System::currentTimeMillis, null);
     }
 
     /** Asks GitHub and TeamCity one thing after another, on the calling thread. */
     public PrTestRuns(GithubClient github, TcClient tc, AnalysisCache cache) {
-        this(github, tc, cache, Runnable::run, System::currentTimeMillis);
+        this(github, tc, cache, Runnable::run, System::currentTimeMillis, null);
     }
 
     PrTestRuns(GithubClient github, TcClient tc, AnalysisCache cache, LongSupplier nowMs) {
-        this(github, tc, cache, Runnable::run, nowMs);
+        this(github, tc, cache, Runnable::run, nowMs, null);
     }
 
     PrTestRuns(GithubClient github, TcClient tc, AnalysisCache cache, Executor lookups, LongSupplier nowMs) {
+        this(github, tc, cache, lookups, nowMs, null);
+    }
+
+    PrTestRuns(GithubClient github, TcClient tc, AnalysisCache cache, Executor lookups, LongSupplier nowMs,
+        MergedVerdicts merged) {
         this.github = github;
         this.tc = tc;
         this.cache = cache;
+        this.merged = merged;
         this.lookups = lookups;
         this.suites = new AbandonedTestsCheck(github, nowMs);
         this.files = new TtlCache<>(KEEP_MS, nowMs);
@@ -122,7 +138,8 @@ public class PrTestRuns {
 
     public PrTests of(String token, int pr, long buildId, boolean running, String targetBranch, long finishedBy) {
         TtlCache<Asked, Ran> kept = running ? runningAnswers : answers;
-        Asked asked = new Asked(pr, buildId, targetBranch, finishedBy);
+        Optional<AnalysisResult> verdict = knownVerdict(pr, buildId);
+        Asked asked = new Asked(pr, buildId, targetBranch, finishedBy, verdict.map(PrTestRuns::evidenceOf).orElse(null));
         Optional<Ran> known = kept.peek(asked);
         List<ClassFile> classes;
         try {
@@ -137,7 +154,7 @@ public class PrTestRuns {
 
         CompletableFuture<Head> checked = CompletableFuture.supplyAsync(() -> headOf(pr), lookups);
         Ran ran = known.orElseGet(() -> {
-            Ran now = lookUp(token, buildId, classes, running, targetBranch, finishedBy);
+            Ran now = lookUp(token, pr, buildId, classes, running, targetBranch, finishedBy, verdict.orElse(null));
             if (now.keep())
                 kept.put(asked, now);
 
@@ -194,36 +211,184 @@ public class PrTestRuns {
         suites.evictExpired();
     }
 
-    private Ran lookUp(String token, long buildId, List<ClassFile> classes, boolean running, String targetBranch, long finishedBy) {
+    private Ran lookUp(String token, int pr, long buildId, List<ClassFile> classes, boolean running,
+        String targetBranch, long finishedBy, AnalysisResult verdict) {
         List<String> names = classes.stream().map(ClassFile::simple).filter(n -> CLASS_NAME.matcher(n).matches())
             .distinct().toList();
-        Optional<List<TcModel.TestOccurrence>> runs;
+        List<MatchedRun> wave0Matched;
+        List<MatchedRun> rerunMatched = new ArrayList<>();
+        boolean truncated;
         try {
-            runs = tc.testRunsOfClasses(token, buildId, names);
+            Optional<List<TcModel.TestOccurrence>> runs = tc.testRunsOfClasses(token, buildId, names);
+            if (runs.isEmpty())
+                return new Ran(classes, null, "TeamCity does not answer how they ran", true);
+            truncated = runs.get().size() >= TcClient.CLASS_RUNS_MAX;
+            wave0Matched = matchClasses(classes, runs.get());
+
+            Map<String, Integer> wave0BySuite = new LinkedHashMap<>();
+            for (MatchedRun m : wave0Matched) {
+                if (m.run().suite() != null)
+                    wave0BySuite.merge(m.run().suite(), 1, Integer::sum);
+            }
+            AnalysisCache.ChainReruns reruns = resolveChainReruns(token, pr, buildId, running, verdict);
+            List<Map.Entry<String, List<Long>>> suitesToAsk = reruns.rerunBuildsBySuite().entrySet().stream()
+                .filter(e -> !e.getValue().isEmpty()
+                    && (wave0BySuite.containsKey(e.getKey())
+                        || reruns.incompleteWave0Suites() == null
+                        || reruns.incompleteWave0Suites().contains(e.getKey())))
+                .toList();
+            List<RerunFetch> fetched = suitesToAsk.size() <= 1
+                ? suitesToAsk.stream().map(e -> fetchSuiteReruns(token, e.getKey(), e.getValue(), names, classes,
+                    reruns.incompleteWave0Suites(), wave0BySuite)).toList()
+                : suitesToAsk.stream()
+                    .map(e -> CompletableFuture.supplyAsync(() -> fetchSuiteReruns(token, e.getKey(), e.getValue(),
+                        names, classes, reruns.incompleteWave0Suites(), wave0BySuite), lookups))
+                    .toList().stream().map(CompletableFuture::join).toList();
+            for (RerunFetch f : fetched) {
+                if (f.rejected())
+                    return new Ran(classes, null, "TeamCity does not answer how they ran", true);
+                if (f.truncated())
+                    truncated = true;
+                rerunMatched.addAll(f.runs());
+            }
         }
         catch (RuntimeException e) {
             return new Ran(classes, null, "TeamCity could not be asked how they ran", false);
         }
-        if (runs.isEmpty())
-            return new Ran(classes, null, "TeamCity does not answer how they ran", true);
 
-        Map<ClassFile, List<PrTests.Run>> byClass = new LinkedHashMap<>();
-        for (TcModel.TestOccurrence o : runs.get()) {
-            if (o.name() == null || o.test() == null)
-                continue;
-            classes.stream().filter(c -> c.ran(o.name())).findFirst()
-                .ifPresent(c -> byClass.computeIfAbsent(c, k -> new ArrayList<>()).add(run(o)));
-        }
+        Map<ClassFile, List<PrTests.Run>> byClass = mergeRuns(wave0Matched, rerunMatched);
 
         List<String> notes = new ArrayList<>();
         if (running)
             notes.add("the RunAll is still going");
-        if (runs.get().size() >= TcClient.CLASS_RUNS_MAX)
+        if (truncated)
             notes.add("only the first " + TcClient.CLASS_RUNS_MAX + " runs were read");
 
         withMasterRuns(token, byClass, targetBranch, finishedBy).ifPresent(notes::add);
 
         return new Ran(classes, byClass, notes.isEmpty() ? null : String.join("; ", notes), true);
+    }
+
+    private Optional<AnalysisResult> knownVerdict(int pr, long buildId) {
+        if (cache == null)
+            return Optional.empty();
+        Optional<AnalysisResult> cached = cache.peekResult(buildId).filter(r -> r.prNumber() == pr);
+        if (cached.isPresent() || merged == null)
+            return cached;
+
+        return merged.verdict(pr).filter(r -> r.buildId() == buildId);
+    }
+
+    private static String evidenceOf(AnalysisResult r) {
+        return r.prEvidenceHash() != null ? r.prEvidenceHash() : String.valueOf(r.branchWatermarkAt());
+    }
+
+    private AnalysisCache.ChainReruns resolveChainReruns(String token, int pr, long buildId, boolean running,
+        AnalysisResult verdict) {
+        if (cache == null)
+            return new AnalysisCache.ChainReruns(Map.of(), Set.of());
+        Optional<AnalysisCache.ChainReruns> cached = cache.chainReruns(buildId);
+        if (cached.isPresent())
+            return cached.get();
+        if (verdict == null || verdict.revision() == null || verdict.queuedAt() <= 0)
+            return new AnalysisCache.ChainReruns(Map.of(), Set.of());
+
+        TcModel.Build chainBuild = cache.facts().chain(buildId, () -> tc.getBuildWithDeps(token, buildId));
+        ChainCollector.Wave0Suites wave0 = ChainCollector.wave0Suites(chainBuild, verdict.shrunkSuites());
+        if (wave0.buildIds().isEmpty())
+            return new AnalysisCache.ChainReruns(Map.of(), Set.of());
+
+        List<TcModel.Build> branch = verdict.mergedAt() > 0
+            ? tc.branchBuilds(token, pr).stream()
+                .filter(b -> "finished".equalsIgnoreCase(b.state()) && b.canceledInfo() == null
+                    && TcDates.epochSeconds(b.queuedDate()) > 0
+                    && TcDates.epochSeconds(b.queuedDate()) <= verdict.mergedAt())
+                .toList()
+            : tc.finishedBuildsSince(token, pr, TcDates.format(verdict.queuedAt()));
+        Map<String, Set<Long>> bySuite = new LinkedHashMap<>();
+        for (TcModel.Build b : branch) {
+            String suite = b.buildTypeId();
+            if (suite == null || !wave0.buildIds().containsKey(suite))
+                continue;
+            if (b.id() > wave0.buildIds().get(suite)
+                && verdict.revision().equalsIgnoreCase(ChainCollector.revisionOf(b)))
+                bySuite.computeIfAbsent(suite, k -> new HashSet<>()).add(b.id());
+        }
+        Map<String, List<Long>> sorted = new LinkedHashMap<>();
+        bySuite.forEach((suite, ids) -> sorted.put(suite, ids.stream().sorted().toList()));
+        AnalysisCache.ChainReruns resolved = new AnalysisCache.ChainReruns(Map.copyOf(sorted), wave0.incomplete());
+        if (!running)
+            cache.putChainReruns(buildId, resolved);
+
+        return resolved;
+    }
+
+    private RerunFetch fetchSuiteReruns(String token, String suite, List<Long> rerunIds, List<String> names,
+        List<ClassFile> classes, Set<String> incompleteWave0, Map<String, Integer> wave0BySuite) {
+        boolean wave0Complete = incompleteWave0 != null && !incompleteWave0.contains(suite);
+        int expected = wave0BySuite.getOrDefault(suite, 0);
+        List<MatchedRun> runs = new ArrayList<>();
+        boolean truncated = false;
+        for (int i = rerunIds.size() - 1; i >= 0; i--) {
+            Optional<List<TcModel.TestOccurrence>> occ = tc.testRunsOfClasses(token, rerunIds.get(i), names);
+            if (occ.isEmpty())
+                return new RerunFetch(true, false, List.of());
+            if (occ.get().size() >= TcClient.CLASS_RUNS_MAX)
+                truncated = true;
+            List<MatchedRun> inBuild = matchClasses(classes, occ.get());
+            runs.addAll(inBuild);
+            if (wave0Complete && expected > 0 && inBuild.size() >= expected)
+                break;
+        }
+
+        return new RerunFetch(false, truncated, runs);
+    }
+
+    private static List<MatchedRun> matchClasses(List<ClassFile> classes, List<TcModel.TestOccurrence> occurrences) {
+        List<MatchedRun> matched = new ArrayList<>();
+        for (TcModel.TestOccurrence o : occurrences) {
+            if (o.name() == null || o.test() == null)
+                continue;
+            classes.stream().filter(c -> c.ran(o.name())).findFirst()
+                .ifPresent(c -> matched.add(new MatchedRun(c, run(o))));
+        }
+
+        return matched;
+    }
+
+    private static Map<ClassFile, List<PrTests.Run>> mergeRuns(List<MatchedRun> wave0, List<MatchedRun> reruns) {
+        Map<ClassFile, List<PrTests.Run>> byClass = new LinkedHashMap<>();
+        for (MatchedRun m : wave0)
+            byClass.computeIfAbsent(m.cls(), k -> new ArrayList<>()).add(m.run());
+        if (reruns.isEmpty())
+            return byClass;
+
+        for (MatchedRun m : reruns)
+            byClass.computeIfAbsent(m.cls(), k -> new ArrayList<>()).add(m.run());
+
+        byClass.replaceAll((cls, all) -> {
+            Map<SuiteTest, BestBuild> winners = new LinkedHashMap<>();
+            for (PrTests.Run r : all) {
+                SuiteTest key = new SuiteTest(r.suite(), r.testId());
+                winners.merge(key, new BestBuild(hasResult(r.status()), r.suiteBuildId()), BestBuild::better);
+            }
+            List<PrTests.Run> kept = new ArrayList<>();
+            Set<String> seenOccurrences = new HashSet<>();
+            for (PrTests.Run r : all) {
+                BestBuild winner = winners.get(new SuiteTest(r.suite(), r.testId()));
+                if (r.suiteBuildId() == winner.suiteBuildId() && hasResult(r.status()) == winner.hasResult()
+                    && (r.occurrenceId() == null || seenOccurrences.add(r.occurrenceId())))
+                    kept.add(r);
+            }
+
+            return kept;
+        });
+
+        return byClass;
+    }
+
+    private static boolean hasResult(String status) {
+        return "SUCCESS".equals(status) || "FAILURE".equals(status);
     }
 
     /** The PR's head and what Ignite's check says of it; the check is unknown when GitHub could not name the head. */
@@ -379,7 +544,25 @@ public class PrTestRuns {
     private record FileKey(int pr, String targetBranch) {
     }
 
-    private record Asked(int pr, long buildId, String targetBranch, long finishedBy) {
+    private record Asked(int pr, long buildId, String targetBranch, long finishedBy, String evidence) {
+    }
+
+    private record MatchedRun(ClassFile cls, PrTests.Run run) {
+    }
+
+    private record RerunFetch(boolean rejected, boolean truncated, List<MatchedRun> runs) {
+    }
+
+    private record SuiteTest(String suite, long testId) {
+    }
+
+    private record BestBuild(boolean hasResult, long suiteBuildId) {
+        static BestBuild better(BestBuild a, BestBuild b) {
+            if (a.hasResult != b.hasResult)
+                return a.hasResult ? a : b;
+
+            return b.suiteBuildId >= a.suiteBuildId ? b : a;
+        }
     }
 
     /**

@@ -730,6 +730,8 @@ public class BlockerAnalyzer {
         AnalysisResult result = againstTarget(token, withCodeCheckErrors(judged, revision).result(prNumber, chain, now,
             watermarkAt, incompleteSince, revision, 0, List.of()), targetBranch, chain, judged.read());
 
+        cache.putChainReruns(buildId, new AnalysisCache.ChainReruns(
+            judged.read().sameCodeReruns(chain, revision), chain.wave0().incomplete()));
         cache.putResult(buildId, result);
         rememberVerdict(prNumber, result);
         // A test left unchecked is not "fixed": the run-to-run comparison waits for a complete result.
@@ -799,7 +801,7 @@ public class BlockerAnalyzer {
         return historicalVerdict(token, prNumber, chain, targetBranch, branchBuilds, counted,
             chain.baselineAt() > 0 ? chain.baselineAt() : mergedAt, mergedAt, runsAtMerge,
             t -> tc.prBranchRuns(token, prNumber, t.testId(), t.suite()).stream()
-                .filter(o -> o.build() != null && counted.test(o.build().id())).toList());
+                .filter(o -> o.build() != null && counted.test(o.build().id())).toList(), true);
     }
 
     /** Reuses the PR runs available to the saved report; only the comparison branch advances. */
@@ -872,6 +874,13 @@ public class BlockerAnalyzer {
     private AnalysisResult historicalVerdict(String token, int prNumber, ChainCollector.Chain chain, String targetBranch,
         List<TcModel.Build> branchBuilds, LongPredicate counted, long otherPrUntil, long mergedAt, List<RunRef> runsAtMerge,
         Function<FailedTest, List<TcModel.TestOccurrence>> prRuns) {
+        return historicalVerdict(token, prNumber, chain, targetBranch, branchBuilds, counted, otherPrUntil, mergedAt,
+            runsAtMerge, prRuns, false);
+    }
+
+    private AnalysisResult historicalVerdict(String token, int prNumber, ChainCollector.Chain chain, String targetBranch,
+        List<TcModel.Build> branchBuilds, LongPredicate counted, long otherPrUntil, long mergedAt, List<RunRef> runsAtMerge,
+        Function<FailedTest, List<TcModel.TestOccurrence>> prRuns, boolean storeReruns) {
         long watermarkAt = System.currentTimeMillis() / 1000 - WATERMARK_MARGIN_SECONDS;
         List<TcModel.Build> finished = branchBuilds.stream()
             .filter(b -> "finished".equalsIgnoreCase(b.state()) && b.canceledInfo() == null && counted.test(b.id()))
@@ -894,9 +903,18 @@ public class BlockerAnalyzer {
                 judged.failedLookups().first());
         }
 
-        return againstTarget(token, judged.result(prNumber, chain, now, watermarkAt, judged.failedLookups().count() == 0 ? 0 : now,
-            chain.revision() != null ? chain.revision() : chainRevision(token, chain.buildId()), mergedAt, runsAtMerge),
+        String revision = chain.revision() != null ? chain.revision() : chainRevision(token, chain.buildId());
+        AnalysisResult result = againstTarget(token, judged.result(prNumber, chain, now, watermarkAt,
+            judged.failedLookups().count() == 0 ? 0 : now, revision, mergedAt, runsAtMerge),
             targetBranch, chain, judged.read());
+        if (storeReruns && cache != null) {
+            finished.stream().filter(b -> b.buildTypeId() != null).map(ChainCollector::runRef)
+                .forEach(judged.read()::noteSeen);
+            cache.putChainReruns(chain.buildId(), new AnalysisCache.ChainReruns(
+                judged.read().sameCodeReruns(chain, revision), chain.wave0().incomplete()));
+        }
+
+        return result;
     }
 
     /**
@@ -1855,12 +1873,22 @@ public class BlockerAnalyzer {
     private static final class RunsRead {
         private final Map<String, RunRef> newest = new ConcurrentHashMap<>();
 
+        private final Set<RunRef> seen = ConcurrentHashMap.newKeySet();
+
         private final Set<String> tests = ConcurrentHashMap.newKeySet();
 
         void noteTests(FailedTest t, List<TcModel.TestOccurrence> runs) {
             String ids = runs.stream().map(o -> (o.build() == null ? 0 : o.build().id()) + "=" + o.status())
                 .collect(Collectors.joining(","));
             tests.add(t.suite() + "/" + t.testId() + "/" + t.suiteBuildId() + "/" + ids);
+            for (TcModel.TestOccurrence o : runs) {
+                if (o.build() != null) {
+                    TcModel.BuildRef b = o.build();
+                    noteSeen(new RunRef(b.buildTypeId() != null ? b.buildTypeId() : t.suite(),
+                        b.buildType() != null && b.buildType().name() != null ? b.buildType().name() : t.suiteName(),
+                        b.id(), firstRevision(b.revisions())));
+                }
+            }
         }
 
         // Two runs of the same commit can give the same visible verdict. Replaying a saved report must also
@@ -1878,9 +1906,16 @@ public class BlockerAnalyzer {
             }
         }
 
-        void note(RunRef run) {
+        void noteSeen(RunRef run) {
             if (run.suite() != null)
+                seen.add(run);
+        }
+
+        void note(RunRef run) {
+            if (run.suite() != null) {
+                seen.add(run);
                 newest.merge(run.suite(), run, (a, b) -> a.buildId() >= b.buildId() ? a : b);
+            }
         }
 
         void note(String suite, String suiteName, TcModel.Build run) {
@@ -1908,6 +1943,25 @@ public class BlockerAnalyzer {
                 .sorted(Comparator.comparing(RunRef::suiteName, Comparator.nullsLast(Comparator.naturalOrder()))
                     .thenComparingLong(RunRef::buildId))
                 .toList();
+        }
+
+        /** Suite re-runs on {@code revision} strictly newer than the chain's wave-0 run of each suite. */
+        Map<String, List<Long>> sameCodeReruns(ChainCollector.Chain chain, String revision) {
+            Map<String, Long> wave0 = chain.wave0().buildIds();
+            Map<String, Set<Long>> bySuite = new LinkedHashMap<>();
+            for (RunRef r : seen) {
+                if (r.suite() == null)
+                    continue;
+                if (revision == null ? r.revision() != null : !revision.equalsIgnoreCase(r.revision()))
+                    continue;
+                long floor = wave0.isEmpty() ? chain.buildId() : wave0.getOrDefault(r.suite(), Long.MAX_VALUE);
+                if (r.buildId() > floor)
+                    bySuite.computeIfAbsent(r.suite(), k -> new HashSet<>()).add(r.buildId());
+            }
+            Map<String, List<Long>> sorted = new LinkedHashMap<>();
+            bySuite.forEach((suite, ids) -> sorted.put(suite, ids.stream().sorted().toList()));
+
+            return Map.copyOf(sorted);
         }
     }
 
