@@ -393,7 +393,8 @@ $('reloadComparison').onclick = () => location.reload();
 function publicVerdictHtml(response, info, repo, pr) {
     if (!response) return '<p class="busy">' + T('Loading the saved verdict…') + '</p>';
     const { status, body: v } = response;
-    const running = info?.run && !(v?.mergedAt > 0) ? '<p class="notice">'
+    const newerRun = v?.liveBuildId > v?.buildId;
+    const running = !newerRun && info?.run && !(v?.mergedAt > 0) ? '<p class="notice">'
         + T('A run is in progress for this PR. Reload later for an updated verdict.') + '</p>' : '';
     if (status === 404) return running || '<p>' + T('No saved verdict yet for this PR.') + '</p>';
     if (!v || v.project !== (repo || 'ignite') || v.pr !== pr)
@@ -418,7 +419,7 @@ function publicVerdictHtml(response, info, repo, pr) {
     if (detailedMixed) {
         const knownHead = /^[a-f0-9]{40}$/i.test(info?.headSha) ? shortSha(info.headSha) : null;
         html += '<p class="notice">' + mixedNoteFrom(v, knownHead)
-            + (v.mergedAt > 0 || v.outdatedRules ? '' : ' ' + T('Only a RunAll of the PR\'s head can prove it clean.')) + '</p>';
+            + (v.mergedAt > 0 || v.outdatedRules || newerRun ? '' : ' ' + T('Only a RunAll of the PR\'s head can prove it clean.')) + '</p>';
     } else {
         if (outdated)
             html += '<p class="notice">' + T('This verdict is for an older commit. The PR is now at {0}.', esc(info.headSha)) + '</p>';
@@ -437,12 +438,20 @@ function publicVerdictHtml(response, info, repo, pr) {
     const unbased = v.missingBaselineSuites || [];
     if (unbased.length)
         html += '<p class="notice">' + esc(T('No comparable suite runs on {0}: {1}.', v.targetBranch, unbased.join(', '))) + '</p>';
-    const confirmed = known && !outdated && !v.outdatedRules && !v.mixed && (repo || info.targetBranch === compared)
+    const confirmed = known && !outdated && !newerRun && !v.outdatedRules && !v.mixed && (repo || info.targetBranch === compared)
         && !unbased.length && !info.run && v.incomplete !== true;
     const master = repo === null && confirmed && v.onlyMasterFailures === true;
-    html += publicHeading(v, confirmed, master);
-    const nextLine = publicNextLine(v, info, confirmed, master, outdated, retargeted);
-    if (nextLine) html += '<p class="muted">' + esc(nextLine) + '</p>';
+    if (newerRun && !v.outdatedRules) {
+        const run = publicBuildLink(v.tcBase, v.liveBuildId, 'RunAll #' + v.liveBuildId);
+        html += '<h2 class="rev-stale">' + T('Preliminary verdict') + '</h2><p>'
+            + T('{0} was still running when the checker saved this report.', run) + ' '
+            + T('For each suite, the report shows its latest finished run.')
+            + (v.mergedAt > 0 ? '' : ' ' + T('Reload the page to check for updates.')) + '</p>';
+    } else {
+        html += publicHeading(v, confirmed, master);
+        const nextLine = publicNextLine(v, info, confirmed, master, outdated, retargeted);
+        if (nextLine) html += '<p class="muted">' + esc(nextLine) + '</p>';
+    }
     if (!repo || compositeProject(repo))
         html += '<p>' + T('Suites run: {0} · Reused: {1}', esc(v.suitesRan), esc(v.suitesReused)) + '</p>';
     const broken = master ? matchingSuiteHeading(v.targetBranch) : T('Broken suites');

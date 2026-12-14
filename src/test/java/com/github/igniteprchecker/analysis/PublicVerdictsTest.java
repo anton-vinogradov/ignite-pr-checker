@@ -221,16 +221,64 @@ class PublicVerdictsTest {
     }
 
     @Test
+    void guestsSeeTheLatestSuitesWhileTheNextRunIsInProgress(@TempDir Path dir) throws Exception {
+        reports.ignite(result(100, 2, SHA, false));
+        reports.ignite(preliminary());
+        Path file = dir.resolve(reports.fileName());
+        reports.saveTo(file);
+
+        var restored = new PublicVerdicts(ServiceMapper.get(), TC, GH, clients, CFG, null);
+        restored.loadFrom(file);
+        var saved = restored.find("ignite", 42, null, null).orElseThrow();
+        assertThat(saved.buildId()).isEqualTo(100);
+        assertThat(saved.liveBuildId()).isEqualTo(120);
+        assertThat(saved.blockers()).isEmpty();
+        assertThat(saved.standing()).isEqualTo(Caveats.Standing.UNPROVEN);
+
+        restored.ignite(result(120, 4, SHA, false));
+        var finished = restored.find("ignite", 42, null, null).orElseThrow();
+        assertThat(finished.buildId()).isEqualTo(120);
+        assertThat(finished.liveBuildId()).isNull();
+        assertThat(finished.standing()).isEqualTo(Caveats.Standing.BLOCKERS);
+    }
+
+    @Test
+    void aPreliminaryReportCannotAdvanceTheComparison() throws Exception {
+        reports.ignite(result(100, 2, SHA, false));
+        var source = reports.find("ignite", 42, null, null).orElseThrow();
+        reports.ignite(preliminary());
+        TcClient tc = mock(TcClient.class);
+        BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new BaselineComparisonController(reports, tc, analyzer,
+            mock(PendingCommits.class), null)).build();
+        String key = "?project=ignite&pr=42&build=100&targetBranch=master&sha=" + SHA;
+        mvc.perform(get("/api/verdict/baseline" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isNotFound());
+        mvc.perform(post("/api/verdict/compare" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isConflict());
+        verifyNoInteractions(tc, analyzer);
+
+        var delayed = result(100, 4, SHA, false).withBaseline("master", List.of(), Set.of(), 2, 110);
+        assertThat(reports.changeBase(source, delayed)).isFalse();
+    }
+
+    private static AnalysisResult preliminary() {
+        return new AnalysisResult(42, 100, "pull/42/head", 3, List.of(), List.of(), List.of(), List.of(),
+            List.of(), 140, 0, false, 0, true, 120, 0, 0, 1, 0, List.of(), List.of(), List.of(), 0, SHA, 0);
+    }
+
+    @Test
     void aGuestCannotGetAGreenVerdictFromAnOldSnapshotThatCouldMissAReRun(@TempDir Path dir) throws Exception {
         var file = dir.resolve(reports.fileName());
         Files.writeString(file, """
             [{"project":"ignite","pr":42,"buildId":100,"standing":"CLEAN","tcBase":"https://ci2.ignite.apache.org/",
-              "filtered":[],"blockers":[],"onlyMasterFailures":true}]
+              "filtered":[],"blockers":[],"onlyMasterFailures":true,"mixed":true}]
             """);
         reports.loadFrom(file);
         var saved = reports.find("ignite", 42, null, null).orElseThrow();
         assertThat(saved.standing()).isEqualTo(Caveats.Standing.UNPROVEN);
         assertThat(saved.onlyMasterFailures()).isFalse();
+        assertThat(saved.mixed()).isFalse();
         assertThat(ServiceMapper.get().writeValueAsString(saved)).contains("\"outdatedRules\":true");
     }
 

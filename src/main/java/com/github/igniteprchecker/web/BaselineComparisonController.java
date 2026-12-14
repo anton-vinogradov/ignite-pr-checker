@@ -84,7 +84,7 @@ public class BaselineComparisonController {
             || targetBranch.isBlank())
             return null;
         return reports.find(project, pr, null, null)
-            .filter(r -> r.buildId() == build && sha.equalsIgnoreCase(r.revision())
+            .filter(r -> r.buildId() == build && r.liveBuildId() == null && sha.equalsIgnoreCase(r.revision())
                 && targetBranch.equals(r.targetBranch()) && r.finishedAt() > 0).orElse(null);
     }
 
