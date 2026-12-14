@@ -84,7 +84,10 @@ public class PublicVerdicts implements SnapshotCache {
     }
 
     public void remember(String project, String sha, long build, AnalysisResult r, String igniteSha, Long rerunId) {
-        if (!supports(project) || r.live() || r.finishedAt() <= 0 || r.prNumber() <= 0 || build <= 0)
+        if (!supports(project) || r.finishedAt() <= 0 || r.prNumber() <= 0 || build <= 0)
+            return;
+        // A finished RunAll can already include suites from a newer RunAll still in progress.
+        if (r.live() && (!"ignite".equals(project) || r.buildId() != build || r.liveBuildId() <= build))
             return;
 
         keep(report(project, sha, build, r, igniteSha, rerunId));
@@ -140,7 +143,7 @@ public class PublicVerdicts implements SnapshotCache {
             "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites(),
             r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash(), r.mergedAt(), failedBuild, List.copyOf(skipped),
             unstable, revision(igniteSha), rerunId != null && rerunId > 0 ? rerunId : null, recoveredBuild,
-            otherCodeRuns, r.outdatedRules() ? null : TestVerdict.RULES);
+            otherCodeRuns, r.outdatedRules() ? null : TestVerdict.RULES, r.live() ? r.liveBuildId() : null);
     }
 
     private static String failedRootOnly(AnalysisResult r, List<BrokenGroup> groups, List<Item> cancelled,
@@ -161,7 +164,8 @@ public class PublicVerdicts implements SnapshotCache {
         Report next = report("ignite", result.revision(), result.buildId(), result);
         synchronized (this) {
             Report current = find("ignite", source.pr(), null, null).orElse(null);
-            if (current == null || current.buildId() != next.buildId() || current.computedAt() > next.computedAt()
+            if (current == null || current.liveBuildId() != null || current.buildId() != next.buildId()
+                || current.computedAt() > next.computedAt()
                 || !current.matches("ignite", next.pr(), next.revision()) || !current.targetBranch().equals(next.targetBranch())
                 || current.mergedAt() != null && current.mergedAt() > 0 || !next.selectedBase()
                 || current.baselineAt() > next.baselineAt()
@@ -379,13 +383,17 @@ public class PublicVerdicts implements SnapshotCache {
         List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered, String tcBase,
         String targetBranch, List<String> missingBaselineSuites, long baselineBuildId, long baselineAt,
         String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites, List<Item> unstableSuites,
-        String igniteSha, Long rerunId, String recoveredBuild, List<RunRef> otherCodeRuns, Integer rules) {
+        String igniteSha, Long rerunId, String recoveredBuild, List<RunRef> otherCodeRuns, Integer rules,
+        Long liveBuildId) {
         public Report {
             // Older versions could clear a failed test when its suite passed without running it.
             if ("ignite".equals(project) && (rules == null || rules != TestVerdict.RULES)) {
                 if (standing == Caveats.Standing.CLEAN)
                     standing = Caveats.Standing.UNPROVEN;
                 onlyMasterFailures = false;
+                // Older reports could count an unknown revision as a different commit.
+                if (otherCodeRuns == null || otherCodeRuns.isEmpty())
+                    mixed = false;
             }
             // Ignite archives written before release-branch comparisons always used master.
             if (targetBranch == null && "ignite".equals(project))
@@ -406,7 +414,7 @@ public class PublicVerdicts implements SnapshotCache {
                 mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
                 shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
                 baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
-                recoveredBuild, otherCodeRuns, rules);
+                recoveredBuild, otherCodeRuns, rules, liveBuildId);
         }
 
         boolean selectedBase() {

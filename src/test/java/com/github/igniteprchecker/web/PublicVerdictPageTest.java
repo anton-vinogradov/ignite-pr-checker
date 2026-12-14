@@ -394,6 +394,42 @@ class PublicVerdictPageTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"CLEAN", "UNPROVEN", "BLOCKERS"})
+    void aNewerRunInTheSavedReportMakesTheVerdictPreliminaryEvenWithoutLiveStatus(String standing) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/prs', { body: [{ number: 13575, headSha: sha, targetBranch: 'master' }] });
+            const standing = '%s';
+            page.route('/api/public/verdict', { body: { ...saved, standing, liveBuildId: 9120,
+                blockers: standing === 'BLOCKERS' ? saved.blockers : [],
+                brokenSuites: standing === 'CLEAN' ? [] : saved.brokenSuites, onlyMasterFailures: standing === 'UNPROVEN' } });
+            await page.load('/ignite?pr=13575');
+            report({ html: page.el('publicVerdict').innerHTML, text: page.text('publicVerdict') });
+            """.formatted(standing));
+
+        assertThat(out.get("text").asText()).contains("RunAll #9001", "Preliminary verdict", "RunAll #9120 was still running",
+            "For each suite, the report shows its latest finished run.", "Reload the page");
+        assertThat(out.get("html").asText()).contains("https://ci2.example/build/9120")
+            .doesNotContain("rev-ok", "Nothing to fix", "Next:", "<button");
+        if ("BLOCKERS".equals(standing))
+            assertThat(out.get("text").asText()).contains("ClientReconnectTest.testReconnect");
+    }
+
+    @Test
+    void theLivePrListDoesNotAddASecondNoticeOrSuggestAnotherRunOnMixedCode() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            const head = 'b'.repeat(40);
+            page.route('/api/prs', { body: [{ number: 13575, run: { step: 3 }, headSha: head }] });
+            page.route('/api/public/verdict', { body: { ...saved, liveBuildId: 9120, mixed: true,
+                otherCodeRuns: [{ suiteName: 'Control Utility 5', buildId: 9119, revision: head }] } });
+            await page.load('/ignite?pr=13575');
+            report({ text: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("text").asText()).contains("Mixed run", "RunAll #9120 was still running")
+            .doesNotContain("A run is in progress", "Only a RunAll", "Next:");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CLEAN", "UNPROVEN", "BLOCKERS"})
     void anOlderVerdictKeepsTheEvidenceWithoutGivingAdviceBasedOnIt(String standing) throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
             page.route('/api/prs', { body: [{ number: 13575, headSha: sha, targetBranch: 'master' }] });
@@ -415,7 +451,7 @@ class PublicVerdictPageTest {
     @Test
     void aMergedPrWithAnOlderVerdictDoesNotPromiseAnotherAnalysis() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
-            page.route('/api/public/verdict', { body: { ...saved, outdatedRules: true, mergedAt: RUN_FINISHED } });
+            page.route('/api/public/verdict', { body: { ...saved, outdatedRules: true, liveBuildId: 9120, mergedAt: RUN_FINISHED } });
             await page.load('/ignite?pr=13575');
             report({ text: page.text('publicVerdict') });
             """);

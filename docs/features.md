@@ -218,6 +218,8 @@ Guests can read it. Account settings and build controls require signing in.
 Each Ignite RunAll starts with the target branch history available when the PR run finished.
 A suite re-run updates that suite and keeps the selected target run. If a re-run fails before reaching
 a test, its previous failure remains unresolved. The report flags results from different commits as `mixed`.
+When another RunAll starts, the checker includes its finished suites in the report for everyone, including guests.
+The verdict stays preliminary while that run is in progress.
 
 When you open an Ignite PR after signing in, the checker looks for a newer completed RunAll of its target branch.
 Choose **Compare with the latest run** to update the report for everyone, including guests.
