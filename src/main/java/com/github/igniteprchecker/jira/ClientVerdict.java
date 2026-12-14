@@ -146,9 +146,9 @@ public final class ClientVerdict {
             .append(ink.link("build " + ran, tcBase + "build/" + ran))
             .append(" ran this PR's head ").append(clientCommit(ink, run))
             .append(" against Ignite master at ").append(igniteCommit(ink, run)).append('.');
-        String page = run.page() == null ? null : VisaService.reportUrl(run.page(), ran, run.clientSha());
+        String page = run.page();
         if (page != null)
-            b.append(" ").append(ink.link("Full verdict", page)).append('.');
+            b.append(" ").append(ink.link("Current report", page)).append('.');
         b.append("\n\n");
         body(ink, tcBase, ran, r, page, run.composite(), b);
         rerunLine(ink, tcBase, run, rerun, b);
@@ -164,8 +164,7 @@ public final class ClientVerdict {
     public static String wiki(String tcBase, Run run, AnalysisResult r, Rerun rerun) {
         Ink ink = Ink.WIKI;
         long ran = ran(run, rerun);
-        String page = run.composite() && run.page() != null
-            ? VisaService.reportUrl(run.page(), ran, run.clientSha()) : null;
+        String page = run.composite() ? run.page() : null;
         StringBuilder b = new StringBuilder();
         b.append("Ignite PR Checker verdict for ")
             .append(ink.link("PR " + run.pr() + " of " + run.clientRepo(), pullUrl(run)))
@@ -177,7 +176,7 @@ public final class ClientVerdict {
             .append(" against Ignite master at ").append(igniteCommit(ink, run))
             .append(run.composite() ? ". The verdict covers its dependent suites." : ". No other suite ran.");
         if (page != null)
-            b.append(' ').append(ink.link("Full verdict", page)).append('.');
+            b.append(' ').append(ink.link("Current report", page)).append('.');
         b.append("\n\n");
         body(ink, tcBase, ran, r, null, run.composite(), b);
         rerunLine(ink, tcBase, run, rerun, b);
@@ -211,7 +210,7 @@ public final class ClientVerdict {
     /**
      * What failed and why, the verdict's standing, the tests not blamed, and what the tags of the lists mean; past the
      * tests a list shows, it links those of build {@code ran}. With the checker's {@code page} of the PR, the tests not
-     * blamed are only counted, and the page lists them; without it, as in the visa, they are listed.
+     * blamed are counted with a link to the build. Without it, as in the visa, they are listed.
      */
     private static void body(Ink ink, String tcBase, long ran, AnalysisResult r, String page, boolean composite,
         StringBuilder b) {
@@ -294,13 +293,13 @@ public final class ClientVerdict {
                     .append('\n');
             }
             else {
-                b.append(ink.bold(notBlamed + ".")).append(' ').append(ink.link("The checker's page", page))
-                    .append(n == 1 ? " shows it.\n\n" : " lists them.\n\n");
+                b.append(ink.bold(notBlamed + ".")).append(' ').append(ink.link("All tests in this build", tests))
+                    .append(".\n\n");
             }
         }
 
         List<TestVerdict> tagged = Stream.concat(r.blockers().stream(), r.watch().stream()).toList();
-        TestGroups groups = new TestGroups(tcBase, null);
+        TestGroups groups = new TestGroups(tcBase, null, "master");
         String legend = ink == Ink.MARKDOWN ? groups.markdownLegend(tagged) : groups.wikiLegend(tagged);
         if (!legend.isEmpty())
             b.append(legend).append("\n\n");
@@ -372,7 +371,7 @@ public final class ClientVerdict {
     private static String list(Ink ink, String tcBase, List<TestVerdict> tests, String allTests) {
         StringBuilder b = new StringBuilder();
         tests.stream().limit(LISTED).forEach(t -> {
-            String tags = TestGroups.tags(t);
+            String tags = TestGroups.tags(t, "master");
             String url = TestGroups.rowUrl(tcBase, t);
             b.append("- ").append(ink.code(shown(t.name()))).append(" — ").append(ink.text(t.reason()))
                 .append(tags.isEmpty() ? "" : " (" + tags + ")").append(url == null ? "" : " · " + ink.link("TC", url))

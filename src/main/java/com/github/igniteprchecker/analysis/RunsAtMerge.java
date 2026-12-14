@@ -10,11 +10,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -130,30 +128,31 @@ public class RunsAtMerge {
 
         long mergedAt = kept.get().mergedAt();
         AnalysisResult atMerge = kept.get().verdict();
-        List<TcModel.Build> builds = tc.branchBuilds(token, pr);
-        Set<Long> afterMerge = builds.stream().filter(b -> TcDates.epochSeconds(b.queuedDate()) > mergedAt)
-            .map(TcModel.Build::id).collect(Collectors.toSet());
+        List<TcModel.Build> builds = tc.branchBuilds(token, pr, atMerge.queuedAt());
         long readUntil = atMerge.branchWatermarkAt() > 0 ? atMerge.branchWatermarkAt() : mergedAt;
-        List<TcModel.Build> unread = builds.stream()
-            .filter(b -> !afterMerge.contains(b.id()) && b.canceledInfo() == null
-                && (!finished(b) || TcDates.epochSeconds(b.finishDate()) > readUntil))
+        List<TcModel.Build> eligible = builds.stream()
+            .filter(b -> queuedByMerge(b, mergedAt) && b.canceledInfo() == null).toList();
+        // A RunAll sent to the front of the queue can finish before an older one.
+        long chain = eligible.stream().filter(b -> runAll.equals(b.buildTypeId()) && finished(b))
+            .mapToLong(TcModel.Build::id).reduce(atMerge.buildId(), Math::max);
+        List<TcModel.Build> unread = eligible.stream()
+            .filter(b -> !runAll.equals(b.buildTypeId()) || b.id() >= chain)
+            .filter(b -> !finished(b) || TcDates.epochSeconds(b.finishDate()) > readUntil)
             .toList();
         List<TcModel.Build> ended = unread.stream().filter(RunsAtMerge::finished).toList();
 
         boolean waiting = clock.getAsLong() < mergedAt * 1000 + WAIT_MS;
         if (waiting && ended.size() < unread.size())
             return;
-        if (ended.isEmpty() && !kept.get().needsRecalculation() && !mayHaveReadARunAfterTheMerge(atMerge, builds, afterMerge)) {
+        if (ended.isEmpty() && chain == atMerge.buildId() && !kept.get().needsRecalculation()
+            && !mayHaveReadARunAfterTheMerge(atMerge, builds, mergedAt)) {
             merged.settled(pr);
 
             return;
         }
 
-        long chain = ended.stream().filter(b -> runAll.equals(b.buildTypeId())).mapToLong(TcModel.Build::id).max()
-            .orElse(atMerge.buildId());
-        AnalysisResult verdict = atMerge.targetBranch() == null
-            ? analyzer.verdictAtMerge(token, pr, chain, mergedAt, afterMerge, builds, named(ended))
-            : analyzer.verdictAtMerge(token, pr, chain, mergedAt, afterMerge, builds, named(ended), atMerge.targetBranch());
+        AnalysisResult verdict = analyzer.verdictAtMerge(token, pr, chain, mergedAt, builds, named(ended),
+            atMerge.targetBranch());
         if (verdict.incompleteSince() == 0)
             merged.completed(pr, verdict);
         else if (clock.getAsLong() >= mergedAt * 1000 + MergedVerdicts.LOOK_BACK_MS)
@@ -165,10 +164,10 @@ public class RunsAtMerge {
      * the time the verdict was computed.
      */
     private static boolean mayHaveReadARunAfterTheMerge(AnalysisResult atMerge, List<TcModel.Build> builds,
-        Set<Long> afterMerge) {
+        long mergedAt) {
         long computedAt = atMerge.computedAt() / 1000;
 
-        return builds.stream().anyMatch(b -> afterMerge.contains(b.id()) && finished(b) && b.canceledInfo() == null
+        return builds.stream().anyMatch(b -> !queuedByMerge(b, mergedAt) && finished(b) && b.canceledInfo() == null
             && TcDates.epochSeconds(b.finishDate()) <= computedAt);
     }
 
@@ -184,6 +183,12 @@ public class RunsAtMerge {
             .sorted(Comparator.comparingLong(TcModel.Build::id))
             .map(ChainCollector::runRef)
             .toList();
+    }
+
+    static boolean queuedByMerge(TcModel.Build build, long mergedAt) {
+        long queued = TcDates.epochSeconds(build.queuedDate());
+
+        return queued > 0 && queued <= mergedAt;
     }
 
     private static boolean finished(TcModel.Build b) {

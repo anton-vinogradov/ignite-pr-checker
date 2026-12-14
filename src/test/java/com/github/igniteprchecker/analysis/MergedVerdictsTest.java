@@ -48,9 +48,31 @@ class MergedVerdictsTest {
     private final GithubClient github = mock(GithubClient.class);
 
     @Test
+    void anArchivedPassUnderOlderRulesCannotConfirmThatEveryReRunPassed(@TempDir Path dir) throws Exception {
+        AnalysisResult clean = new AnalysisResult(PR, 100, "pull/" + PR + "/head", 1_000, List.of(), List.of(),
+            List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 0, 0, 10, 0);
+        cache.putResult(100, clean);
+        openAre(13600);
+        when(github.prOutcome(PR)).thenReturn(merged());
+        merged(dir).sweep();
+
+        Path file = dir.resolve(PR + ".json");
+        ObjectNode archive = (ObjectNode)mapper.readTree(file.toFile());
+        archive.put("rules", TestVerdict.RULES - 1);
+        archive.put("runsAtMergeDue", false);
+        mapper.writeValue(file.toFile(), archive);
+
+        AnalysisResult saved = merged(dir).verdict(PR).orElseThrow();
+        assertThat(saved.mergedAt()).isEqualTo(MERGED_AT);
+        assertThat(saved.outdatedRules()).isTrue();
+        assertThat(Caveats.standing(saved, null)).isEqualTo(Caveats.Standing.UNPROVEN);
+        assertThat(Caveats.onPage(saved)).containsExactly("This report may be missing the latest suite re-runs.");
+    }
+
+    @Test
     void aMergedPrKeepsTheVerdictItHadAtTheMerge(@TempDir Path dir) throws Exception {
         cache.putResult(9391879L, verdict(9391879L, 1_000));
-        cache.putResult(9391500L, verdict(9391500L, 500));
+        cache.putResult(9391500L, verdict(9391500L, 1500));
         openAre(13600);
         when(github.prOutcome(PR)).thenReturn(merged());
 
@@ -61,7 +83,7 @@ class MergedVerdictsTest {
                 "\"reason\":\"pre-existing: fails 15/98 on master on JDK 17\"");
         MergedVerdicts restarted = merged(dir);
         AnalysisResult kept = restarted.verdict(PR).orElseThrow();
-        assertThat(kept.buildId()).as("the one shown last").isEqualTo(9391879L);
+        assertThat(kept.buildId()).as("the latest RunAll even if an older run finished analysis last").isEqualTo(9391879L);
         assertThat(kept.mergedAt()).isEqualTo(MERGED_AT);
         assertThat(kept.blockers()).extracting(TestVerdict::name)
             .containsExactly("GridCommandHandlerTest.testCacheIdle");

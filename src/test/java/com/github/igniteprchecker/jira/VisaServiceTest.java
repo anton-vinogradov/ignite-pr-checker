@@ -16,6 +16,30 @@ class VisaServiceTest {
         new TeamcityProperties("https://ci2.ignite.apache.org/"), "https://ignite-pr-checker.is-a.dev");
 
     @Test
+    void aMissingTestAfterAPassDoesNotPromiseAnAutomaticRetry() {
+        var test = new TestVerdict(1L, "T.testJoin", "CalciteSql2", 100, "Calcite SQL 2", "o1", false,
+            false, TestVerdict.NO_CONFIRMED_PASS, "FP", 0);
+        var run = new AnalysisResult(42, 110, "pull/42/head", 1_000, List.of(), List.of(), List.of(), List.of(),
+            List.of(), 140, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(test), 0);
+
+        assertThat(visas.composeMarkdown(42, run)).contains("No confirmed pass in the latest suite run",
+            "check whether the latest suite runs included the failed tests").doesNotContain("TeamCity errors", "↻", "✅");
+    }
+
+    @Test
+    void theCommentSeparatesSkippedTestsFromTeamCityErrors() {
+        var skipped = new TestVerdict(1L, "T.testJoin", "CalciteSql2", 100, "Calcite SQL 2", "o1", false,
+            false, TestVerdict.NO_CONFIRMED_PASS, "FP", 0);
+        var unchecked = new TestVerdict(2L, "T.testScan", "Cache", 101, "Cache", "o2", false,
+            false, "could not verify (TeamCity error: 502)", "F", 0);
+        var run = new AnalysisResult(42, 110, "pull/42/head", 1_000, List.of(), List.of(), List.of(), List.of(),
+            List.of(), 140, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(unchecked, skipped), 1);
+
+        assertThat(visas.composeMarkdown(42, run)).containsSubsequence("No confirmed pass in the latest suite run",
+            "T.testJoin", "1 failed test could not be checked (TeamCity errors)", "T.testScan");
+    }
+
+    @Test
     void nothingToReportReadsGreen() {
         String md = visas.composeMarkdown(42, result(List.of(), List.of(), false));
 
@@ -31,13 +55,13 @@ class VisaServiceTest {
         String md = visas.composeMarkdown(42, r);
         assertThat(md)
             .doesNotContain("No blockers")
-            .startsWith("⚠️ **No proven blockers yet, 1 test needs a re-run** · [full verdict](")
+            .startsWith("⚠️ **No proven blockers yet, 1 test needs a re-run** · [current report](")
             .contains("- Calcite SQL 2 · `T.testJoin` — one run of this code")
             .contains("**Next:** re-run Calcite SQL 2.");
 
         assertThat(visas.compose(42, r))
             .doesNotContain("No blockers")
-            .startsWith("(!) *No proven blockers yet, 1 test needs a re-run* — [Ignite PR Checker|")
+            .startsWith("(!) *No proven blockers yet, 1 test needs a re-run* — Ignite PR Checker · [current report for PR ")
             .contains("*Next:* re-run Calcite SQL 2.");
     }
 

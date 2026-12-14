@@ -17,9 +17,11 @@ import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.PrTests;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.github.GithubClient;
+import com.github.igniteprchecker.github.PrSummary;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcDates;
 import com.github.igniteprchecker.tc.dto.TcModel;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -30,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * TcpDiscoveryClientTopologyGapTest came in with PR 13327 taking 298 s, passed there once, and now fails 18 of 100
@@ -287,7 +290,7 @@ class PrTestRunsTest {
         when(tc.testRunsOfClasses(eq(TOK), eq(9392100L), any())).thenReturn(Optional.of(List.of(
             runInBuild(9392100L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
                 + "GridCommandHandlerTest.testNewOption", "SUCCESS", 1_100, CONTROL))));
-        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(Map.of(CONTROL, List.of(9392100L)), Set.of()));
+        cache.putResult(CHAIN, cachedVerdict("rerun").withSuiteReruns(Map.of(CONTROL, 9392100L), Set.of()));
 
         PrTests answer = prTests.of(TOK, PR, CHAIN, false);
 
@@ -308,8 +311,7 @@ class PrTestRunsTest {
             runInBuild(9565125L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
                 + "GridCommandHandlerTest.testNewOption", "FAILURE", 295_000, CONTROL))));
         when(tc.getBaseBranchHistory(TOK, 3, CONTROL)).thenReturn(List.of());
-        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(
-            Map.of(CONTROL, List.of(9565031L, 9565125L)), Set.of()));
+        cache.putResult(CHAIN, cachedVerdict("rerun").withSuiteReruns(Map.of(CONTROL, 9565125L), Set.of()));
 
         PrTests answer = prTests.of(TOK, PR, CHAIN, false);
 
@@ -317,7 +319,38 @@ class PrTestRunsTest {
             .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId, PrTests.Run::occurrenceId,
                 PrTests.Run::masterRuns)
             .containsExactly(tuple("FAILURE", 9565125L, "build:(id:9565125),id:3", 0)));
-        verify(tc, never()).testRunsOfClasses(eq(TOK), eq(9565031L), any());
+    }
+
+    @Test
+    void theLatestSuiteReplacesPriorResultsEvenForIgnoredAndMissingTests() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        String test = "GridCommandHandlerTest.test";
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(100, 1, test + "One", "SUCCESS", 200, CONTROL),
+            runInBuild(100, 2, test + "Two", "FAILURE", 200, CONTROL),
+            runInBuild(100, 3, test + "Three", "SUCCESS", 200, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(102L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(102, 1, test + "One", "UNKNOWN", 0, CONTROL),
+            runInBuild(102, 2, test + "Two", "UNKNOWN", 0, CONTROL))));
+        cache.putResult(CHAIN, cachedVerdict("rerun").withSuiteReruns(Map.of(CONTROL, 102L), Set.of()));
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::testId, PrTests.Run::status, PrTests.Run::suiteBuildId)
+            .containsExactly(tuple(1L, "UNKNOWN", 102L), tuple(2L, "UNKNOWN", 102L)));
+    }
+
+    @Test
+    void aRerunThatDidNotReachThisClassDoesNotShowItsOldPass() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(100, 1, "GridCommandHandlerTest.test", "SUCCESS", 200, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(101L), any())).thenReturn(Optional.of(List.of()));
+        cache.putResult(CHAIN, cachedVerdict("rerun").withSuiteReruns(Map.of(CONTROL, 101L), Set.of()));
+
+        assertThat(prTests.of(TOK, PR, CHAIN, false).classes()).singleElement()
+            .satisfies(c -> assertThat(c.runs()).isEmpty());
     }
 
     @Test
@@ -327,8 +360,8 @@ class PrTestRunsTest {
             runInBuild(9564875L, 1, "IgniteSpiDiscoverySelfTestSuite: org.apache.ignite.spi.discovery.tcp."
                 + "TcpDiscoveryClientTopologyGapTest.testClientReconnect", "SUCCESS", 4_000,
                 "IgniteTests24Java8_Spi"))));
-        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(
-            Map.of("IgniteTests24Java8_Cache1", List.of(9565120L)), Set.of()));
+        cache.putResult(CHAIN, cachedVerdict("rerun").withSuiteReruns(
+            Map.of("IgniteTests24Java8_Cache1", 9565120L), Set.of()));
 
         PrTests answer = prTests.of(TOK, PR, CHAIN, false);
 
@@ -345,8 +378,8 @@ class PrTestRunsTest {
             runInBuild(9392200L, 1, "IgniteSpiDiscoverySelfTestSuite: org.apache.ignite.spi.discovery.tcp."
                 + "TcpDiscoveryClientTopologyGapTest.testClientReconnect", "SUCCESS", 18_000,
                 "IgniteTests24Java8_Spi"))));
-        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(
-            Map.of("IgniteTests24Java8_Spi", List.of(9392200L)), Set.of("IgniteTests24Java8_Spi")));
+        cache.putResult(CHAIN, cachedVerdict("rerun").withSuiteReruns(
+            Map.of("IgniteTests24Java8_Spi", 9392200L), Set.of("IgniteTests24Java8_Spi")));
 
         PrTests answer = prTests.of(TOK, PR, CHAIN, false);
 
@@ -365,13 +398,71 @@ class PrTestRunsTest {
             runInBuild(9392300L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
                 + "GridCommandHandlerTest.testNewOption", "FAILURE", 2_500, CONTROL))));
         when(tc.getBaseBranchHistory(TOK, 3, CONTROL)).thenReturn(masterRuns(5));
-        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(Map.of(CONTROL, List.of(9392300L)), Set.of()));
+        cache.putResult(CHAIN, cachedVerdict("rerun").withSuiteReruns(Map.of(CONTROL, 9392300L), Set.of()));
 
         PrTests answer = prTests.of(TOK, PR, CHAIN, false);
 
         assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
             .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId, PrTests.Run::masterRuns)
             .containsExactly(tuple("FAILURE", 9392300L, 5)));
+    }
+
+    @Test
+    void aReRunThatFinishesAfterMergeReplacesTheLiveCardEvenAfterRestart(@TempDir Path dir) throws Exception {
+        String test = "GridCommandHandlerTest.test";
+        String head = "a".repeat(40);
+        when(github.listedHead(eq(PR), anyLong())).thenReturn(head);
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "added")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            run(1, test, "FAILURE", 200, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9392100L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9392100L, 1, test, "SUCCESS", 200, CONTROL))));
+        cache.putResult(CHAIN, cachedVerdict("before"));
+        Path snapshot = dir.resolve(cache.fileName());
+        cache.saveTo(snapshot);
+        MergedVerdicts merged = new MergedVerdicts(github, cache, dir, Jackson2Defaults.mapper());
+        merged.load();
+        PrTestRuns cards = new PrTestRuns(github, tc, cache, Runnable::run, System::currentTimeMillis, merged);
+        assertThat(cards.of(TOK, PR, CHAIN, false).classes().get(0).runs())
+            .extracting(PrTests.Run::status).containsExactly("FAILURE");
+
+        when(github.openPrs()).thenReturn(List.of(new PrSummary(PR + 1, "Other", "u", null, null, null)));
+        when(github.prOutcome(PR)).thenReturn(new GithubClient.PrOutcome(true, true, 1_797_180_000L, "abc", head, "PR"));
+        merged.sweep();
+        merged.completed(PR, merged.verdict(PR).orElseThrow().withBaseline("master", List.of(), Set.of(), 0, 0, "after")
+            .withSuiteReruns(Map.of(CONTROL, 9392100L), Set.of()));
+
+        AnalysisCache restored = new AnalysisCache(cfg, Jackson2Defaults.mapper());
+        restored.loadFrom(snapshot);
+        assertThat(restored.peekResult(CHAIN).orElseThrow().latestSuiteBuilds()).isEmpty();
+        MergedVerdicts archive = new MergedVerdicts(github, restored, dir, Jackson2Defaults.mapper());
+        archive.load();
+        PrTestRuns restarted = new PrTestRuns(github, tc, restored, Runnable::run, System::currentTimeMillis, archive);
+        for (PrTestRuns view : List.of(cards, restarted)) {
+            assertThat(view.of(TOK, PR, CHAIN, false).classes().get(0).runs())
+                .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId)
+                .containsExactly(tuple("SUCCESS", 9392100L));
+        }
+        verify(tc, never()).getBuildWithDeps(TOK, CHAIN);
+    }
+
+    @Test
+    void anArchiveForAnotherPrOrChainCannotReplaceTheRequestedSuites() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "added")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of()));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9392100L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9392100L, 1, "GridCommandHandlerTest.test", "SUCCESS", 200, CONTROL))));
+        cache.putResult(CHAIN, cachedVerdict("requested").withSuiteReruns(Map.of(CONTROL, 9392100L), Set.of()));
+
+        for (AnalysisResult other : List.of(cachedVerdict(PR + 1, CHAIN, "other"),
+            cachedVerdict(PR, CHAIN + 1, "other"))) {
+            MergedVerdicts merged = mock(MergedVerdicts.class);
+            when(merged.verdict(PR)).thenReturn(Optional.of(other));
+            PrTestRuns cards = new PrTestRuns(github, tc, cache, Runnable::run, System::currentTimeMillis, merged);
+
+            assertThat(cards.of(TOK, PR, CHAIN, false).classes().get(0).runs())
+                .extracting(PrTests.Run::suiteBuildId).containsExactly(9392100L);
+        }
     }
 
     @Test
@@ -417,13 +508,39 @@ class PrTestRunsTest {
     }
 
     @Test
+    void aNewHeadInvalidatesTheFileListEvenBeforeAnotherRun() {
+        cache.putResult(CHAIN, cachedVerdict("same-runs"));
+        when(github.listedHead(eq(PR), anyLong())).thenReturn("a".repeat(40), "b".repeat(40));
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(GAP, "added")))
+            .thenReturn(List.of(new GithubClient.PrFile(HANDLER, "added")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of()));
+
+        assertThat(prTests.of(TOK, PR, CHAIN, false).classes()).extracting(PrTests.TestClass::path).containsExactly(GAP);
+        assertThat(prTests.of(TOK, PR, CHAIN, false).classes()).extracting(PrTests.TestClass::path).containsExactly(HANDLER);
+    }
+
+    private static AnalysisResult cachedVerdict(String evidence) {
+        return cachedVerdict(PR, CHAIN, evidence);
+    }
+
+    private static AnalysisResult cachedVerdict(int pr, long buildId, String evidence) {
+        return new AnalysisResult(pr, buildId, "pull/" + pr + "/head", 4_000, List.of(), List.of(), List.of(),
+            List.of(), List.of(), 1, 0, false, 0, false, 0, 1, 2, 3, 4)
+            .withBaseline("master", List.of(), Set.of(), 0, 0, evidence, Map.of(), Set.of());
+    }
+
+    @Test
     void testClassAddedAfterRunAllIsPickedUpFromNewerCommitSuiteRerun() {
+        cache.putResult(CHAIN, cachedVerdict("before"));
+        when(github.prTestFiles(PR)).thenReturn(List.of());
+        assertThat(prTests.of(TOK, PR, CHAIN, false).classes()).isEmpty();
+
+        cache.putResult(CHAIN, cachedVerdict("after").withSuiteReruns(Map.of(CONTROL, 9566000L), Set.of()));
         when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "added")));
         when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of()));
         when(tc.testRunsOfClasses(eq(TOK), eq(9566000L), any())).thenReturn(Optional.of(List.of(
             runInBuild(9566000L, 42, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
                 + "GridCommandHandlerTest.testAddedInNextCommit", "SUCCESS", 900, CONTROL))));
-        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(Map.of(CONTROL, List.of(9566000L)), Set.of()));
 
         PrTests answer = prTests.of(TOK, PR, CHAIN, false);
 

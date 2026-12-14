@@ -3,6 +3,8 @@ package com.github.igniteprchecker.web;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -169,6 +171,38 @@ class LateAnswersPageTest {
 
         assertThat(out.get("shown").asLong()).isEqualTo(9100L);
         assertThat(out.get("list").asText()).contains("NewerTest").doesNotContain("OlderTest");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"prEvidenceHash: 'rerun'", "baselineBuildId: 8888", "pushed: { headRevision: 'c'.repeat(40) }"})
+    void theLatestTestCardWinsEvenOnTheSameRunAll(String update) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + HELD + """
+            hold('/api/pr-tests');
+            await page.load('?pr=13575');
+            page.route('/api/pr-tests', { body: { buildId: 9001, classes: [
+                { name: 'org.apache.ignite.NewerTest', path: 'p', added: true, runs: [] }] } });
+            page.route('/api/analyze', { body: verdict({ %s }) });
+            await page.run('analyze')(13575, true);
+            await page.settle();
+            await release('/api/pr-tests', { body: { buildId: 9001, classes: [
+                { name: 'org.apache.ignite.OlderTest', path: 'p', added: true, runs: [] }] } });
+            report({ list: page.text('prTests') });
+            """.formatted(update));
+
+        assertThat(out.get("list").asText()).contains("NewerTest").doesNotContain("OlderTest");
+    }
+
+    @Test
+    void aTestCardForAnotherRunIsDiscarded() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/pr-tests', { body: { buildId: 8888, classes: [
+                { name: 'org.apache.ignite.OlderTest', path: 'p', added: true, runs: [] }] } });
+            await page.load('?pr=13575');
+            report({ asked: page.fetches('/api/pr-tests')[0].url, hidden: page.el('prTestsCard').classList.contains('hidden') });
+            """);
+
+        assertThat(out.get("asked").asText()).contains("build=9001");
+        assertThat(out.get("hidden").asBoolean()).isTrue();
     }
 
     /** The re-runs ci2 tracks for 13575 came after 13461 opened: they are not drawn as 13461's chips. */

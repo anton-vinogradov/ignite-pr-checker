@@ -38,6 +38,20 @@ class MergedPrPageTest {
         assertThat(Files.readString(PAGE, UTF_8)).doesNotContain("mergedNote", "merged-note");
     }
 
+    @Test
+    void anOlderArchiveWarnsSignedInReadersAboutPossiblyMissingReRuns() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/analyze', { body: verdict({ mergedAt: Math.floor(page.now() / 1000) - 86400,
+                blockers: [], standing: 'UNPROVEN', outdatedRules: true,
+                caveats: ['This report may be missing the latest suite re-runs.'] }) });
+            await page.load('?pr=13575');
+            report({ card: page.text('verdictCard') });
+            """);
+
+        assertThat(out.get("card").asText()).contains("An earlier version", "missing the latest suite re-runs")
+            .doesNotContain("✓ No blockers");
+    }
+
     /** The page redraws the run's age every half minute; that brought ↻ back on a merged PR. */
     @Test
     void aMergedPrOffersNoRefreshLaterEither() throws Exception {

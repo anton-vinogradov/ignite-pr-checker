@@ -23,13 +23,13 @@ class PublicVerdictPageTest {
                 reason: 'compilation error' }] });
         """;
 
-    /** A published release-branch verdict and the newer RunAll offered when a reader opens its page. */
     private static final String NEWER_BASE = REPORT + """
         saved.targetBranch = 'ignite-2.19';
         saved.baselineBuildId = 8000;
-        page.route('/api/public/verdict?', { body: saved });
+        saved.brokenSuites = [];
+        page.route('/api/analyze', { body: saved });
         page.route('/api/verdict/baseline?', { body: { targetBranch: saved.targetBranch,
-            originalBuildId: 8000, newerBuildId: 9999, sourceAt: saved.computedAt } });
+            originalBuildId: 8000, newerBuildId: 9999 } });
         """;
 
     @Test
@@ -155,254 +155,213 @@ class PublicVerdictPageTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"ignite", "python", "php", "nodejs", "extensions"})
-    void aBuildLinkSurvivesLoginAndDoesNotNeedThePrInTheOpenList(String project) throws Exception {
+    void oldLinksOpenTheCurrentPublicVerdictWithALinkToTheOriginalBuild(String project) throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
             saved.project = '%s';
             page.route('/api/client/prs', { body: [] });
             page.route('/api/prs', { body: [] });
             page.route('/api/public/verdict', { body: saved });
+            await page.load('/' + saved.project + '?pr=13575&build=8900&sha=' + sha + '&lang=en');
+            report({ search: page.location.search, report: page.el('publicVerdict').innerHTML,
+                url: page.fetches('/api/public/verdict')[0].url, note: page.el('commentBuild').innerHTML,
+                privateReads: page.fetches('/api/').filter(f => /analyze|runs|settling|visa|verdict\\//.test(f.url)),
+                settings: !page.el('settingsBtn').classList.contains('hidden') });
+            """.formatted(project));
+
+        assertThat(out.get("search").asText()).isEqualTo("?pr=13575&lang=en");
+        assertThat(out.get("url").asText()).isEqualTo("/api/public/verdict?project=" + project + "&pr=13575");
+        assertThat(out.get("report").asText()).contains("PR #13575", "build/9001").doesNotContain("build/8900");
+        assertThat(out.get("note").asText()).contains("https://ci2.example/build/8900");
+        assertThat(out.get("privateReads").size()).isZero();
+        assertThat(out.get("settings").asBoolean()).isFalse();
+    }
+
+    @Test
+    void loginOnAnOldLinkOpensTheInteractivePrEvenIfGithubIsSlow() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/prs', () => new Promise(() => {}));
+            page.route('/api/public/verdict', { body: saved });
             page.route('/api/login', { body: { username: 'alice' } }, 'POST');
-            await page.load('/' + saved.project + '?pr=13575&build=9001&sha=' + sha);
-            const before = page.el('publicVerdict').innerHTML;
+            await page.load('/ignite?pr=13575&build=9001');
+            const before = page.text('publicVerdict');
             page.el('token').value = 'login';
             await page.run('login')();
             await page.settle();
-            report({ before, after: page.el('publicVerdict').innerHTML, nav: page.el('publicNav').innerHTML,
-                login: !page.el('loginView').classList.contains('hidden'),
-                controls: !page.el('analyzeView').classList.contains('hidden'),
-                url: page.fetches('/api/public/verdict')[0].url,
-                privateReads: page.fetches('/api/').filter(f => /analyze|runs|settling|visa/.test(f.url)) });
-            """.formatted(project));
-
-        assertThat(out.get("url").asText()).isEqualTo("/api/public/verdict?project=" + project
-            + "&pr=13575&build=9001&sha=" + "a".repeat(40));
-        assertThat(out.get("before").asText()).contains("PR #13575", "build/9001", "Blockers found");
-        assertThat(out.get("after").asText()).isEqualTo(out.get("before").asText());
-        assertThat(out.get("login").asBoolean()).isFalse();
-        assertThat(out.get("controls").asBoolean()).isFalse();
-        assertThat(out.get("nav").asText()).contains("href=\"/" + project + "?pr=13575\"", "Open current PR");
-        assertThat(out.get("privateReads").size()).isZero();
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void signedInReaderComparesOnlyOnRequestAndCanReturnToTheOriginal(boolean pinned) throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
-            page.route('/api/analyze', { body: { ...saved, computedAt: saved.computedAt + 12000 } });
-            let finish;
-            page.route('/api/verdict/compare?', () => new Promise(resolve => { finish = resolve; }), 'POST');
-            await page.load('/ignite?pr=13575' + (%s ? '&build=9001&sha=' + sha : ''));
-            await page.setHidden(true);
-            await page.setHidden(false);
-            await page.tick(120000);
-            const before = page.fetches('/api/verdict/compare').length;
-            const label = page.text('compareBase');
-            const note = page.text('baseComparisonNote'), reading = page.el('compareBase').onclick();
-            await page.settle();
-            const hidden = id => page.el(id).classList.contains('hidden');
-            const progress = page.text('baseComparisonNote');
-            finish({ body: { ...saved, baselineBuildId: 9999, blockers: [] } });
-            await reading;
-            const comparing = page.el('prWorkspace').classList.contains('comparing');
-            const offerHidden = hidden('baseComparison'), resultVisible = !hidden('comparisonReport');
-            const change = page.text('comparisonDelta'), preview = page.text('comparisonReport');
-            page.el('showOriginal').onclick();
-            report({ before, label, comparing, change, preview, note, progress, offerHidden, resultVisible,
-                offerReads: page.fetches('/api/verdict/baseline').length, sourceAt: saved.computedAt,
-                posts: page.fetches('/api/verdict/compare'), back: hidden('comparisonReport') && !hidden('baseComparison')
-                    && !hidden('compareBase') && !page.el('prWorkspace').classList.contains('comparing') });
-            """.formatted(pinned));
-
-        assertThat(out.get("before").asInt()).isZero();
-        assertThat(out.get("offerReads").asInt()).isOne();
-        assertThat(out.get("label").asText()).contains("ignite-2.19");
-        assertThat(out.get("posts").size()).isOne();
-        assertThat(out.at("/posts/0/method").asText()).isEqualTo("POST");
-        assertThat(out.at("/posts/0/url").asText()).contains("pr=13575&build=9001&sha=" + "a".repeat(40) + "&baseBuild=9999");
-        assertThat(out.at("/posts/0/url").asText()).endsWith("&sourceAt=" + out.get("sourceAt").asLong());
-        if (!pinned)
-            assertThat(out.get("note").asText()).contains("published verdict");
-        assertThat(out.get("comparing").asBoolean()).isTrue();
-        assertThat(out.get("offerHidden").asBoolean()).isTrue();
-        assertThat(out.get("resultVisible").asBoolean()).isTrue();
-        assertThat(out.get("progress").asText()).contains("Comparing with RunAll #9999 of ignite-2.19");
-        assertThat(out.get("change").asText()).contains("Blockers 1 → 0");
-        assertThat(out.get("preview").asText()).contains("RunAll #9001", "RunAll #9999");
-        assertThat(out.get("back").asBoolean()).isTrue();
-    }
-
-    /** After the PR page opens, the published verdict changes. The button must not compare the unseen revision. */
-    @Test
-    void aReplacedPublishedVerdictRequiresReloadBeforeAnyComparison() throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
-            page.route('/api/analyze', { body: saved });
-            await page.load('/ignite?pr=13575');
-            page.route('/api/public/verdict?', { body: { ...saved, computedAt: saved.computedAt + 1000 } });
-            await page.el('compareBase').onclick();
-            report({ note: page.text('baseComparisonNote'), posts: page.fetches('/api/verdict/compare').length,
-                reload: !page.el('reloadComparison').classList.contains('hidden') });
+            const visible = id => !page.el(id).classList.contains('hidden');
+            report({ before, controls: visible('analyzeView') && visible('results'), note: visible('commentBuild'),
+                url: page.fetches('/api/analyze')[0].url, search: page.location.search });
             """);
 
-        assertThat(out.get("posts").asInt()).isZero();
-        assertThat(out.get("note").asText()).contains("The saved PR result has changed.", "The original verdict is shown.");
-        assertThat(out.get("reload").asBoolean()).isTrue();
-    }
-
-    /** A comparison conflict keeps the original report on screen. Only a new source or baseline needs a page reload. */
-    @ParameterizedTest
-    @CsvSource({"409,source_changed,The saved PR result has changed,true", "409,baseline_unavailable,no longer available,true",
-        "409,evidence_unavailable,TeamCity history could not confirm,false", "404,,published verdict,false"})
-    void anUnavailableComparisonExplainsWhyTheOriginalIsStillOnScreen(int status, String reason, String expected, boolean reload)
-        throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
-            page.route('/api/verdict/compare?', { status: %d, body: { reason: '%s' } }, 'POST');
-            await page.load('/ignite?pr=13575&build=9001&sha=' + sha);
-            await page.el('compareBase').onclick();
-            const hidden = id => page.el(id).classList.contains('hidden');
-            report({ note: page.text('baseComparisonNote'), reload: !hidden('reloadComparison'),
-                original: hidden('compareBase') && hidden('comparisonReport') && !hidden('publicView') });
-            """.formatted(status, reason));
-
-        assertThat(out.get("note").asText()).contains(expected, "The original verdict is shown.");
-        assertThat(out.get("reload").asBoolean()).isEqualTo(reload);
-        assertThat(out.get("original").asBoolean()).isTrue();
-    }
-
-    /** The checker is busy on the first click. A second click compares the same run once capacity is available. */
-    @Test
-    void aBusyComparisonCanBeRetriedWithoutReloadingTheOriginal() throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
-            page.route('/api/verdict/compare?', { status: 429 }, 'POST');
-            await page.load('/ignite?pr=13575&build=9001&sha=' + sha);
-            await page.el('compareBase').onclick();
-            const hidden = id => page.el(id).classList.contains('hidden');
-            const note = page.text('baseComparisonNote'), retry = page.text('compareBase');
-            const original = !hidden('compareBase') && hidden('comparisonReport') && !hidden('publicView');
-            page.route('/api/verdict/compare?', { body: { ...saved, baselineBuildId: 9999 } }, 'POST');
-            await page.el('compareBase').onclick();
-            report({ note, original, retry, compared: !hidden('comparisonReport') && hidden('baseComparison')
-                && page.fetches('/api/verdict/compare?').length === 2 });
-            """);
-
-        assertThat(out.get("note").asText()).contains("Another comparison is in progress.", "The original verdict is shown.");
-        assertThat(out.get("retry").asText()).isEqualTo("Retry comparison");
-        assertThat(out.get("original").asBoolean()).isTrue();
-        assertThat(out.get("compared").asBoolean()).isTrue();
+        assertThat(out.get("before").asText()).contains("RunAll #9001");
+        assertThat(out.get("controls").asBoolean()).isTrue();
+        assertThat(out.get("note").asBoolean()).isFalse();
+        assertThat(out.get("url").asText()).isEqualTo("/api/analyze?pr=13575");
+        assertThat(out.get("search").asText()).isEqualTo("?pr=13575");
     }
 
     @Test
-    void theCurrentLinkedRunOpensTheNormalPrAndStaysOnItsBuildIfAnotherRunStarts() throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
-            saved.targetBranch = 'master';
-            page.route('/api/public/verdict?', { body: saved });
-            page.route('/api/linked-run?', { body: saved });
-            await page.load('/ignite?pr=13575&build=9001&sha=' + sha);
-            const full = !page.el('analyzeView').classList.contains('hidden') && !page.el('results').classList.contains('hidden');
-            page.route('/api/runs', { body: [{runAll: true, buildId: 9123, state:'running'}] });
-            await page.run('loadRuns')(13575);
-            await page.settle();
-            report({full, saved:page.text('publicVerdict'), archived:page.el('analyzeView').classList.contains('hidden'),
-                analyzeReads: page.fetches('/api/analyze').length, offers: page.fetches('/api/verdict/baseline?').length});
-            """);
-        assertThat(out.get("full").asBoolean()).isTrue();
-        assertThat(out.get("archived").asBoolean()).isTrue();
-        assertThat(out.get("saved").asText()).contains("RunAll #9001").doesNotContain("RunAll #9123");
-        assertThat(out.get("analyzeReads").asInt()).isZero();
-        assertThat(out.get("offers").asInt()).isOne();
-    }
-
-    /** While a pinned read is pending, the reader opens the current PR. Its newer build stays on screen. */
-    @Test
-    void aLateReadOfTheLinkedRunCannotReplaceTheLatestRunAfterNavigation() throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
-            saved.targetBranch = 'master';
-            page.route('/api/public/verdict?', { body: saved });
-            page.route('/api/linked-run?', { body: saved });
-            await page.load('/ignite?pr=13575&build=9001&sha=' + sha);
-            let finishLinked;
-            page.route('/api/linked-run?', () => new Promise(resolve => { finishLinked = resolve; }));
-            const reading = page.run('analyze')(13575, true);
-            await page.settle();
-            page.route('/api/analyze?', { body: { ...saved, buildId: 9123 } });
-            page.run('openPr')(13575, true);
-            await page.settle();
-            finishLinked({ body: saved });
-            await reading;
-            report({ build: page.run('lastResult').buildId });
-            """);
-
-        assertThat(out.get("build").asLong()).isEqualTo(9123);
-    }
-
-    @Test
-    void aGuestCanFollowAnOldReportToTheLatestBuildWithoutAnAccount() throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
-            page.route('/api/public/verdict?', url => ({ body: url.includes('&build=')
-                ? saved : { ...saved, buildId: 9123 } }));
-            await page.load('/ignite?pr=13575&build=9001&sha=' + sha);
-            report({ viewed: page.text('publicVerdict'), nav: page.text('publicNav'),
-                offer: page.fetches('/api/verdict/').length, controlsHidden: page.el('analyzeView').classList.contains('hidden'),
-                settingsHidden: page.el('settingsBtn').classList.contains('hidden') });
-            """);
-
-        assertThat(out.get("viewed").asText()).contains("RunAll #9001").doesNotContain("RunAll #9123");
-        assertThat(out.get("nav").asText()).contains("Open latest RunAll #9123");
-        assertThat(out.get("offer").asInt()).isZero();
-        assertThat(out.get("controlsHidden").asBoolean()).isTrue();
-        assertThat(out.get("settingsHidden").asBoolean()).isTrue();
-    }
-
-    @Test
-    void signedInReadersCanOpenABuildWithoutAShaEvenWhenGithubIsSlow() throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
-            page.route('/api/prs', () => new Promise(() => {}));
-            page.route('/api/public/verdict', { body: { ...saved, revision: null } });
+    void anOldLinkKeepsTheSidebarAndFollowsTheNextRunAll() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
             await page.load('/ignite?pr=13575&build=9001');
-            report({ text: page.text('publicVerdict'), url: page.fetches('/api/public/verdict')[0].url,
-                analyses: page.fetches('/api/analyze').length });
+            page.run('setPaneCollapsed')(true);
+            const collapsed = page.el('prWorkspace').classList.contains('collapsed');
+            page.run('setPaneCollapsed')(false);
+            page.route('/api/runs', { body: [{ runAll: true, buildId: 9123, state:'running' }] });
+            await page.run('loadRuns')(13575);
+            page.route('/api/analyze', { body: verdict({ buildId: 9123 }) });
+            await page.run('analyze')(13575, true);
+            report({ collapsed, restored: !page.el('prWorkspace').classList.contains('collapsed'),
+                build: page.run('lastResult').buildId, note: page.el('commentBuild').innerHTML,
+                publicReads: page.fetches('/api/public/verdict').length });
             """);
 
-        assertThat(out.get("text").asText()).contains("RunAll #9001", "Commit unknown");
-        assertThat(out.get("url").asText()).isEqualTo("/api/public/verdict?project=ignite&pr=13575&build=9001");
-        assertThat(out.get("analyses").asInt()).isZero();
+        assertThat(out.get("collapsed").asBoolean()).isTrue();
+        assertThat(out.get("restored").asBoolean()).isTrue();
+        assertThat(out.get("build").asLong()).isEqualTo(9123);
+        assertThat(out.get("note").asText()).contains("https://ci2.example/build/9001");
+        assertThat(out.get("publicReads").asInt()).isZero();
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"&build=9002", "&build=x", "&build=9001&sha=bad", "&build=9001&build=9002",
-        "&sha=bad", "&build=9001&sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
-    void aMalformedOrMismatchedLinkCannotShowADifferentRun(String link) throws Exception {
-        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + REPORT + """
-            page.route('/api/public/verdict', { body: saved });
+    @ValueSource(strings = {"&build=x", "&build=9001&build=9002", "&sha=bad"})
+    void malformedBuildHintsAreDiscarded(String hint) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
             await page.load('/ignite?pr=13575%s');
-            report({ text: page.text('publicVerdict'), analyses: page.fetches('/api/analyze').length });
-            """.formatted(link));
+            report({ search: page.location.search, hidden: page.el('commentBuild').classList.contains('hidden'),
+                build: page.run('lastResult').buildId });
+            """.formatted(hint));
 
-        assertThat(out.get("text").asText()).contains("unavailable").doesNotContain("RunAll #9001");
-        assertThat(out.get("analyses").asInt()).isZero();
+        assertThat(out.get("search").asText()).isEqualTo("?pr=13575");
+        assertThat(out.get("hidden").asBoolean()).isTrue();
+        assertThat(out.get("build").asLong()).isEqualTo(9001);
     }
 
     @Test
-    void noReportRunningMissingBuildAndFailedReadHaveDifferentMessages() throws Exception {
+    void noReportRunningAndFailedReadHaveDifferentMessages() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + """
             page.route('/api/prs', { body: [{ number: 42, run: { step: 2, leftSec: 980 } }] });
             page.route('/api/public/verdict', { status: 404 });
-            await page.load('/ignite?pr=42');
+            await page.load('/ignite?pr=42&build=100');
             const running = page.text('publicVerdict');
             page.location.search = '?pr=69';
             await page.popstate();
             const empty = page.text('publicVerdict');
-            page.location.search = '?pr=42&build=100';
-            await page.popstate();
-            const missing = page.text('publicVerdict');
             page.route('/api/public/verdict', { status: 503 });
             await page.popstate();
-            report({ running, empty, missing, failed: page.text('publicVerdict') });
+            report({ running, empty, failed: page.text('publicVerdict') });
             """);
 
         assertThat(out.get("running").asText()).contains("run is in progress");
         assertThat(out.get("empty").asText()).contains("No saved verdict yet");
-        assertThat(out.get("missing").asText()).contains("unavailable").doesNotContain("in progress");
         assertThat(out.get("failed").asText()).contains("Could not load");
+    }
+
+    @Test
+    void aSavedReasonUsesThePrTargetEvenWhenTheCategoryNamesMaster() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            saved.targetBranch = 'ignite-2.19';
+            saved.blockers[0].reason = '1 run · no master history';
+            page.route('/api/public/verdict', { body: saved });
+            await page.load('/ignite?pr=13575');
+            report({ text: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("text").asText()).contains("1 run · no history on ignite-2.19")
+            .doesNotContain("no master history");
+    }
+
+    @Test
+    void aLateOfferIsDiscardedWhenGithubReportsThePrWasMerged() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            let finish;
+            page.route('/api/verdict/baseline?', () => new Promise(resolve => { finish = resolve; }));
+            await page.load('/ignite?pr=13575');
+            page.run('setPrTitle')(13575, 'Merged release', null, { state: 'merged', closedAt: RUN_FINISHED }, saved.targetBranch);
+            finish({ body: { targetBranch: saved.targetBranch, newerBuildId: 9999 } });
+            await page.settle();
+            report({ hidden: page.el('baseComparison').classList.contains('hidden') });
+            """);
+
+        assertThat(out.get("hidden").asBoolean()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "&build=8900&sha=123"})
+    void theComparisonReplacesTheVerdictOnTheSamePrPageOnlyAfterAClick(String hint) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            let finish;
+            page.route('/api/verdict/compare?', () => new Promise(resolve => { finish = resolve; }), 'POST');
+            await page.load('/ignite?pr=13575%s');
+            await page.setHidden(true);
+            await page.setHidden(false);
+            await page.tick(120000);
+            const before = page.fetches('/api/verdict/compare').length;
+            const label = page.text('compareBase'), note = page.text('baseComparisonNote');
+            const reading = page.el('compareBase').onclick();
+            await page.el('compareBase').onclick();
+            await page.settle();
+            const progress = page.text('baseComparisonNote');
+            finish({ body: { ...saved, baselineBuildId: 10000, blockers: [], standing: 'CLEAN' } });
+            await reading;
+            report({ before, label, note, progress, hidden: page.el('baseComparison').classList.contains('hidden'),
+                posts: page.fetches('/api/verdict/compare'), offers: page.fetches('/api/verdict/baseline'),
+                current: page.text('freshMore'), blockers: page.run('lastResult').blockers.length,
+                active: !page.el('analyzeView').classList.contains('hidden'), search: page.location.search });
+            """.formatted(hint));
+
+        String query = "?project=ignite&pr=13575&build=9001&sha=" + "a".repeat(40) + "&targetBranch=ignite-2.19";
+        assertThat(out.get("offers").size()).isOne();
+        assertThat(out.at("/offers/0/url").asText()).isEqualTo("/api/verdict/baseline" + query);
+        assertThat(out.get("before").asInt()).isZero();
+        assertThat(out.get("note").asText()).contains("#9999", "ignite-2.19", "for everyone");
+        assertThat(out.get("label").asText()).contains("latest run of ignite-2.19");
+        assertThat(out.get("progress").asText()).contains("Comparing");
+        assertThat(out.get("posts").size()).isOne();
+        assertThat(out.at("/posts/0/method").asText()).isEqualTo("POST");
+        assertThat(out.at("/posts/0/url").asText()).isEqualTo("/api/verdict/compare" + query);
+        assertThat(out.get("hidden").asBoolean()).isTrue();
+        assertThat(out.get("active").asBoolean()).isTrue();
+        assertThat(out.get("search").asText()).isEqualTo("?pr=13575");
+        assertThat(out.get("current").asText()).contains("Compared with ignite-2.19", "RunAll #10000");
+        assertThat(out.get("blockers").asInt()).isZero();
+    }
+
+    @Test
+    void aLateAnalysisCannotUndoTheNewComparison() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            page.route('/api/verdict/compare?', { body: { ...saved, baselineBuildId: 9999 } }, 'POST');
+            await page.load('/ignite?pr=13575');
+            let finish;
+            page.route('/api/analyze', () => new Promise(resolve => { finish = resolve; }));
+            const reading = page.run('analyze')(13575, true);
+            await page.el('compareBase').onclick();
+            finish({ body: saved });
+            await reading;
+            report({ current: page.text('freshMore') });
+            """);
+
+        assertThat(out.get("current").asText()).contains("RunAll #9999").doesNotContain("#8000");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"409,source_changed,The saved PR result has changed,true", "409,baseline_unavailable,No newer RunAll,true",
+        "409,evidence_unavailable,TeamCity history could not confirm,false",
+        "429,busy,Another comparison is in progress,false"})
+    void comparisonErrorsKeepTheCurrentVerdictAndOfferReloadOrRetry(int status, String reason, String expected, boolean reload)
+        throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            page.route('/api/verdict/compare?', { status: %d, body: { reason: '%s' } }, 'POST');
+            await page.load('/ignite?pr=13575');
+            await page.el('compareBase').onclick();
+            const visible = id => !page.el(id).classList.contains('hidden');
+            report({ note: page.text('baseComparisonNote'), reload: visible('reloadComparison'),
+                retry: visible('compareBase') && !page.el('compareBase').disabled, current: page.text('freshMore') });
+            """.formatted(status, reason));
+
+        assertThat(out.get("note").asText()).contains(expected, "The original verdict is shown.");
+        assertThat(out.get("current").asText()).contains("RunAll #8000");
+        assertThat(out.get("reload").asBoolean()).isEqualTo(reload);
+        assertThat(out.get("retry").asBoolean()).isNotEqualTo(reload);
     }
 
     @Test
@@ -431,6 +390,38 @@ class PublicVerdictPageTest {
             assertThat(other.asText()).contains("Broken suites", "not proven clean")
                 .doesNotContain("rev-ok", "Nothing to fix", "Suites with the same problem on master");
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CLEAN", "UNPROVEN", "BLOCKERS"})
+    void anOlderVerdictKeepsTheEvidenceWithoutGivingAdviceBasedOnIt(String standing) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/prs', { body: [{ number: 13575, headSha: sha, targetBranch: 'master' }] });
+            const standing = '%s';
+            page.route('/api/public/verdict', { body: { ...saved, standing, outdatedRules: true,
+                blockers: standing === 'BLOCKERS' ? saved.blockers : [],
+                brokenSuites: standing === 'CLEAN' ? [] : saved.brokenSuites, onlyMasterFailures: standing === 'UNPROVEN' } });
+            await page.load('/ignite?pr=13575');
+            report({ html: page.el('publicVerdict').innerHTML });
+            """.formatted(standing));
+
+        String html = out.get("html").asText();
+        assertThat(html).contains("earlier version of the checker", "missing the latest suite re-runs",
+            "next analysis will update the report", "build/9001").doesNotContain("rev-ok", "Nothing to fix", "Next:");
+        if ("BLOCKERS".equals(standing))
+            assertThat(html).contains("ClientReconnectTest.testReconnect", "build/9002");
+    }
+
+    @Test
+    void aMergedPrWithAnOlderVerdictDoesNotPromiseAnotherAnalysis() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            page.route('/api/public/verdict', { body: { ...saved, outdatedRules: true, mergedAt: RUN_FINISHED } });
+            await page.load('/ignite?pr=13575');
+            report({ text: page.text('publicVerdict') });
+            """);
+
+        assertThat(out.get("text").asText()).contains("earlier version of the checker", "missing the latest suite re-runs")
+            .doesNotContain("next analysis", "Next:");
     }
 
     @Test
@@ -476,6 +467,8 @@ class PublicVerdictPageTest {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT
             + "page.route('/ru.json', { body: " + catalog + " });\n" + """
             saved.targetBranch = 'ignite-2.19';
+            saved.blockers[0].reason = '1 run · no master history';
+            saved.blockers.push({ ...blocker('NewTest', 'occ-2'), reason: 'no history on ignite-2.19' });
             saved.brokenSuites = [{ suiteName: 'Snapshots 6', suiteBuildId: 9004, reason: 'JVM crash / out of memory' }];
             saved.shrunkSuites = [{ suiteName: 'Tiny', suiteBuildId: 9005, reason: 'ran 8 of 20 tests on ignite-2.19' }];
             saved.filtered = [
@@ -493,7 +486,8 @@ class PublicVerdictPageTest {
             "прогнала 8 тестов из 20 на ignite-2.19",
             "Нестабильны на ignite-2.19 (1)",
             "Стабильно падали на ignite-2.19 (1)",
-            "Тоже падали на ignite-2.19 (1)");
+            "Тоже падали на ignite-2.19 (1)", "нет истории на ignite-2.19")
+            .doesNotContain("нет истории на master", "no history", "no master history");
     }
 
     @Test

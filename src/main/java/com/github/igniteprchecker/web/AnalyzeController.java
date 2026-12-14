@@ -51,12 +51,6 @@ public class AnalyzeController {
         return respond(pr, analyzer.analyze(token, pr));
     }
 
-    @GetMapping("/linked-run")
-    public ResponseEntity<?> linkedRun(@RequestParam int pr, @RequestParam long build, @RequestParam String sha,
-        @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String token) {
-        return ResponseEntity.of(analyzer.currentLinkedRun(token, pr, build, sha).map(this::served));
-    }
-
     /** Forces a fresh recompute (ignoring the cache) and returns it — backs the manual refresh button. */
     @PostMapping("/refresh")
     public ResponseEntity<?> refresh(@RequestParam int pr,
@@ -125,9 +119,7 @@ public class AnalyzeController {
     }
 
     private Served served(AnalysisResult raw) {
-        AnalysisResult r = MasterSuites.sanitizeTargetMatches(raw);
-        return Served.of(r, pending.listedPast(r), r.mergedAt() > 0 && analyzer.runsAtMergeDue(r.prNumber()),
-            Caveats.onlyMasterFailures(r, masters));
+        return Served.of(raw, analyzer, pending, masters);
     }
 
     /**
@@ -141,6 +133,12 @@ public class AnalyzeController {
      */
     public record Served(@JsonUnwrapped AnalysisResult result, Caveats.Standing standing, List<String> caveats,
         Map<String, Object> pushed, boolean runsAtMergeDue, boolean onlyMasterFailures) {
+        static Served of(AnalysisResult raw, BlockerAnalyzer analyzer, PendingCommits pending, MasterSuites masters) {
+            AnalysisResult r = MasterSuites.sanitizeTargetMatches(raw);
+            return of(r, pending.listedPast(r), r.mergedAt() > 0 && analyzer.runsAtMergeDue(r.prNumber()),
+                Caveats.onlyMasterFailures(r, masters));
+        }
+
         static Served of(AnalysisResult r) {
             return of(r, null, false, false);
         }

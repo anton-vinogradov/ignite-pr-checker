@@ -60,7 +60,7 @@ class NotInAnySuiteVerdictTest {
 
         String wiki = visas.compose(PR, clean(), null, testedSha);
 
-        assertThat(wiki).contains("ignite?pr=13335&build=9389046", "1 test class is in no test suite", "on {{1111111}}");
+        assertThat(wiki).contains("ignite?pr=13335", "1 test class is in no test suite", "on {{1111111}}");
     }
 
     @Test

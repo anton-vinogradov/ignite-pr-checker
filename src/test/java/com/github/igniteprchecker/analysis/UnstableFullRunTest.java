@@ -37,6 +37,8 @@ import tools.jackson.databind.ObjectMapper;
  * every re-run wave. A suite that crashed after running nearly all its tests has its failures classified.
  */
 class UnstableFullRunTest {
+    private static final TcModel.Revisions CODE = new TcModel.Revisions(List.of(new TcModel.Revision("a".repeat(40))));
+
     private static final String TOK = "t";
 
     private static final int PR = 13644;
@@ -229,7 +231,7 @@ class UnstableFullRunTest {
         when(tc.findRunAllBuildForAnalysis(TOK, PR)).thenReturn(Optional.of(chainBuild(List.of())));
         when(tc.prBranchRuns(TOK, PR, TEST, SNAPSHOTS6)).thenReturn(List.of(new TcModel.TestOccurrence(
             "id:" + TEST, NAME, "FAILURE", null, new TcModel.BuildRef(SNAPSHOTS6_RUN, null, "finished", "FAILURE",
-                SNAPSHOTS6, null, null, null), null)));
+                SNAPSHOTS6, null, CODE, null), null)));
 
         return analyzer.analyze(TOK, PR).orElseThrow();
     }
@@ -260,7 +262,7 @@ class UnstableFullRunTest {
     private static TcModel.Build chainBuild(List<TcModel.Build> deps) {
         return new TcModel.Build(CHAIN, "FAILURE", "finished", "pull/" + PR + "/head", "IgniteTests24Java8_RunAll", null,
             null, null, TcDates.format(FINISHED_AT), null, null, new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,
-            new TcModel.SnapshotDeps(deps.size(), deps), null, null, null, null);
+            new TcModel.SnapshotDeps(deps.size(), deps), null, null, CODE, null);
     }
 
     private static TcModel.Build snapshots6(int tests, String problem) {
@@ -270,13 +272,13 @@ class UnstableFullRunTest {
     private static TcModel.Build snapshots6(long id, int tests, String problem) {
         return new TcModel.Build(id, "FAILURE", "finished", "pull/" + PR + "/head", SNAPSHOTS6, null, null,
             null, null, null, null, new TcModel.BuildType(SNAPSHOTS6, "Snapshots 6"), null, null, null,
-            new TcModel.ProblemOccurrences(List.of(new TcModel.ProblemOccurrence(problem, null))), null,
+            new TcModel.ProblemOccurrences(List.of(new TcModel.ProblemOccurrence(problem, null))), CODE,
             new TcModel.TestOccurrences(tests, List.of()));
     }
 
     private static TcModel.Build greenSnapshots6(long id, int tests) {
         return new TcModel.Build(id, "SUCCESS", "finished", "pull/" + PR + "/head", SNAPSHOTS6, null, null,
             null, null, null, null, new TcModel.BuildType(SNAPSHOTS6, "Snapshots 6"), null, null, null,
-            null, null, new TcModel.TestOccurrences(tests, List.of()));
+            null, CODE, new TcModel.TestOccurrences(tests, List.of()));
     }
 }

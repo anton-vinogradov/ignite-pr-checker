@@ -3,6 +3,7 @@ package com.github.igniteprchecker.analysis.model;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -94,9 +95,16 @@ public record AnalysisResult(
     Set<String> sameOnTarget,
     long baselineAt,
     long baselineBuildId,
-    String prEvidenceHash
+    String prEvidenceHash,
+    /** An archived verdict computed before the current checks for suite re-runs. */
+    boolean outdatedRules,
+    /** Latest finished re-run per suite. Null for verdicts saved before these IDs were retained. */
+    Map<String, Long> latestSuiteBuilds,
+    Set<String> incompleteWave0Suites
 ) {
     public AnalysisResult {
+        latestSuiteBuilds = latestSuiteBuilds == null ? null : Map.copyOf(latestSuiteBuilds);
+        incompleteWave0Suites = incompleteWave0Suites == null ? null : Set.copyOf(incompleteWave0Suites);
         sameOnTarget = sameOnTarget == null ? Set.of() : Set.copyOf(sameOnTarget);
         missingBaselineSuites = missingBaselineSuites == null ? List.of() : List.copyOf(missingBaselineSuites);
         unstableSuites = unstableSuites == null ? List.of() : unstableSuites;
@@ -121,7 +129,7 @@ public record AnalysisResult(
         this(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites, shrunkSuites,
             suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt,
             branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision, mergedAt,
-            otherCodeRuns, runsAtMerge, "master", List.of(), Set.of(), 0, 0, null);
+            otherCodeRuns, runsAtMerge, "master", List.of(), Set.of(), 0, 0, null, false, null, null);
     }
 
     public AnalysisResult withTargetBranch(String branch, List<String> missingSuites, Set<String> matchingSuites) {
@@ -135,10 +143,22 @@ public record AnalysisResult(
 
     public AnalysisResult withBaseline(String branch, List<String> missingSuites, Set<String> matchingSuites,
         long cutoff, long baseBuildId, String evidence) {
+        return withBaseline(branch, missingSuites, matchingSuites, cutoff, baseBuildId, evidence, latestSuiteBuilds,
+            incompleteWave0Suites);
+    }
+
+    public AnalysisResult withSuiteReruns(Map<String, Long> latest, Set<String> incomplete) {
+        return withBaseline(targetBranch, missingBaselineSuites, sameOnTarget, baselineAt, baselineBuildId,
+            prEvidenceHash, latest, incomplete);
+    }
+
+    public AnalysisResult withBaseline(String branch, List<String> missingSuites, Set<String> matchingSuites,
+        long cutoff, long baseBuildId, String evidence, Map<String, Long> latest, Set<String> incomplete) {
         return new AnalysisResult(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites,
             shrunkSuites, suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt,
             finishedAt, branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision,
-            mergedAt, otherCodeRuns, runsAtMerge, branch, missingSuites, matchingSuites, cutoff, baseBuildId, evidence);
+            mergedAt, otherCodeRuns, runsAtMerge, branch, missingSuites, matchingSuites, cutoff, baseBuildId, evidence,
+            outdatedRules, latest, incomplete);
     }
 
     /** A result read from runs of the chain's own code, in the shape callers used before other code was told apart. */

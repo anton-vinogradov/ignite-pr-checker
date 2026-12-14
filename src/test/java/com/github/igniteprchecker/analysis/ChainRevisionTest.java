@@ -69,6 +69,31 @@ class ChainRevisionTest {
             .isNull();
     }
 
+    @Test
+    void aFailedCheckoutAndACancelledDependencyDoNotMakeTheRunMixed() throws IOException {
+        serve("""
+            {"id":9392000,"status":"FAILURE","state":"finished","branchName":"pull/13636/head",
+             "queuedDate":"20261001T080000+0000","revisions":{"revision":[{"version":"5be1c0d"}]},
+             "snapshot-dependencies":{"count":2,"build":[
+              {"id":9392001,"buildTypeId":"Basic1","status":"FAILURE","state":"finished",
+               "revisions":{"revision":[{"version":"N/A"}]},"testOccurrences":{"count":0}},
+              {"id":9392002,"buildTypeId":"Basic2","status":"UNKNOWN","state":"finished",
+               "revisions":{"revision":[{"version":"0d11b5e"}]},"testOccurrences":{"count":0}}]}}
+            """);
+
+        var pool = Executors.newSingleThreadExecutor();
+        try {
+            var chain = collector().collectForBuild("t", 13636, CHAIN, pool);
+
+            assertThat(chain.newerRuns()).isEmpty();
+            assertThat(chain.cancelledSuites()).hasSize(1);
+            assertThat(chain.brokenSuites()).hasSize(1);
+        }
+        finally {
+            pool.shutdownNow();
+        }
+    }
+
     private ChainCollector collector() {
         SuiteBaseline baseline = mock(SuiteBaseline.class);
         when(baseline.counts(anyString())).thenReturn(Map.of());
@@ -86,7 +111,14 @@ class ChainRevisionTest {
             boolean asked = ex.getRequestURI().getPath().endsWith("/id:" + CHAIN);
             if (asked)
                 fields.add(param(ex.getRequestURI().getRawQuery(), "fields"));
-            byte[] body = (asked ? chain : "{\"build\":[]}").getBytes(UTF_8);
+            byte[] body = (asked ? chain : "{\"count\":0,\"build\":[]}").getBytes(UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, body.length);
+            ex.getResponseBody().write(body);
+            ex.close();
+        });
+        server.createContext("/app/rest/testOccurrences", ex -> {
+            byte[] body = "{\"testOccurrence\":[]}".getBytes(UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
             ex.sendResponseHeaders(200, body.length);
             ex.getResponseBody().write(body);

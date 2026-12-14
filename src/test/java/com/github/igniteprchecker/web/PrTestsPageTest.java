@@ -224,6 +224,7 @@ class PrTestsPageTest {
             await page.load('?pr=13575');
             const all = { list: page.el('prTests').textContent, check: page.el('prTestsCheck').textContent };
             body.classes[0].atRun = 'ABSENT';
+            body.buildId = 9002;
             page.route('/api/pr-tests', { body });
             page.route('/api/analyze', { body: verdict({ buildId: 9002 }) });
             await page.run('analyze')(13575, true);

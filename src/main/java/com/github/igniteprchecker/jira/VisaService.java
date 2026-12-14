@@ -57,10 +57,6 @@ public class VisaService {
         return body.endsWith(HELP) ? body.substring(0, body.length() - HELP.length()) + help(true) : body;
     }
 
-    static String reportUrl(String page, long build, String sha) {
-        return page + "&build=" + build + (PublicVerdicts.revision(sha) == null ? "" : "&sha=" + sha);
-    }
-
     /** How the line that marks a verdict comment superseded starts. */
     private static final String SUPERSEDED = "🔁 _Superseded";
 
@@ -183,19 +179,13 @@ public class VisaService {
     private String verdict(Ink ink, int pr, AnalysisResult r, Integer commitsAhead, String sha) {
         String base = tcBase();
         String page = page(pr);
-        if (published == null || published.supports("ignite")) {
-            String revision = PublicVerdicts.revision(r.revision());
-            // TeamCity may have confirmed the revision only when the comment was ready to post.
-            if (published != null && revision == null && PublicVerdicts.revision(sha) != null
-                && published.find("ignite", pr, r.buildId(), null).isPresent()) {
-                published.remember("ignite", sha, r.buildId(), r);
-                revision = sha;
-            }
-            page = reportUrl(page, r.buildId(), revision);
-        }
-        TestGroups tests = new TestGroups(base, page);
+        // TeamCity may have confirmed the revision only when the comment was ready to post.
+        if (published != null && published.supports("ignite") && PublicVerdicts.revision(r.revision()) == null
+            && PublicVerdicts.revision(sha) != null && published.find("ignite", pr, r.buildId(), null).isPresent())
+            published.remember("ignite", sha, r.buildId(), r);
         Broken broken = Broken.of(r, masters);
         String target = ink.text(Caveats.comparisonBranch(r));
+        TestGroups tests = new TestGroups(base, page, target);
         String testedSha = sha != null && !sha.isBlank() ? sha : r.revision();
         Ending inNoSuite = notInAnySuite(pr, Caveats.comparisonBranch(r), testedSha);
         Found found = found(ink, r, broken, inNoSuite.count());
@@ -236,8 +226,17 @@ public class VisaService {
                 + names(r.missingBaselineSuites().stream().map(ink::text).toList()) + ".");
         }
         if (!r.unverified().isEmpty()) {
-            blocks.add(under(found.said() == Said.UNVERIFIED ? null : count(r.unverified().size(), "failed test")
-                + " could not be checked (TeamCity errors)", list(ink, tests, r.unverified(), false)));
+            List<TestVerdict> skipped = new ArrayList<>();
+            List<TestVerdict> unchecked = new ArrayList<>();
+            for (TestVerdict t : r.unverified())
+                (TestVerdict.NO_CONFIRMED_PASS.equals(t.reason()) ? skipped : unchecked).add(t);
+            if (!skipped.isEmpty())
+                blocks.add(under(TestVerdict.NO_CONFIRMED_PASS, list(ink, tests, skipped, false)));
+            if (!unchecked.isEmpty()) {
+                String title = skipped.isEmpty() && found.said() == Said.UNVERIFIED ? null
+                    : count(unchecked.size(), "failed test") + " could not be checked (TeamCity errors)";
+                blocks.add(under(title, list(ink, tests, unchecked, false)));
+            }
         }
         else if (r.incompleteSince() > 0 && found.said() != Said.UNVERIFIED)
             blocks.add("TeamCity errors prevented verifying part of this run.");
@@ -287,8 +286,9 @@ public class VisaService {
         if (!legend.isEmpty())
             blocks.add(legend);
 
-        String run = "RunAll " + ink.link(Long.toString(r.buildId()), base + "build/" + r.buildId())
-            + (sha == null ? "" : " · " + ink.link(shortSha(sha), commitUrl(pr, sha)));
+        String run = "RunAll " + ink.link(Long.toString(r.buildId()), base + "build/" + r.buildId());
+        if (testedSha != null && testedSha.matches("[0-9a-fA-F]{7,40}"))
+            run += " · " + ink.link(shortSha(testedSha), commitUrl(pr, testedSha));
         if (r.targetBranch() != null)
             run += " · Compared with " + ink.text(r.targetBranch());
         blocks.add(ink.icon("<sub>" + run + "</sub>" + HELP, "_" + run + " · " + ink.link("glossary", GLOSSARY) + "_"));
@@ -296,14 +296,11 @@ public class VisaService {
         return String.join("\n\n", blocks);
     }
 
-    /**
-     * The first line: the answer, and where the whole verdict is. A visa goes out under its author's own name, so it
-     * says whose verdict it is; a PR comment comes from the checker's account.
-     */
+    /** JIRA shows the user's name on a visa, so the heading also identifies the checker. */
     private String head(Ink ink, int pr, String page, String icon, String wikiIcon, String text) {
         return ink.icon(icon, wikiIcon) + " " + ink.bold(text) + (ink == Ink.MARKDOWN
-            ? " · " + ink.link("full verdict", page)
-            : " — " + ink.link("Ignite PR Checker", page) + " verdict for PR " + pr);
+            ? " · " + ink.link("current report", page)
+            : " — Ignite PR Checker · " + ink.link("current report for PR " + pr, page));
     }
 
     /**
@@ -447,6 +444,8 @@ public class VisaService {
             return "run RunAll again to cover the suites that never ran.";
         if (!r.shrunkSuites().isEmpty())
             return "find out why they ran fewer tests: a test that never ran can't fail.";
+        if (r.unverified().stream().anyMatch(t -> TestVerdict.NO_CONFIRMED_PASS.equals(t.reason())))
+            return "check whether the latest suite runs included the failed tests.";
         if (!r.unverified().isEmpty() || r.incompleteSince() > 0)
             return "ask for the verdict again later, with ↻ on the checker's page.";
         if (!r.otherCodeRuns().isEmpty())

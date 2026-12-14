@@ -37,7 +37,7 @@ class BranchMovesQueryTest {
 
     private final List<String> fields = new CopyOnWriteArrayList<>();
 
-    private volatile String answer = "{\"build\":[{\"id\":9390500,\"buildTypeId\":\"IgniteTests24Java8_Queries5\"},"
+    private volatile String answer = "{\"count\":3,\"build\":[{\"id\":9390500,\"buildTypeId\":\"IgniteTests24Java8_Queries5\"},"
         + "{\"id\":9390499,\"buildTypeId\":\"IgniteTests24Java8_Queries5\"},"
         + "{\"id\":9390480,\"buildTypeId\":\"IgniteTests24Java8_Cache1\"}]}";
 
@@ -78,16 +78,24 @@ class BranchMovesQueryTest {
             "branch:(name:pull/13583/head)", "state:finished", "canceled:any", "failedToStart:any",
             "startDate:(date:20261006T120000+0000,condition:after)",
             "finishDate:(date:20261007T120000+0000,condition:after)", "count:1000");
-        assertThat(fields).containsExactly("build(id,buildTypeId)");
+        assertThat(fields).containsExactly("count,nextHref,build(id,buildTypeId)");
     }
 
     /** As many builds as asked for may not be all of them: then nothing kept about the branch is trusted. */
     @Test
     void aListAsLongAsAskedForSaysNothing() {
         answer = IntStream.range(0, 1000).mapToObj(i -> "{\"id\":" + (9390000 + i) + ",\"buildTypeId\":\"S" + i + "\"}")
-            .collect(Collectors.joining(",", "{\"build\":[", "]}"));
+            .collect(Collectors.joining(",", "{\"count\":1000,\"build\":[", "]}"));
 
         assertThat(client().suitesFinishedAfter("t", PR, SINCE)).isEmpty();
+    }
+
+    @Test
+    void aTruncatedSearchDoesNotConfirmTheCachedVerdict() {
+        answer = "{\"count\":0,\"nextHref\":\"more\",\"build\":[]}";
+
+        assertThat(client().suitesFinishedAfter("t", PR, SINCE)).isEmpty();
+        assertThat(client().branchFinishedAfter("t", PR, SINCE)).isTrue();
     }
 
     @Test

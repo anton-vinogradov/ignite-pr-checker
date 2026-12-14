@@ -170,8 +170,8 @@ pressed **Post to JIRA**.
 ## Quick start
 
 **Read a verdict.** Open a project link such as `/ignite?pr=42` for the latest available public verdict.
-On projects with guest access, **full verdict** in a GitHub comment opens the result for that build.
-The link includes the commit SHA when known.
+In a GitHub comment, **current report** takes you to the PR's latest verdict. The TeamCity link opens
+the build described in the comment. The comment also identifies the tested commit when known.
 
 **Analyse a PR or start a run.** Log in at <https://ignite-pr-checker.is-a.dev> with your ci2 access token
 (TeamCity → Profile → Access Tokens). Pick a PR on the left or type its number in the filter.
@@ -509,7 +509,7 @@ each boot, or the tokens can stay in the swap file.
 | `logins.json` | Each user's logins: the browser and its system, when it logged in and when it was last seen. No tokens and no IP addresses. If the file loses a browser's login, that browser goes to the login form. |
 | `journal.json` | Each user's journal in ⚙: each change of their settings and the browser it came from, each token a service refused or the checker could not read, each visa posted or edited with their JIRA token. The last 100 switches of options, the last 100 saved tokens and the last 100 other entries of each user. No tokens. |
 | `analysis.json`, `flaky.json`, `master-suites.json`, `suite-baseline.json`, `delta.json`, `github.json`, `metrics.json` | Caches: verdicts and what TeamCity said, the master board's tests and its suites, master's test counts, run-to-run deltas, the open PRs, the status page's counters. Without them the service starts slower. |
-| `public-verdicts.json` | Caches: public results of up to 1000 finished builds across all projects. If the linked build has left this cache, the guest page says the verdict is unavailable. |
+| `public-verdicts.json` | Caches: public reports for up to 1000 finished builds across all projects, including the target run selected for each comparison. |
 | `merged/<pr>.json` | The verdict of a merged PR as it stood at the merge. When runs queued before the merge ended after that verdict was computed, it holds their results too. Written when the checker finds the PR merged, and once more when it has looked at those runs. Never removed. |
 | `backups/cache-YYYY-MM-DD.zip` | All snapshot files, zipped once a day, the newest 7 kept. `merged/` is not in them. |
 | `<file>.bad-<time>` | A file that could not be read at the start, set aside; that part started empty. |

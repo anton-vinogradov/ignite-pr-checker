@@ -42,7 +42,9 @@ public record TestVerdict(
      * deploy would show a stale verdict, or report the rule change as "new blockers since your last
      * run". Snapshot stores drop what does not match.
      */
-    public static final int RULES = 14;
+    public static final int RULES = 15;
+
+    public static final String NO_CONFIRMED_PASS = "No confirmed pass in the latest suite run";
 
     public TestVerdict {
         doubts = doubts == null ? List.of() : List.copyOf(doubts);

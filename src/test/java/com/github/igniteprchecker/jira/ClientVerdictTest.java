@@ -54,9 +54,9 @@ class ClientVerdictTest {
             List.of(shared), List.of()), null, ClientVisa.NONE);
 
         assertThat(clean).contains("against Ignite master at [`1f2e3d4`](https://github.com/apache/ignite/commit/"
-            + "1f2e3d4c5b6a). [Full verdict]"
-            + "(https://checker.example/python?pr=69&build=9424005).\n\n✅ **No blockers**");
-        assertThat(failed).contains(". [Full verdict](https://checker.example/python?pr=69&build=9424005).\n\n");
+            + "1f2e3d4c5b6a). [Current report]"
+            + "(https://checker.example/python?pr=69).\n\n✅ **No blockers**");
+        assertThat(failed).contains(". [Current report](https://checker.example/python?pr=69).\n\n");
         assertThat(ClientVerdict.wiki("https://ci2.example/", run, result(List.of(), List.of(shared), List.of()), null))
             .doesNotContain("checker.example");
     }
@@ -104,7 +104,7 @@ class ClientVerdictTest {
 
     /**
      * Build 9424794 of PR #69 has 3 blockers and 29 failures not blamed on the PR. The comment lists the blockers and
-     * counts the other 29, as the verdict comment of a RunAll does: the checker's page lists them. The visa links no
+     * counts the other 29, as the verdict comment of a RunAll does: the build links to its tests. The visa links no
      * page, so it lists them, 20 at most.
      */
     @Test
@@ -124,8 +124,8 @@ class ClientVerdictTest {
         assertThat(md).contains("❌ **3 blockers:**\n- `tests/test_examples.py::test_example_0` — not seen failing in"
                 + " 100 master runs; failed the only run on this branch")
             .contains("\n- `tests/test_examples.py::test_example_2` —")
-            .contains("**29 failing tests are not blamed on this PR.** [The checker's page]"
-                + "(https://checker.example/python?pr=69&build=9424794) lists them.\n\n")
+            .contains("**29 failing tests are not blamed on this PR.** [All tests in this build]"
+                + "(https://ci2.example/build/9424794?buildTab=tests).\n\n")
             .doesNotContain("tests/test_sql.py");
         assertThat(ClientVerdict.wiki("https://ci2.example/", run, r, null))
             .contains("*29 failing tests are not blamed on this PR:*\n- {{tests/test_sql.py::test_0}} — pre-existing:")
@@ -293,7 +293,7 @@ class ClientVerdictTest {
         String markdown = ClientVerdict.markdown("https://ci2.example/", "Author", run, verdict);
 
         assertThat(wiki).contains("Extensions build chain", "The verdict covers its dependent suites.",
-            "[Full verdict|https://checker.example/extensions?pr=370&build=9492239]",
+            "[Current report|https://checker.example/extensions?pr=370]",
             "AOP — compilation error", "*Next:* fix the build or compilation failure",
             "ran the build chain again on the same commits")
             .doesNotContain("one suite only", "No other suite ran");

@@ -309,8 +309,8 @@ class PostToPrControllerTest {
             .startsWith("@bob-gh the verdict of your run: **Thin client: Python** [build 9424200]"
                 + "(https://ci2.example/build/9424200) ran this PR's head [`a1b2c3d`](https://github.com/" + CLIENT_REPO
                 + "/pull/69/commits/a1b2c3d4e5f6) against Ignite master at [`1f2e3d4`](https://github.com/apache/ignite"
-                + "/commit/1f2e3d4c5b6a). [Full verdict]"
-                + "(https://checker.example/python?pr=69&build=9424200).")
+                + "/commit/1f2e3d4c5b6a). [Current report]"
+                + "(https://checker.example/python?pr=69).")
             .contains("♻️ This verdict counts [build 9424210](https://ci2.example/build/9424210) too: a later run of"
                 + " the suite on the same commits.")
             .doesNotContain("📝");

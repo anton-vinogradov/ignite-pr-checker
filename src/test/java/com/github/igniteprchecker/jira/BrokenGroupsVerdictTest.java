@@ -32,7 +32,7 @@ class BrokenGroupsVerdictTest {
         String md = visas.composeMarkdown(BrokenRuns.PR_13583, BrokenRuns.buildFailed(false));
 
         assertThat(md).startsWith("""
-            🛑 **No verdict: Build failed** · [full verdict](https://ignite-pr-checker.is-a.dev/ignite?pr=13583&build=9384769)
+            🛑 **No verdict: Build failed** · [current report](https://ignite-pr-checker.is-a.dev/ignite?pr=13583)
 
             - [Build](https://ci2.ignite.apache.org/build/9384622): non-zero exit code
             - Did not run: [Platform .NET (Core Linux)](https://ci2.ignite.apache.org/build/9384701), """)
@@ -63,8 +63,9 @@ class BrokenGroupsVerdictTest {
     void theVisaStartsWithTheFailedBuildToo() {
         String wiki = visas.compose(BrokenRuns.PR_13583, BrokenRuns.buildFailed(true));
 
-        assertThat(wiki).startsWith("(x) *No verdict: Build failed* — [Ignite PR Checker|https://ignite-pr-checker.is-a.dev/"
-            + "ignite?pr=13583&build=9384769] verdict for PR 13583\n\n- Build: compilation error\n- Did not run: ")
+        assertThat(wiki).startsWith("(x) *No verdict: Build failed* — Ignite PR Checker · "
+            + "[current report for PR 13583|https://ignite-pr-checker.is-a.dev/"
+            + "ignite?pr=13583]\n\n- Build: compilation error\n- Did not run: ")
             .contains("Platform .NET (Windows) and 140 more", "*Next:* fix the build and run RunAll again.")
             .doesNotContain("<details>", "build/9384622");
     }
