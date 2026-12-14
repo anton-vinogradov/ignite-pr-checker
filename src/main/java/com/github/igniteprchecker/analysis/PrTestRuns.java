@@ -226,14 +226,18 @@ public class PrTestRuns {
             wave0Matched = matchClasses(classes, runs.get());
 
             Map<String, Integer> wave0BySuite = new LinkedHashMap<>();
+            Set<ClassFile> seenInWave0 = new HashSet<>();
             for (MatchedRun m : wave0Matched) {
+                seenInWave0.add(m.cls());
                 if (m.run().suite() != null)
                     wave0BySuite.merge(m.run().suite(), 1, Integer::sum);
             }
+            boolean anyClassUnseenInWave0 = seenInWave0.size() < classes.size();
             AnalysisCache.ChainReruns reruns = resolveChainReruns(token, pr, buildId, running, verdict);
             List<Map.Entry<String, List<Long>>> suitesToAsk = reruns.rerunBuildsBySuite().entrySet().stream()
                 .filter(e -> !e.getValue().isEmpty()
-                    && (wave0BySuite.containsKey(e.getKey())
+                    && (anyClassUnseenInWave0
+                        || wave0BySuite.containsKey(e.getKey())
                         || reruns.incompleteWave0Suites() == null
                         || reruns.incompleteWave0Suites().contains(e.getKey())))
                 .toList();
@@ -290,7 +294,7 @@ public class PrTestRuns {
         Optional<AnalysisCache.ChainReruns> cached = cache.chainReruns(buildId);
         if (cached.isPresent())
             return cached.get();
-        if (verdict == null || verdict.revision() == null || verdict.queuedAt() <= 0)
+        if (verdict == null || verdict.queuedAt() <= 0)
             return new AnalysisCache.ChainReruns(Map.of(), Set.of());
 
         TcModel.Build chainBuild = cache.facts().chain(buildId, () -> tc.getBuildWithDeps(token, buildId));
@@ -310,8 +314,7 @@ public class PrTestRuns {
             String suite = b.buildTypeId();
             if (suite == null || !wave0.buildIds().containsKey(suite))
                 continue;
-            if (b.id() > wave0.buildIds().get(suite)
-                && verdict.revision().equalsIgnoreCase(ChainCollector.revisionOf(b)))
+            if (b.id() > wave0.buildIds().get(suite))
                 bySuite.computeIfAbsent(suite, k -> new HashSet<>()).add(b.id());
         }
         Map<String, List<Long>> sorted = new LinkedHashMap<>();

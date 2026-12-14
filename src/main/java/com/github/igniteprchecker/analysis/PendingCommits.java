@@ -80,7 +80,7 @@ public class PendingCommits {
 
         GithubClient.Ahead ahead = compare(built, head, spare);
 
-        return new Ahead(ahead.ahead(), shortSha(built), ahead.headShort(), built, ahead.rewritten());
+        return new Ahead(ahead.ahead(), shortSha(built), ahead.headShort(), built, head, ahead.rewritten(), false);
     }
 
     /**
@@ -121,7 +121,7 @@ public class PendingCommits {
         if (head == null || head.equalsIgnoreCase(r.revision()))
             return null;
 
-        return new Ahead(-1, shortSha(r.revision()), shortSha(head), r.revision(), false);
+        return new Ahead(-1, shortSha(r.revision()), shortSha(head), r.revision(), head, false, false);
     }
 
     private static String shortSha(String sha) {
@@ -132,18 +132,23 @@ public class PendingCommits {
     }
 
     /**
-     * How far the PR head is ahead of the analysed run, with both revisions short-formatted, the run's whole
-     * revision (a short one cannot be fetched), whether a rebase or force-push rewrote the branch since, and whether
+     * How far the PR head is ahead of the analysed run, with both revisions short-formatted, the run's and head's whole
+     * revisions (a short one cannot be fetched), whether a rebase or force-push rewrote the branch since, and whether
      * TeamCity or GitHub failed to verify the head ({@code unknown}).
      */
-    public record Ahead(int commits, String builtShort, String headShort, String builtRevision, boolean rewritten,
-        boolean unknown) {
+    public record Ahead(int commits, String builtShort, String headShort, String builtRevision, String headRevision,
+        boolean rewritten, boolean unknown) {
+        public Ahead(int commits, String builtShort, String headShort, String builtRevision, boolean rewritten,
+            boolean unknown) {
+            this(commits, builtShort, headShort, builtRevision, null, rewritten, unknown);
+        }
+
         public Ahead(int commits, String builtShort, String headShort, String builtRevision, boolean rewritten) {
-            this(commits, builtShort, headShort, builtRevision, rewritten, false);
+            this(commits, builtShort, headShort, builtRevision, null, rewritten, false);
         }
 
         public static Ahead unknowable() {
-            return new Ahead(0, null, null, null, false, true);
+            return new Ahead(0, null, null, null, null, false, true);
         }
     }
 }

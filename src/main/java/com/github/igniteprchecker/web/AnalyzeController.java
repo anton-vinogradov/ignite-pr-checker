@@ -111,6 +111,8 @@ public class AnalyzeController {
         out.put("builtSha", ahead.builtShort());
         out.put("headSha", ahead.headShort());
         out.put("builtRevision", ahead.builtRevision());
+        if (ahead.headRevision() != null)
+            out.put("headRevision", ahead.headRevision());
         out.put("rewritten", ahead.rewritten());
 
         return out;

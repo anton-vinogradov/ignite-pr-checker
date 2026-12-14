@@ -44,6 +44,8 @@ final class BuildFacts {
 
     private final TtlCache<SuiteKey, Checked<TcModel.Build>> latestRuns = new TtlCache<>(TTL_MS);
 
+    private final TtlCache<SinceKey, Checked<List<TcModel.Build>>> finishedBuilds = new TtlCache<>(TTL_MS);
+
     /** Per PR, the latest watermark its branch was checked against: where the next check starts. */
     private final ConcurrentMap<Integer, Long> checkedAt = new ConcurrentHashMap<>();
 
@@ -82,6 +84,7 @@ final class BuildFacts {
         chains.evictExpired();
         testRuns.evictExpired();
         latestRuns.evictExpired();
+        finishedBuilds.evictExpired();
         long oldest = System.currentTimeMillis() / 1000 - TTL_MS / 1000;
         checkedAt.values().removeIf(at -> at < oldest);
     }
@@ -91,6 +94,7 @@ final class BuildFacts {
         chains.clear();
         testRuns.clear();
         latestRuns.clear();
+        finishedBuilds.clear();
         checkedAt.clear();
     }
 
@@ -152,6 +156,24 @@ final class BuildFacts {
             return lookup(latestRuns, new SuiteKey(pr, suite), suite, () -> loader.get().orElse(null));
         }
 
+        /** The branch's finished builds since {@code since}, reused while no build finished on the branch. */
+        List<TcModel.Build> finishedSince(String since, Supplier<List<TcModel.Build>> loader) {
+            Check c = check();
+            SinceKey key = new SinceKey(pr, since == null ? "" : since);
+            Optional<Checked<List<TcModel.Build>>> earlier = finishedBuilds.peek(key);
+            if (earlier.isPresent() && c.nothingMoved(earlier.get().checkedAt())) {
+                if (earlier.get().checkedAt() < watermarkAt)
+                    finishedBuilds.replace(key, new Checked<>(earlier.get().value(), watermarkAt));
+
+                return earlier.get().value();
+            }
+
+            List<TcModel.Build> value = loader.get();
+            finishedBuilds.put(key, new Checked<>(value, watermarkAt));
+
+            return value;
+        }
+
         private <K, V> V lookup(TtlCache<K, Checked<V>> kept, K key, String suite, Supplier<V> loader) {
             Check c = check();
             Optional<Checked<V>> earlier = kept.peek(key);
@@ -211,6 +233,11 @@ final class BuildFacts {
         boolean unmoved(String suite, long at) {
             return moved != null && at >= since && !moved.contains(suite);
         }
+
+        /** Whether no build finished on the branch since {@code at}. */
+        boolean nothingMoved(long at) {
+            return moved != null && at >= since && moved.isEmpty();
+        }
     }
 
     /**
@@ -224,6 +251,9 @@ final class BuildFacts {
     }
 
     record SuiteKey(int pr, String suite) {
+    }
+
+    record SinceKey(int pr, String since) {
     }
 
     /**

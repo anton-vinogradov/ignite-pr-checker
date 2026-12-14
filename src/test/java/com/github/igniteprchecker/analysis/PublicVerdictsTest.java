@@ -16,6 +16,7 @@ import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.analysis.model.ProblemKind;
+import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
@@ -469,6 +470,23 @@ class PublicVerdictsTest {
         assertThat(saved.brokenSuites()).containsExactly(
             new PublicVerdicts.Item("Cache", 45, null, "execution timeout · ran 33 of master's 67 tests"),
             new PublicVerdicts.Item("SQL", 46, null, "failed without running tests"));
+    }
+
+    @Test
+    void mixedReportPublishesSanitizedOtherCodeRunsWithoutInternalSuiteIds(@TempDir Path dir) throws Exception {
+        AnalysisResult mixed = new AnalysisResult(42, 107, "pull/42/head", 1, List.of(), List.of(), List.of(),
+            List.of(), List.of(), 10, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(), List.of(),
+            0, SHA, 0, List.of(new RunRef("IgniteTests24Java8_ControlUtility5", "> Control Utility 5", 9426316L, OTHER)),
+            List.of());
+        reports.ignite(mixed);
+        Path file = dir.resolve(reports.fileName());
+        reports.saveTo(file);
+
+        assertThat(Files.readString(file)).contains("Control Utility 5", OTHER).doesNotContain("IgniteTests24Java8_ControlUtility5");
+        PublicVerdicts.Report saved = reports.find("ignite", 42, 107L, SHA).orElseThrow();
+        assertThat(saved.mixed()).isTrue();
+        assertThat(saved.otherCodeRuns()).containsExactly(new RunRef(null, "Control Utility 5", 9426316L, OTHER));
+        assertThat(saved.sameVerdict(reports.report("ignite", SHA, 107, mixed))).isTrue();
     }
 
     private static AnalysisResult result(long build, long at, String sha, boolean live) {

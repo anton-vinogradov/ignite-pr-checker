@@ -31,7 +31,7 @@ class FailedSuiteReruns {
 
     private static final String WAIT = "Wait for RunAll and its automatic re-runs to finish, then try again.";
 
-    private static final String STALE = "There is no complete RunAll for this commit. Comment `/run-all` to test it.";
+    private static final String STALE = "There is no complete RunAll for this PR. Comment `/run-all` to test it.";
 
     private static final long MIN_RETRY_WAIT_MS = 120_000L;
     private static final long MAX_RETRY_WAIT_MS = 1_800_000L;
@@ -75,6 +75,8 @@ class FailedSuiteReruns {
         GithubClient.PullState pull = github.pullState(pr).orElseThrow();
         if (!pull.open() || pull.merged())
             return Answer.skip("This PR is closed.");
+        if (!FailedSuites.isCommit(pull.head()))
+            return Answer.skip("GitHub did not identify the PR head commit.");
 
         TcModel.Build chain = tc.findRunAllBuildForPr(token, pr).orElse(null);
         if (chain == null)
@@ -88,19 +90,12 @@ class FailedSuiteReruns {
         AnalysisResult result = analyzer.analyzeAfterNow(token, pr, chain.id());
         if (result.live() || result.finishedAt() == 0 || result.incompleteSince() > 0)
             return Answer.skip("The verdict is still incomplete. Wait for the next update and try again.");
-        if (!matches(result, pr, chain.id(), pull))
+        if (!ready(result, pr, chain.id(), pull))
             return Answer.skip(STALE);
 
-        List<String> suites = FailedSuites.of(result);
-        if (suites.isEmpty()) {
-            if (!result.watch().isEmpty()) {
-                int w = result.watch().size();
-                return Answer.skip("RunAll " + chain.id() + " has no blockers or broken suites to retry ("
-                    + w + (w == 1 ? " test to watch needs" : " tests to watch need")
-                    + " a suite re-run on the checker's page or `/run-all`).");
-            }
+        List<String> suites = FailedSuites.of(result, pull.head());
+        if (suites.isEmpty())
             return Answer.skip("RunAll " + chain.id() + " has no failed suites eligible for a re-run.");
-        }
         if (suites.size() > StandingVisas.MAX_SUITES_PER_RERUN)
             return Answer.skip(suites.size() + " suites exceed the limit of " + StandingVisas.MAX_SUITES_PER_RERUN
                 + ". Check for a shared cause first.");
@@ -114,10 +109,12 @@ class FailedSuiteReruns {
         Optional<String> blockedNow = notSettledReason(pr, chain);
         if (blockedNow.isPresent())
             return Answer.skip(blockedNow.get());
-        if (!latest(token, pr, chain.id()) || !matches(result, pr, chain.id(), github.pullState(pr).orElseThrow()))
+        GithubClient.PullState nowPull = github.pullState(pr).orElseThrow();
+        if (!latest(token, pr, chain.id()) || !ready(result, pr, chain.id(), nowPull)
+            || !pull.head().equalsIgnoreCase(nowPull.head()))
             return Answer.skip("The PR or its latest RunAll changed. Check the current verdict first.");
 
-        return queue(actor, result, suites, active);
+        return queue(actor, result, pull.head(), suites, active);
     }
 
     private Set<String> active(String token, int pr) {
@@ -148,21 +145,22 @@ class FailedSuiteReruns {
         return tc.findRunAllBuildForPr(token, pr).filter(b -> b.id() == id).isPresent();
     }
 
-    private static boolean matches(AnalysisResult result, int pr, long run, GithubClient.PullState pull) {
-        return result.prNumber() == pr && result.buildId() == run && FailedSuites.complete(result)
-            && pull.open() && !pull.merged() && result.revision().equals(pull.head());
+    private static boolean ready(AnalysisResult result, int pr, long run, GithubClient.PullState pull) {
+        return result.prNumber() == pr && result.buildId() == run && FailedSuites.ready(result)
+            && pull.open() && !pull.merged() && FailedSuites.isCommit(pull.head());
     }
 
-    private static boolean matchesForReply(AnalysisResult result, int pr, long run, GithubClient.PullState pull) {
+    private static boolean matchesForReply(AnalysisResult result, int pr, long run, String targetSha,
+        GithubClient.PullState pull) {
         return result.prNumber() == pr && result.buildId() == run && !result.live() && result.finishedAt() > 0
-            && result.mergedAt() == 0 && result.otherCodeRuns().isEmpty()
-            && result.revision() != null && result.revision().equals(pull.head())
-            && pull.open() && !pull.merged();
+            && result.mergedAt() == 0 && FailedSuites.isCommit(result.revision())
+            && pull.open() && !pull.merged() && targetSha.equalsIgnoreCase(pull.head());
     }
 
-    private Answer queue(StandingVisas.GhActor actor, AnalysisResult result, List<String> suites, Set<String> active) {
+    private Answer queue(StandingVisas.GhActor actor, AnalysisResult result, String targetSha, List<String> suites,
+        Set<String> active) {
         int pr = result.prNumber();
-        IgnitePrRuns.Prepared pins = IgnitePrRuns.pinned(pr, suites, result.revision());
+        IgnitePrRuns.Prepared pins = IgnitePrRuns.pinned(pr, suites, targetSha);
         List<Long> queued = new ArrayList<>();
         List<String> failed = new ArrayList<>();
         int skipped = 0;
@@ -206,7 +204,7 @@ class FailedSuiteReruns {
         }
 
         String text = "**" + queued.size() + " of " + suites.size() + " queued** for RunAll " + result.buildId()
-            + " on `" + result.revision().substring(0, 7) + "`."
+            + " on `" + targetSha.substring(0, 7) + "`."
             + (belowTop == 0 ? "" : " TeamCity left " + belowTop + " at the end of the queue.")
             + (skipped == 0 ? "" : " " + skipped + " already queued or running.")
             + (refused ? " Log in to the checker with a fresh TeamCity token to resume tracking." : "")
@@ -215,7 +213,7 @@ class FailedSuiteReruns {
             return new Answer(text, null);
 
         return new Answer(text + " I’ll mention you here with the updated verdict.",
-            new Batch(pr, result.buildId(), result.revision(), List.copyOf(queued), suites));
+            new Batch(pr, result.buildId(), targetSha, List.copyOf(queued), suites));
     }
 
     /** Empty until every accepted build has ended and a computation started after the last finish. */
@@ -253,7 +251,8 @@ class FailedSuiteReruns {
         GithubClient.PullState pull = github.pullState(pr).orElseThrow();
         String superseded = label + " finished. The PR or its RunAll changed, so these results are no longer current.";
         Set<String> active = active(token, pr);
-        if (!pull.open() || !batch.sha().equals(pull.head()) || !latest(token, pr, batch.run()) || active.contains(runAll))
+        if (!pull.open() || !batch.sha().equalsIgnoreCase(pull.head()) || !latest(token, pr, batch.run())
+            || active.contains(runAll))
             return Optional.of(superseded);
         // A suite skipped at queue time may still be running for another user.
         if (batch.suites().stream().anyMatch(active::contains))
@@ -282,12 +281,12 @@ class FailedSuiteReruns {
         incompleteTries.remove(batch.run());
         Set<String> now = active(token, pr);
         if (!latest(token, pr, batch.run()) || now.contains(runAll)
-            || !matchesForReply(result, pr, batch.run(), github.pullState(pr).orElseThrow()))
+            || !matchesForReply(result, pr, batch.run(), batch.sha(), github.pullState(pr).orElseThrow()))
             return Optional.of(superseded);
         if (batch.suites().stream().anyMatch(now::contains))
             return Optional.empty();
 
-        return Optional.of(visas.composeMarkdown(pr, result, null, batch.sha(), showSettingsHint)
+        return Optional.of(visas.composeMarkdown(pr, result, null, result.revision(), showSettingsHint)
             + "\n\n_Updated after `/rerun-failed`._");
     }
 }

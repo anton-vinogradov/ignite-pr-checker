@@ -530,9 +530,17 @@ function publicVerdictHtml(response, info, query, repo, pr, preview = false) {
     html += '<p class="muted">' + esc(timing.join(' · ')) + '</p>' + running;
     const known = /^[a-f0-9]{40}$/i.test(v.revision) && /^[a-f0-9]{40}$/i.test(info?.headSha);
     const outdated = known && v.revision.toLowerCase() !== info.headSha.toLowerCase();
-    if (outdated)
-        html += '<p class="notice">' + T('This verdict is for an older commit. The PR is now at {0}.', esc(info.headSha)) + '</p>';
-    if (v.mixed) html += '<p class="notice">' + T('This run includes suites from different commits.') + '</p>';
+    const detailedMixed = (!repo || compositeProject(repo)) && v.otherCodeRuns?.length > 0
+        && /^[a-f0-9]{40}$/i.test(v.revision);
+    if (detailedMixed) {
+        const knownHead = /^[a-f0-9]{40}$/i.test(info?.headSha) ? shortSha(info.headSha) : null;
+        html += '<p class="notice">' + mixedNoteFrom(v, knownHead)
+            + (v.mergedAt > 0 ? '' : ' ' + T('Only a RunAll of the PR\'s head can prove it clean.')) + '</p>';
+    } else {
+        if (outdated)
+            html += '<p class="notice">' + T('This verdict is for an older commit. The PR is now at {0}.', esc(info.headSha)) + '</p>';
+        if (v.mixed) html += '<p class="notice">' + T('This run includes suites from different commits.') + '</p>';
+    }
     if (v.interrupted) html += '<p class="notice">' + T('The run was interrupted. Only partial results are available.') + '</p>';
     if (v.recoveredBuild && v.skippedSuites?.length)
         html += '<p class="notice">' + esc(T('{0} failed in this run and passed on a re-run since — {1} dependent suites never ran.',
@@ -546,7 +554,7 @@ function publicVerdictHtml(response, info, query, repo, pr, preview = false) {
     const unbased = v.missingBaselineSuites || [];
     if (unbased.length)
         html += '<p class="notice">' + esc(T('No comparable suite runs on {0}: {1}.', v.targetBranch, unbased.join(', '))) + '</p>';
-    const confirmed = known && !outdated && (repo || info.targetBranch === compared)
+    const confirmed = known && !outdated && !v.mixed && (repo || info.targetBranch === compared)
         && !unbased.length && !info.run && v.incomplete !== true;
     const master = repo === null && confirmed && v.onlyMasterFailures === true;
     html += publicHeading(v, confirmed, master);
@@ -1282,6 +1290,7 @@ function openPr(number, push, repo = repoFromUrl(), linked = null) {
     brokenMaster = null;
     phaseNow = null;
     openStep = null;
+    wireFailedActs(null);
     paintSteps(null);
     paintTab();
     paintPrimary(); // the next step of the PR that was open is not this one's
@@ -1437,22 +1446,47 @@ const sectActs = new Map();
 
 // Wires a section's "Rerun N suites" / "Rerun at top" to re-run that section's distinct suites; hides the pair when
 // the section has no suites. The answer goes under the pair, into the element whose id is the container's + "Note".
-function wireSectActs(containerId, suites) {
+function wireSectActs(containerId, suites, what = null) {
     const c = $(containerId);
     if (!c) return;
     c.classList.toggle('hidden', !suites.length);
     const n = suites.length;
+    const target = what || T`the ${n} suite${n === 1 ? '' : 's'} of this section`;
     const note = $(containerId + 'Note');
     let rerun = null;
     for (const b of c.querySelectorAll('button')) {
         const top = b.dataset.top === 'true';
         b.classList.remove('primary');
         b.textContent = top ? T('Rerun at top') : T`Rerun ${n} suite${n === 1 ? '' : 's'}`;
-        b.title = rerunTitle(T`the ${n} suite${n === 1 ? '' : 's'} of this section`, n === 1, top);
+        b.title = rerunTitle(target, n === 1, top);
         b.onclick = (e) => { e.stopPropagation(); e.preventDefault(); rerunSuites(suites, top, b, note); };
         if (!top) rerun = b;
     }
     sectActs.set(containerId, { suites, rerun });
+}
+
+function failedSuitesOf(res) {
+    if (!res || res.repo || res.live || !res.finishedAt || res.mergedAt || res.incompleteSince > 0
+        || masterOnlyVerdict(res))
+        return [];
+    const groups = groupsOf(res);
+    const rerunnableBroken = new Set(rerunOfGroups(groups));
+    const suites = new Set([...suitesOfTests(res.blockers), ...suitesOfTests(res.watch), ...rerunnableBroken]);
+    for (const c of res.cancelledSuites || [])
+        if (c.byTeamCity && !c.failedUpstream && c.suite) suites.add(c.suite);
+    for (const s of res.brokenSuites || []) {
+        if (isKeptFromRunning(s) || (s.compileError || s.codeError) && !rerunnableBroken.has(s.suite))
+            suites.delete(s.suite);
+    }
+    for (const c of res.cancelledSuites || [])
+        if (!c.byTeamCity || c.failedUpstream) suites.delete(c.suite);
+    return [...suites].filter(Boolean);
+}
+
+function wireFailedActs(res) {
+    const suites = failedSuitesOf(res);
+    const n = suites.length;
+    wireSectActs('failedActs', suites, T`the ${n} failed suite${n === 1 ? '' : 's'}`);
 }
 
 // What a click on a Rerun button does. A merged PR keeps the verdict of its merge, so there the results join nothing.
@@ -1543,7 +1577,9 @@ function autoRerunSuites() {
 function paintRerunActs() {
     const auto = autoRerunSuites();
     const all = suites => suites.length > 0 && suites.every(s => auto.has(s));
-    for (const [id, s] of sectActs) $(id).classList.toggle('hidden', !s.suites.length || all(s.suites));
+    const chainActive = runsNow.some(b => b.runAll);
+    for (const [id, s] of sectActs)
+        $(id).classList.toggle('hidden', !s.suites.length || all(s.suites) || id === 'failedActs' && chainActive);
     for (const [cardId, actId] of [['blockersCard', 'blockerActs'], ['oneRunGroup', 'oneRunActs'],
         ['watchCard', 'watchActs'], ['brokenCard', 'brokenActs']])
         $(cardId).classList.toggle('auto-rerunning', all(sectActs.get(actId)?.suites || []));
@@ -2266,6 +2302,7 @@ function goHome(push) {
     if (!projectAvailable(selectedRepo)) { showProjectError(selectedRepo); return; }
     lastResult = null;
     brokenMaster = null;
+    wireFailedActs(null);
     syncListBadge();
     runsNow = [];
     runsKnown = null;
@@ -2610,13 +2647,16 @@ function brokenGroupHtml(g, i, kept, sectionRerun) {
         + fold(T`${suites.length} suites`, `<ul class="tests">${suites.map(s => brokenRow(s, rerun(s), above)).join('')}</ul>`) + '</li>';
 }
 
-// What the Broken suites card asks for. A suite that failed to compile or failed code checks has no Rerun.
+// What the Broken suites card asks for. A suite that failed to compile or failed code checks has no Rerun on the
+// commit where it failed.
 function brokenAdvice(groups, target) {
+    const rerunnable = new Set(rerunOfGroups(groups));
     const all = groups.flatMap(g => [g.root, ...(g.suites || [])]).filter(Boolean);
-    const compile = all.some(s => s.compileError);
-    const code = !compile && all.some(s => s.codeError);
+    const blocked = all.filter(s => !rerunnable.has(s.suite));
+    const compile = blocked.some(s => s.compileError);
+    const code = !compile && blocked.some(s => s.codeError);
     const branch = customTarget(target);
-    return (rerunOfGroups(groups).length ? (branch
+    return (rerunnable.size ? (branch
         ? T('The verdict above can\'t see their tests. Check {0} before rerunning.', branch)
         : T('The verdict above can\'t see their tests. Check master before rerunning.'))
         : T('The verdict above can\'t see their tests.'))
@@ -2629,10 +2669,48 @@ function rerunOfGroups(groups) {
     return [...new Set(groups.flatMap(g => g.rerun || []))];
 }
 
-// The broken groups of a verdict; one served before the server grouped them shows each suite on its own.
+function isKeptFromRunning(s) {
+    return !!(s && s.tests === 0 && (s.failedUpstream || (s.problems || []).includes('failed dependency')));
+}
+
+function headMovedPastSuite(res, suite) {
+    if (!res || res.mergedAt || !suite || !pendingFor(res) || !['current', 'old'].includes(pendingOf.code))
+        return false;
+    const suiteRev = mixedRuns(res).find(r => r.suite === suite && r.revision)?.revision || res.revision;
+    if (!suiteRev) return false;
+    if (pendingOf.code === 'current')
+        return Boolean(res.revision && suiteRev.toLowerCase() !== res.revision.toLowerCase());
+    const p = pendingOf.pushed;
+    if (p?.headRevision) return suiteRev.toLowerCase() !== p.headRevision.toLowerCase();
+    if (p?.headSha) return shortSha(suiteRev).toLowerCase() !== p.headSha.toLowerCase();
+    return false;
+}
+
+// The broken groups of a verdict; one served before the server grouped them shows each suite on its own. Once the PR
+// head has moved past the commit where a leaf suite failed to compile or failed code checks, that suite can be retried.
 function groupsOf(res) {
-    return res.brokenGroups || (res.brokenSuites || []).map(s => ({ kind: 'PROBLEM',
-        title: (s.problems || []).join(' · '), suites: [s], cancelled: [], rerun: s.suite ? [s.suite] : [] }));
+    if (!res) return [];
+    if (!res.brokenGroups) {
+        return (res.brokenSuites || []).map(s => ({
+            kind: 'PROBLEM',
+            title: (s.problems || []).join(' · '),
+            suites: [s],
+            cancelled: [],
+            rerun: s.suite && !isKeptFromRunning(s)
+                && (!(s.compileError || s.codeError) || headMovedPastSuite(res, s.suite)) ? [s.suite] : []
+        }));
+    }
+    return res.brokenGroups.map(g => {
+        const hasVictims = g.kind === 'UPSTREAM' && ((g.suites || []).length > 0 || (g.cancelled || []).length > 0);
+        if (hasVictims) return g;
+        const candidates = g.kind === 'UPSTREAM' ? (g.root ? [g.root] : []) : (g.suites || []);
+        const extra = candidates
+            .filter(s => s?.suite && (s.compileError || s.codeError) && !isKeptFromRunning(s)
+                && headMovedPastSuite(res, s.suite))
+            .map(s => s.suite);
+        if (!extra.length) return g;
+        return { ...g, rerun: [...new Set([...(g.rerun || []), ...extra])] };
+    });
 }
 
 // Suites the chain never ran. Those TeamCity cancelled by itself get rows with re-run buttons (the
@@ -3208,6 +3286,7 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     wireSectActs('shrunkActs', suitesOfBroken(shrunk));
     wireSectActs('watchActs', suitesOfTests(watch));
     wireSectActs('filteredActs', suitesOfTests(res.filtered));
+    wireFailedActs(res);
     loadVisaLine(selectedPr);
     const tabsOn = res.blockers.length >= 2 && !res.repo;
     $('blockerTabs').classList.toggle('hidden', !tabsOn);
@@ -3537,7 +3616,20 @@ function notePending(res, p) {
     pendingOf = { pr: res.prNumber, buildId: res.buildId, code, ahead, pushed: p.pending ? p : null };
     $('pendingRow').classList.toggle('hidden', !p.pending && !mixedRuns(res).length);
     paintPending();
+    refreshHeadDependentReruns(res);
     paintPrimary();
+}
+
+function refreshHeadDependentReruns(res) {
+    if (!res || lastResult !== res) return;
+    if ((res.brokenSuites || []).some(s => s.compileError || s.codeError)) {
+        const groups = groupsOf(res);
+        renderBrokenGroups($('brokenSuites'), groups, res.buildId);
+        $('brokenAdvice').textContent = brokenAdvice(groups, res.targetBranch);
+        wireSectActs('brokenActs', rerunOfGroups(groups));
+        annotateSuiteChips();
+    }
+    wireFailedActs(res);
 }
 
 // The line about older code. While a RunAll of the PR is queued or running, the line says so instead of offering
@@ -3599,6 +3691,10 @@ function noLongerMixed(res) {
 function mixedNote(res) {
     const head = !pendingFor(res) ? null : pendingOf.code === 'current' ? shortSha(res.revision)
         : pendingOf.pushed ? pendingOf.pushed.headSha : null;
+    return mixedNoteFrom(res, head);
+}
+
+function mixedNoteFrom(res, head) {
     const byCommit = new Map();
     for (const run of mixedRuns(res)) {
         const sha = shortSha(run.revision);

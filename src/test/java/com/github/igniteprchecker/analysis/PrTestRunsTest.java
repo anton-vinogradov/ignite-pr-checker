@@ -375,7 +375,7 @@ class PrTestRunsTest {
     }
 
     @Test
-    void snapshotLoadedVerdictResolvesSameCommitRerunsAndIgnoresOtherCommit() {
+    void snapshotLoadedVerdictResolvesRerunsAcrossCommits() {
         String sha = "60bd645da89135ee5191854a02b5b72022a43d5f";
         long queuedAt = 1_797_180_000L;
         AnalysisResult snapshot = new AnalysisResult(PR, CHAIN, "pull/" + PR + "/head", 1_797_188_000_000L,
@@ -404,14 +404,32 @@ class PrTestRunsTest {
         when(tc.testRunsOfClasses(eq(TOK), eq(9565125L), any())).thenReturn(Optional.of(List.of(
             runInBuild(9565125L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
                 + "GridCommandHandlerTest.testNewOption", "FAILURE", 2_800, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9566000L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9566000L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "SUCCESS", 1_400, CONTROL))));
         when(tc.getBaseBranchHistory(TOK, 3, CONTROL)).thenReturn(List.of());
 
         PrTests answer = prTests.of(TOK, PR, CHAIN, false);
 
         assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
-            .extracting(PrTests.Run::suiteBuildId, PrTests.Run::occurrenceId)
-            .containsExactly(tuple(9565125L, "build:(id:9565125),id:3")));
-        verify(tc, never()).testRunsOfClasses(eq(TOK), eq(9566000L), any());
+            .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId, PrTests.Run::occurrenceId)
+            .containsExactly(tuple("SUCCESS", 9566000L, "build:(id:9566000),id:3")));
+    }
+
+    @Test
+    void testClassAddedAfterRunAllIsPickedUpFromNewerCommitSuiteRerun() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "added")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of()));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9566000L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9566000L, 42, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testAddedInNextCommit", "SUCCESS", 900, CONTROL))));
+        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(Map.of(CONTROL, List.of(9566000L)), Set.of()));
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId)
+            .containsExactly(tuple("SUCCESS", 9566000L)));
     }
 
     @Test

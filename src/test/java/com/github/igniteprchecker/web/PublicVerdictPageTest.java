@@ -561,4 +561,23 @@ class PublicVerdictPageTest {
             .contains("#9001 + #9009", "Ignite master ccccccc")
             .doesNotContain("Suites run:");
     }
+
+    @Test
+    void guestSeesExactMixedRunSuitesAndCommitsWithoutDuplicateOutdatedBanner() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT + """
+            const head = 'b'.repeat(40);
+            page.route('/api/prs', { body: [{ number: 13575, title: 'Mixed PR', headSha: head }] });
+            page.route('/api/public/verdict', { body: { ...saved, blockers: [], brokenSuites: [], standing: 'UNPROVEN',
+                mixed: true, otherCodeRuns: [{ suiteName: 'Control Utility 5', buildId: 9426316, revision: head }] } });
+            await page.load('/ignite?pr=13575');
+            report({ text: page.text('publicVerdict'), html: page.el('publicVerdict').innerHTML });
+            """);
+
+        assertThat(out.get("text").asText())
+            .contains("⚠ Mixed run: Control Utility 5 re-ran on bbbbbbb, the PR's head; the rest of the RunAll ran on aaaaaaa.",
+                "Only a RunAll of the PR's head can prove it clean.",
+                "No blockers found — not proven clean")
+            .doesNotContain("This verdict is for an older commit.", "This run includes suites from different commits.");
+        assertThat(out.get("html").asText()).doesNotContain("rev-ok");
+    }
 }

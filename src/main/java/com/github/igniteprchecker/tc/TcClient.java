@@ -406,7 +406,7 @@ public class TcClient {
 
         TcModel.BuildList list = get("branchRuns", token, url("app/rest/builds", query(
             "locator", locator,
-            "fields", "build(id,buildTypeId,status,testOccurrences(count),revisions(revision(version)))")),
+            "fields", "build(id,buildTypeId,buildType(name),status,testOccurrences(count),revisions(revision(version)))")),
             TcModel.BuildList.class);
 
         return list == null || list.build() == null ? List.of() : list.build();
