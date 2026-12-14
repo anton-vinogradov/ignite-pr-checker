@@ -3133,7 +3133,9 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     const kept = prev ? openState() : null;
     lastResult = res;
     // The PR's tests take the server seconds, and drawing the verdict takes the page milliseconds: they go first.
-    const asksTests = !prev || prev.buildId !== res.buildId || prev.live !== res.live || prev.targetBranch !== res.targetBranch || force;
+    const asksTests = !prev || prev.buildId !== res.buildId || prev.live !== res.live
+        || prev.targetBranch !== res.targetBranch
+        || (prev.prEvidenceHash || null) !== (res.prEvidenceHash || null) || force;
     if (asksTests && res.repo) noPrTests(res);
     else if (asksTests) loadPrTests(res);
     noRunNote = '';

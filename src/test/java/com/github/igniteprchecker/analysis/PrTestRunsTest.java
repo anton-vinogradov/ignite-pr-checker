@@ -13,15 +13,21 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.github.igniteprchecker.Jackson2Defaults;
+import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.PrTests;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.tc.TcClient;
+import com.github.igniteprchecker.tc.TcDates;
 import com.github.igniteprchecker.tc.dto.TcModel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
@@ -52,7 +58,9 @@ class PrTestRunsTest {
 
     private final AnalysisProperties cfg = new AnalysisProperties(null, "RunAll", null, null, null, null, null);
 
-    private final PrTestRuns prTests = new PrTestRuns(github, tc, new AnalysisCache(cfg, Jackson2Defaults.mapper()));
+    private final AnalysisCache cache = new AnalysisCache(cfg, Jackson2Defaults.mapper());
+
+    private final PrTestRuns prTests = new PrTestRuns(github, tc, cache);
 
     @Test
     void eachNewOrChangedTestClassShowsHowItsTestsRan() {
@@ -270,10 +278,214 @@ class PrTestRunsTest {
         assertThat(next.runsKnown()).isTrue();
     }
 
+    @Test
+    void sameCommitSuiteRerunClearsFlakyFailureInPrTestClass() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9391900L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "FAILURE", 3_000, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9392100L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9392100L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "SUCCESS", 1_100, CONTROL))));
+        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(Map.of(CONTROL, List.of(9392100L)), Set.of()));
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId, PrTests.Run::occurrenceId,
+                PrTests.Run::durationMs)
+            .containsExactly(tuple("SUCCESS", 9392100L, "build:(id:9392100),id:3", 1_100L)));
+        verify(tc, never()).getBaseBranchHistory(eq(TOK), anyLong(), any());
+    }
+
+    @Test
+    void sameCommitSuiteRerunUpdatesFailingOccurrenceToNewestRerun() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9564932L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "FAILURE", 300_406, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9565125L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9565125L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "FAILURE", 295_000, CONTROL))));
+        when(tc.getBaseBranchHistory(TOK, 3, CONTROL)).thenReturn(List.of());
+        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(
+            Map.of(CONTROL, List.of(9565031L, 9565125L)), Set.of()));
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId, PrTests.Run::occurrenceId,
+                PrTests.Run::masterRuns)
+            .containsExactly(tuple("FAILURE", 9565125L, "build:(id:9565125),id:3", 0)));
+        verify(tc, never()).testRunsOfClasses(eq(TOK), eq(9565031L), any());
+    }
+
+    @Test
+    void sameCommitRerunOfUnrelatedCompletedSuiteIsNotQueried() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(GAP, "added")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9564875L, 1, "IgniteSpiDiscoverySelfTestSuite: org.apache.ignite.spi.discovery.tcp."
+                + "TcpDiscoveryClientTopologyGapTest.testClientReconnect", "SUCCESS", 4_000,
+                "IgniteTests24Java8_Spi"))));
+        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(
+            Map.of("IgniteTests24Java8_Cache1", List.of(9565120L)), Set.of()));
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::suiteBuildId).containsExactly(9564875L));
+        verify(tc, never()).testRunsOfClasses(eq(TOK), eq(9565120L), any());
+    }
+
+    @Test
+    void sameCommitRerunSuppliesRunsOfSuiteThatBrokeBeforeReachingPrTests() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(GAP, "added")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of()));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9392200L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9392200L, 1, "IgniteSpiDiscoverySelfTestSuite: org.apache.ignite.spi.discovery.tcp."
+                + "TcpDiscoveryClientTopologyGapTest.testClientReconnect", "SUCCESS", 18_000,
+                "IgniteTests24Java8_Spi"))));
+        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(
+            Map.of("IgniteTests24Java8_Spi", List.of(9392200L)), Set.of("IgniteTests24Java8_Spi")));
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId)
+            .containsExactly(tuple("SUCCESS", 9392200L)));
+    }
+
+    @Test
+    void sameCommitRerunReplacesWaveZeroPassWithNewFailure() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9391900L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "SUCCESS", 1_200, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9392300L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9392300L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "FAILURE", 2_500, CONTROL))));
+        when(tc.getBaseBranchHistory(TOK, 3, CONTROL)).thenReturn(masterRuns(5));
+        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(Map.of(CONTROL, List.of(9392300L)), Set.of()));
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId, PrTests.Run::masterRuns)
+            .containsExactly(tuple("FAILURE", 9392300L, 5)));
+    }
+
+    @Test
+    void snapshotLoadedVerdictResolvesSameCommitRerunsAndIgnoresOtherCommit() {
+        String sha = "60bd645da89135ee5191854a02b5b72022a43d5f";
+        long queuedAt = 1_797_180_000L;
+        AnalysisResult snapshot = new AnalysisResult(PR, CHAIN, "pull/" + PR + "/head", 1_797_188_000_000L,
+            List.of(), List.of(), List.of(), List.of(), List.of(), 1, 0, false, 0, false, 0,
+            queuedAt, queuedAt + 60, queuedAt + 600, queuedAt + 700, List.of(), List.of(), List.of(), 0,
+            sha, 0, List.of(), List.of()).withBaseline("master", List.of(), Set.of(), 0, 0, "evidence-wave-2");
+        cache.putResult(CHAIN, snapshot);
+
+        TcModel.Revisions sameRev = new TcModel.Revisions(List.of(new TcModel.Revision(sha)));
+        TcModel.Revisions otherRev = new TcModel.Revisions(List.of(new TcModel.Revision("ffffffffffffffff")));
+        TcModel.Build wave0Dep = new TcModel.Build(9564932L, "FAILURE", "finished", null, CONTROL, null, null, null,
+            null, null, null, null, null, null, null, null, sameRev, new TcModel.TestOccurrences(10, List.of()));
+        TcModel.Build chainBuild = new TcModel.Build(CHAIN, "FAILURE", "finished", "pull/" + PR + "/head", "RunAll",
+            null, TcDates.format(queuedAt), null, TcDates.format(queuedAt + 600), null, null, null, null,
+            new TcModel.SnapshotDeps(1, List.of(wave0Dep)), null, null, sameRev, null);
+        when(tc.getBuildWithDeps(TOK, CHAIN)).thenReturn(chainBuild);
+        when(tc.finishedBuildsSince(TOK, PR, TcDates.format(queuedAt))).thenReturn(List.of(
+            new TcModel.Build(9566000L, "SUCCESS", "finished", null, CONTROL, null, null, null, null, null, null,
+                null, null, null, null, null, otherRev, new TcModel.TestOccurrences(10, List.of())),
+            new TcModel.Build(9565125L, "FAILURE", "finished", null, CONTROL, null, null, null, null, null, null,
+                null, null, null, null, null, sameRev, new TcModel.TestOccurrences(10, List.of()))));
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9564932L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "FAILURE", 3_000, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9565125L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(9565125L, 3, "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+                + "GridCommandHandlerTest.testNewOption", "FAILURE", 2_800, CONTROL))));
+        when(tc.getBaseBranchHistory(TOK, 3, CONTROL)).thenReturn(List.of());
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::suiteBuildId, PrTests.Run::occurrenceId)
+            .containsExactly(tuple(9565125L, "build:(id:9565125),id:3")));
+        verify(tc, never()).testRunsOfClasses(eq(TOK), eq(9566000L), any());
+    }
+
+    @Test
+    void blockerAnalyzerSharesSameCommitRerunsWithPrTestRunsAndRefreshesCachedCard() {
+        String sha = "60bd645da89135ee5191854a02b5b72022a43d5f";
+        long queuedAt = 1_797_180_000L;
+        TcModel.Revisions rev = new TcModel.Revisions(List.of(new TcModel.Revision(sha)));
+        TcModel.Build wave0Dep = new TcModel.Build(9564932L, "FAILURE", "finished", null, CONTROL, null,
+            TcDates.format(queuedAt), null, TcDates.format(queuedAt + 300), null, null,
+            new TcModel.BuildType(CONTROL, "ControlUtility"), null, null, null, null, rev,
+            new TcModel.TestOccurrences(10, List.of()));
+        TcModel.Build chainBuild = new TcModel.Build(CHAIN, "FAILURE", "finished", "pull/" + PR + "/head", "RunAll",
+            null, TcDates.format(queuedAt), TcDates.format(queuedAt + 10), TcDates.format(queuedAt + 600),
+            null, null, null, null, new TcModel.SnapshotDeps(1, List.of(wave0Dep)), null, null, rev, null);
+        String testName = "IgniteControlUtilityTestSuite: org.apache.ignite.util."
+            + "GridCommandHandlerTest.testNewOption";
+        TcModel.TestOccurrence wave0Fail = new TcModel.TestOccurrence("build:(id:9564932),id:3", testName, "FAILURE",
+            new TcModel.TestRef(3L), new TcModel.BuildRef(9564932L, "FAILURE", "finished", null, CONTROL,
+                new TcModel.BuildType(CONTROL, "ControlUtility"), rev, null), null, 3_000L);
+        TcModel.TestOccurrence rerunPass = new TcModel.TestOccurrence("build:(id:9565125),id:3", testName, "SUCCESS",
+            new TcModel.TestRef(3L), new TcModel.BuildRef(9565125L, "SUCCESS", "finished", null, CONTROL,
+                new TcModel.BuildType(CONTROL, "ControlUtility"), rev, null), null, 1_100L);
+
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        when(tc.findRunAllBuildForAnalysis(TOK, PR)).thenReturn(Optional.of(chainBuild));
+        when(tc.getBuildWithDeps(TOK, CHAIN)).thenReturn(chainBuild);
+        when(tc.baseRunAllId(eq(TOK), eq("master"), anyLong())).thenReturn(Optional.empty());
+        when(tc.recentChains(TOK, PR, 3)).thenReturn(List.of(chainBuild));
+        when(tc.failedBuildsSince(TOK, PR, TcDates.format(queuedAt))).thenReturn(List.of(wave0Dep));
+        when(tc.getFailedTests(TOK, 9564932L)).thenReturn(List.of(wave0Fail));
+        when(tc.getBaseBranchHistory(eq(TOK), eq(3L), eq(CONTROL), anyLong())).thenReturn(List.of());
+        when(tc.suitesFinishedAfter(eq(TOK), eq(PR), anyLong())).thenReturn(Optional.of(Set.of(CONTROL)));
+        when(tc.prBranchRuns(TOK, PR, 3L, CONTROL)).thenReturn(List.of(wave0Fail))
+            .thenReturn(List.of(wave0Fail, rerunPass));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(wave0Fail)));
+        when(tc.testRunsOfClasses(eq(TOK), eq(9565125L), any())).thenReturn(Optional.of(List.of(rerunPass)));
+
+        SuiteBaseline baseline = mock(SuiteBaseline.class);
+        when(baseline.counts(TOK)).thenReturn(Map.of(CONTROL, 10));
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            ChainCollector collector = new ChainCollector(tc, baseline, cache);
+            BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, collector, cfg, pool, pool, pool, cache,
+                new RunDeltaStore(Jackson2Defaults.mapper()));
+
+            AnalysisResult firstVerdict = analyzer.analyze(TOK, PR).orElseThrow();
+            PrTests firstCard = prTests.of(TOK, PR, CHAIN, false);
+
+            AnalysisResult settledVerdict = analyzer.forceRefresh(TOK, PR).orElseThrow();
+            PrTests settledCard = prTests.of(TOK, PR, CHAIN, false);
+
+            assertThat(firstVerdict.blockers()).hasSize(1);
+            assertThat(firstCard.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+                .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId)
+                .containsExactly(tuple("FAILURE", 9564932L)));
+            assertThat(settledVerdict.blockers()).isEmpty();
+            assertThat(settledCard.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+                .extracting(PrTests.Run::status, PrTests.Run::suiteBuildId)
+                .containsExactly(tuple("SUCCESS", 9565125L)));
+        }
+        finally {
+            pool.shutdownNow();
+        }
+    }
+
     private static TcModel.TestOccurrence run(long testId, String name, String status, long durationMs, String suite) {
-        return new TcModel.TestOccurrence("build:(id:9391900),id:" + testId, name, status, new TcModel.TestRef(testId),
-            new TcModel.BuildRef(9391900L, null, null, null, suite, new TcModel.BuildType(suite,
-                suite.substring(suite.indexOf('_') + 1)), null, null), null, durationMs);
+        return runInBuild(9391900L, testId, name, status, durationMs, suite);
+    }
+
+    private static TcModel.TestOccurrence runInBuild(long buildId, long testId, String name, String status,
+        long durationMs, String suite) {
+        return new TcModel.TestOccurrence("build:(id:" + buildId + "),id:" + testId, name, status,
+            new TcModel.TestRef(testId), new TcModel.BuildRef(buildId, null, null, null, suite,
+                new TcModel.BuildType(suite, suite.substring(suite.indexOf('_') + 1)), null, null), null, durationMs);
     }
 
     private static List<TcModel.TestOccurrence> masterRuns(int passes) {

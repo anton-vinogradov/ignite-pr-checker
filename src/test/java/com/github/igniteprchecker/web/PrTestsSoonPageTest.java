@@ -109,4 +109,29 @@ class PrTestsSoonPageTest {
         assertThat(out.get("text").asText()).contains("1 failed (not blamed)",
             "testReloadExpiredfailed3 snot blamed: pre-existing: fails 3/100 on master");
     }
+
+    @Test
+    void newBranchEvidenceRefetchesPrTestsForSameRunAll() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + SSL + """
+            const passed = Object.assign({}, failed, { suiteBuildId: 9015, occurrenceId: 'occ-9015',
+                status: 'SUCCESS', durationMs: 1800, masterRuns: null });
+            const rerunTests = { buildId: 9001, note: null, runsKnown: true, classes: [{
+                name: 'org.apache.ignite.internal.ssl.SslContextTest', path: 'SslContextTest.java', added: false,
+                runs: [passed], notInSuite: false, atRun: null }] };
+            let calls = 0;
+            page.route('/api/pr-tests', () => ({ body: ++calls === 1 ? prTests : rerunTests }));
+            page.route('/api/analyze', { body: verdict({ prEvidenceHash: 'wave-0' }) });
+            await page.load('?pr=13575');
+            const before = page.el('prTests').textContent;
+            page.route('/api/analyze', { body: verdict({ blockers: [], filtered: [filtered],
+                prEvidenceHash: 'wave-1' }) });
+            await page.run('analyze')(13575, true);
+            await page.settle();
+            report({ before, after: page.el('prTests').textContent, asked: page.fetches('/api/pr-tests').length });
+            """);
+
+        assertThat(out.get("asked").asInt()).isEqualTo(2);
+        assertThat(out.get("before").asText()).contains("1 failed");
+        assertThat(out.get("after").asText()).contains("1 passed in Security").doesNotContain("1 failed");
+    }
 }

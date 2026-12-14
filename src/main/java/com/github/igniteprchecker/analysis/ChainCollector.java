@@ -302,12 +302,12 @@ public class ChainCollector {
         List<String> missing = reportMissing ? missingBaseline(depBuilds(build), masterCounts) : List.of();
         if (!subjectRunning && TcDates.epochSeconds(build.finishDate()) == 0 && missing.isEmpty())
             missing = List.of("RunAll");
-        return new Chain(build.id(), build.branchName(), failed, broken,
-            shrunkSuites(depBuilds(build), masterCounts, brokenRuns),
+        List<ShrunkSuite> shrunk = shrunkSuites(depBuilds(build), masterCounts, brokenRuns);
+        return new Chain(build.id(), build.branchName(), failed, broken, shrunk,
             ran, reused, interrupted, cancelled.size(), live, liveBuildId,
             TcDates.epochSeconds(build.queuedDate()), TcDates.epochSeconds(build.startDate()),
             TcDates.epochSeconds(build.finishDate()), unstable, cancelled, chainRevision, newerRuns,
-            missing, cutoff, baseId, masterCounts);
+            missing, cutoff, baseId, masterCounts, wave0Suites(build, shrunk));
     }
 
     private static List<String> missingBaseline(List<TcModel.Build> suites, Map<String, Integer> counts) {
@@ -753,6 +753,41 @@ public class ChainCollector {
         return deps.build();
     }
 
+    static Wave0Suites wave0Suites(TcModel.Build chainBuild, List<ShrunkSuite> shrunkSuites) {
+        if (chainBuild == null)
+            return Wave0Suites.EMPTY;
+        List<TcModel.Build> deps = depBuilds(chainBuild);
+        if (deps.isEmpty())
+            return Wave0Suites.EMPTY;
+
+        Map<String, Long> ids = new HashMap<>();
+        Set<String> incomplete = new HashSet<>();
+        if (shrunkSuites != null) {
+            for (ShrunkSuite s : shrunkSuites) {
+                if (s.suite() != null)
+                    incomplete.add(s.suite());
+            }
+        }
+        for (TcModel.Build dep : deps) {
+            String suite = dep.buildTypeId();
+            if (suite == null)
+                continue;
+            ids.merge(suite, dep.id(), Math::max);
+            if (!"finished".equalsIgnoreCase(dep.state())
+                || dep.canceledInfo() != null
+                || (!"SUCCESS".equals(dep.status()) && !"FAILURE".equals(dep.status()))
+                || !problemsOf(dep).isEmpty()
+                || dep.testOccurrences() == null || dep.testOccurrences().count() == 0)
+                incomplete.add(suite);
+        }
+
+        return new Wave0Suites(Map.copyOf(ids), Set.copyOf(incomplete));
+    }
+
+    public record Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete) {
+        static final Wave0Suites EMPTY = new Wave0Suites(Map.of(), null);
+    }
+
     /**
      * A chain's collected verdict inputs plus its composition: how many suites actually ran vs were reused.
      * {@code unstableSuites} crashed after running nearly all their tests: their failed tests are among the
@@ -767,11 +802,25 @@ public class ChainCollector {
         long queuedAt, long startedAt, long finishedAt, List<BrokenSuite> unstableSuites,
         List<CancelledSuite> cancelledSuites, String revision, List<RunRef> newerRuns,
         List<String> missingBaselineSuites, long baselineAt, long baselineBuildId,
-        Map<String, Integer> baselineCounts) {
+        Map<String, Integer> baselineCounts, Wave0Suites wave0) {
         public Chain {
             newerRuns = newerRuns == null ? List.of() : newerRuns;
             missingBaselineSuites = List.copyOf(missingBaselineSuites);
             baselineCounts = baselineCounts == null ? Map.of() : Map.copyOf(baselineCounts);
+            wave0 = wave0 == null ? Wave0Suites.EMPTY : wave0;
+        }
+
+        public Chain(long buildId, String branchName, List<FailedTest> failedTests, List<BrokenSuite> brokenSuites,
+            List<ShrunkSuite> shrunkSuites,
+            int suitesRan, int suitesReused, boolean interrupted, int canceledSuites, boolean live, long liveBuildId,
+            long queuedAt, long startedAt, long finishedAt, List<BrokenSuite> unstableSuites,
+            List<CancelledSuite> cancelledSuites, String revision, List<RunRef> newerRuns,
+            List<String> missingBaselineSuites, long baselineAt, long baselineBuildId,
+            Map<String, Integer> baselineCounts) {
+            this(buildId, branchName, failedTests, brokenSuites, shrunkSuites, suitesRan, suitesReused, interrupted,
+                canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt, unstableSuites, cancelledSuites,
+                revision, newerRuns, missingBaselineSuites, baselineAt, baselineBuildId, baselineCounts,
+                Wave0Suites.EMPTY);
         }
 
         public Chain(long buildId, String branchName, List<FailedTest> failedTests, List<BrokenSuite> brokenSuites,
