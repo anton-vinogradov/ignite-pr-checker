@@ -28,7 +28,7 @@ class RerunRulesPageTest {
     /** Gives a section's pair real buttons, which the harness's elements lack. */
     private static final String PAIRS = """
         const pairs = {};
-        for (const id of ['brokenActs', 'blockerActs', 'oneRunActs', 'cancelledActs', 'shrunkActs', 'watchActs']) {
+        for (const id of ['failedActs', 'brokenActs', 'blockerActs', 'oneRunActs', 'cancelledActs', 'shrunkActs', 'watchActs']) {
             const rerun = page.el(id + '-rerun'), top = page.el(id + '-top');
             rerun.dataset.top = 'false';
             top.dataset.top = 'true';
@@ -549,5 +549,100 @@ class RerunRulesPageTest {
         assertThat(out.path("parentBefore").asText()).isEqualTo("moreRunActionsItems");
         assertThat(out.path("parentAfterArm").asText()).isEqualTo("actions");
         assertThat(out.path("parentAfterDisarm").asText()).isEqualTo("moreRunActionsItems");
+    }
+
+    @Test
+    void headerFailedPairQueuesOnlyEligibleFailedSuites() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + PAIRS + """
+            page.route('/api/analyze', { body: verdict({
+                blockers: [blocker('A.a', 'o1')],
+                watch: [Object.assign(blocker('W.w', 'o2'), { suite: 'WatchSuite', suiteName: 'Watch', blocker: false, watch: true })],
+                filtered: [Object.assign(blocker('F.f', 'o3'), { suite: 'FilteredSuite', blocker: false })],
+                unverified: [Object.assign(blocker('U.u', 'o4'), { suite: 'UnverifiedSuite', blocker: false })],
+                brokenSuites: [
+                    { suite: 'TimeoutSuite', suiteName: 'Timeout', suiteBuildId: 9003, problems: ['execution timeout'], tests: 0, baseline: 0 },
+                    { suite: 'CompileSuite', suiteName: 'Compile', suiteBuildId: 9004, problems: ['compilation error'], compileError: true, tests: 0, baseline: 0 }
+                ],
+                shrunkSuites: [{ suite: 'ShrunkSuite', suiteName: 'Shrunk', suiteBuildId: 9005, tests: 30, baseline: 50, dropPct: 40 }],
+                interrupted: true,
+                canceledSuites: 2,
+                cancelledSuites: [
+                    { suite: 'TcCancelled', suiteName: 'TC Cancelled', suiteBuildId: 9006, byTeamCity: true },
+                    { suite: 'UserCancelled', suiteName: 'User Cancelled', suiteBuildId: 9007, cancelledBy: 'bob', byTeamCity: false }
+                ]
+            }) });
+            await page.load('?pr=13575');
+            const label = pairs.failedActs.textContent;
+            const title = pairs.failedActs.title;
+            const suites = [...page.run('sectActs.get("failedActs").suites')];
+            const visible = !page.el('failedActs').classList.contains('hidden');
+            page.route('/api/runs', { body: [{ buildId: 9100, runAll: true, state: 'running', name: 'RunAll' }] });
+            await page.tick(90000);
+            const hiddenWhileRunAllRuns = page.el('failedActs').classList.contains('hidden');
+            report({ label, title, suites, visible, hiddenWhileRunAllRuns });
+            """);
+
+        assertThat(out.get("visible").asBoolean()).isTrue();
+        assertThat(out.get("label").asText()).isEqualTo("Rerun 4 suites");
+        assertThat(out.get("title").asText()).isEqualTo("Queues the 4 failed suites on ci2. Their results join the verdict when they finish.");
+        assertThat(out.get("suites").toString())
+            .isEqualTo("[\"IgniteTests24Java8_Cache\",\"WatchSuite\",\"TimeoutSuite\",\"TcCancelled\"]");
+        assertThat(out.get("hiddenWhileRunAllRuns").asBoolean()).isTrue();
+    }
+
+    @Test
+    void leafCompileFailureGainsRerunOnlyWhenHeadMovesPastItsTestedCommit() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + PAIRS + """
+            const BASE = 'a'.repeat(40);
+            const HEAD = 'b'.repeat(40);
+            const compile = { suite: 'CompileSuite', suiteName: 'Compile', suiteBuildId: 9004,
+                problems: ['compilation error'], compileError: true, tests: 0, baseline: 0 };
+            const buildRoot = { suite: 'Build', suiteName: 'Build', suiteBuildId: 9001,
+                problems: ['compilation error'], compileError: true, tests: 0, baseline: 0 };
+            const victim = { suite: 'Cache1', suiteName: 'Cache 1', suiteBuildId: 9002,
+                problems: ['failed dependency'], failedUpstream: { suite: 'Build', buildId: 9001, name: 'Build' }, tests: 0, baseline: 0 };
+            const groups = [
+                { kind: 'UPSTREAM', title: 'Build failed — 1 suite that needs it did not run; fix the build, then /run-all',
+                    root: buildRoot, upstream: { suite: 'Build', buildId: 9001, name: 'Build' }, suites: [victim], cancelled: [], rerun: [] },
+                { kind: 'PROBLEM', title: 'compilation error', root: null, upstream: null, suites: [compile], cancelled: [], rerun: [] }
+            ];
+            page.route('/api/pending', { body: { pending: false, checked: true } });
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'UNPROVEN', revision: BASE,
+                brokenSuites: [buildRoot, victim, compile], brokenGroups: groups }) });
+            await page.load('?pr=13575');
+            const sameCommit = {
+                broken: [...page.run('sectActs.get("brokenActs").suites')],
+                failed: [...page.run('sectActs.get("failedActs").suites')],
+                advice: page.el('brokenAdvice').textContent,
+                html: page.el('brokenSuites').innerHTML
+            };
+            page.route('/api/pending', { body: { pending: true, ahead: 1, builtSha: BASE.slice(0, 7),
+                headSha: HEAD.slice(0, 7), builtRevision: BASE, headRevision: HEAD, rewritten: false } });
+            await page.run('loadPending')(page.run('lastResult'));
+            const newerHead = {
+                broken: [...page.run('sectActs.get("brokenActs").suites')],
+                failed: [...page.run('sectActs.get("failedActs").suites')],
+                advice: page.el('brokenAdvice').textContent
+            };
+            page.run('renderResult')(verdict({ blockers: [], standing: 'UNPROVEN', revision: BASE,
+                brokenSuites: [buildRoot, victim, compile], brokenGroups: groups,
+                otherCodeRuns: [{ suite: 'CompileSuite', suiteName: 'Compile', buildId: 9010, revision: HEAD }] }), { quiet: true });
+            const failedAgainOnNewerHead = {
+                broken: [...page.run('sectActs.get("brokenActs").suites')],
+                failed: [...page.run('sectActs.get("failedActs").suites')]
+            };
+            report({ sameCommit, newerHead, failedAgainOnNewerHead });
+            """);
+
+        assertThat(out.at("/sameCommit/broken").toString()).isEqualTo("[]");
+        assertThat(out.at("/sameCommit/failed").toString()).isEqualTo("[]");
+        assertThat(out.at("/sameCommit/advice").asText()).contains("A suite that failed to compile has no “Rerun”");
+        assertThat(out.at("/sameCommit/html").asText()).doesNotContain("suite-rerun");
+
+        assertThat(out.at("/newerHead/broken").toString()).isEqualTo("[\"CompileSuite\"]");
+        assertThat(out.at("/newerHead/failed").toString()).isEqualTo("[\"CompileSuite\"]");
+
+        assertThat(out.at("/failedAgainOnNewerHead/broken").toString()).isEqualTo("[]");
+        assertThat(out.at("/failedAgainOnNewerHead/failed").toString()).isEqualTo("[]");
     }
 }

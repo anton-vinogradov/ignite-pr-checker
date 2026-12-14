@@ -761,6 +761,7 @@ public class ChainCollector {
             return Wave0Suites.EMPTY;
 
         Map<String, Long> ids = new HashMap<>();
+        Map<String, Integer> counts = new HashMap<>();
         Set<String> incomplete = new HashSet<>();
         if (shrunkSuites != null) {
             for (ShrunkSuite s : shrunkSuites) {
@@ -773,6 +774,8 @@ public class ChainCollector {
             if (suite == null)
                 continue;
             ids.merge(suite, dep.id(), Math::max);
+            if (dep.testOccurrences() != null && dep.testOccurrences().count() > 0)
+                counts.merge(suite, dep.testOccurrences().count(), Math::max);
             if (!"finished".equalsIgnoreCase(dep.state())
                 || dep.canceledInfo() != null
                 || (!"SUCCESS".equals(dep.status()) && !"FAILURE".equals(dep.status()))
@@ -781,11 +784,20 @@ public class ChainCollector {
                 incomplete.add(suite);
         }
 
-        return new Wave0Suites(Map.copyOf(ids), Set.copyOf(incomplete));
+        return new Wave0Suites(Map.copyOf(ids), Set.copyOf(incomplete), Map.copyOf(counts));
     }
 
-    public record Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete) {
-        static final Wave0Suites EMPTY = new Wave0Suites(Map.of(), null);
+    public record Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete, Map<String, Integer> testCounts) {
+        static final Wave0Suites EMPTY = new Wave0Suites(Map.of(), null, Map.of());
+
+        public Wave0Suites {
+            buildIds = buildIds == null ? Map.of() : Map.copyOf(buildIds);
+            testCounts = testCounts == null ? Map.of() : Map.copyOf(testCounts);
+        }
+
+        public Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete) {
+            this(buildIds, incomplete, Map.of());
+        }
     }
 
     /**

@@ -382,8 +382,10 @@ public class VisaService {
         if (r.live())
             return "wait for " + (r.liveBuildId() == r.buildId() ? "this run" : "the newer run") + " to finish.";
         List<BrokenSuite> codeFix = broken.rerun().stream().filter(BrokenSuite::needsCodeFix).toList();
+        boolean tcCancelled = r.cancelledSuites().stream().anyMatch(c -> c.byTeamCity() && c.failedUpstream() == null);
         if (ink == Ink.MARKDOWN && FailedSuites.complete(r) && broken.roots().isEmpty()
-            && (TestGroups.oneRun(r.blockers()) > 0 || !broken.rerunnable().isEmpty())) {
+            && (TestGroups.oneRun(r.blockers()) > 0 || !r.watch().isEmpty() || !broken.rerunnable().isEmpty()
+                || tcCancelled)) {
             int n = FailedSuites.of(r).size();
             if (n > 0 && n <= StandingVisas.MAX_SUITES_PER_RERUN) {
                 String retry = "comment `/rerun-failed` to retry " + count(n, "failed suite")
@@ -394,12 +396,11 @@ public class VisaService {
                         : codeFix.isEmpty() ? "Fix the blockers and push."
                             : "Fix the blockers, " + codeFixAdvice(codeFix) + ", and push.";
 
-                    return retry + ". " + fix + " On a new commit, use `/run-all` or `/run-all top` for priority.";
+                    return retry + ". " + fix
+                        + " On a new commit, use `/rerun-failed` to recheck them, or `/run-all` or `/run-all top` for a full verdict.";
                 }
-                if (r.watch().isEmpty()) {
-                    return codeFix.isEmpty() ? retry + "."
-                        : retry + ", and " + codeFixAdvice(codeFix) + ", push, and run `/run-all`.";
-                }
+                return codeFix.isEmpty() ? retry + "."
+                    : retry + ", and " + codeFixAdvice(codeFix) + ", push, and run `/run-all`.";
             }
         }
         if (!r.blockers().isEmpty()) {

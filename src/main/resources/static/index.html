@@ -219,6 +219,7 @@
         .group-by .tabs { margin-left: 0; }
         /* The answer to a Rerun stands under its buttons, until the next click there or until another PR opens. */
         .act-note { flex: 1 0 100%; font-size: 0.8rem; font-weight: 400; color: var(--muted); }
+        #failedActsNote { order: 10; text-align: right; }
         .act-note.err { color: var(--bad); }
         /* No run changes a merged PR's verdict, so its cards do not say that a re-run would change it. */
         #results.merged .rerun-advice { display: none; }
@@ -735,6 +736,8 @@
                     <div class="head-row title-row">
                         <div id="prTitle" class="pr-title muted">Pick a PR on the left, or type its number in the filter.</div>
                         <div id="actions" class="actions hidden">
+                            <span class="sect-act hidden" id="failedActs"><span class="muted">Failed:</span>
+                                <button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="failedActsNote" class="act-note hidden"></span>
                             <span id="runAllLabel" class="muted">RunAll:</span>
                             <button id="runBtn" class="act" data-act="trigger" data-top="false" title="Queue the whole RunAll chain for this PR">Run</button>
                             <details id="moreRunActions" class="run-menu">

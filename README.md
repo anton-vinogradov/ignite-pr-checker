@@ -50,7 +50,7 @@ each label means and what to do about it.
   comment of its own tells how the run goes, and a new one mentions you when the verdict is ready. After automatic
   re-runs finish, `/run-all` posts the full verdict even if **Post my runs' verdicts in the PR** is off.
   On a PR with merge conflicts, `/run-all` queues RunAll only with `force`, as in `/run-all force`. In Apache Ignite PRs,
-  `/rerun-failed` re-runs suites with blockers and broken suites once. See
+  `/rerun-failed` re-runs failed suites once on the PR's current head. See
   [Working from the PR](docs/features.md#working-from-the-pr-commands). In Python, PHP and Node.js thin client PRs,
   `/run-all` runs the client's suite against Ignite master. There, too, `/run-all` on a PR with merge conflicts
   needs `force`. The auto re-run and the JIRA visa work there as well. Each project has its own PR list and pages,

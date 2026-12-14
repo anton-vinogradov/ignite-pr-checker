@@ -23,6 +23,7 @@ import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.analysis.model.RunRef;
+import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.Upstream;
 import com.github.igniteprchecker.config.AnalysisProperties;
@@ -103,16 +104,21 @@ class RerunFailedCommandTest {
                 new BrokenSuite("Compile", 104, "Compile", List.of("compilation error"), 0, 0),
                 new BrokenSuite("Dependent", 105, "Dependent", List.of("failed dependency"), 0, 0, List.of(),
                     new Upstream("Build", 106, "Build")), broken("Build")),
-            List.of(), 10, 0, true, 1, false, 0, 0, 0, 10, 0, List.of(),
-            List.of(new CancelledSuite("Cancelled", 107, "Cancelled", null, null, true, 0)),
+            List.of(new ShrunkSuite("Shrunk", "Shrunk", 109, 50, 100, 50)), 10, 0, true, 2, false, 0, 0, 0, 10, 0,
+            List.of(),
+            List.of(new CancelledSuite("Cancelled", 107, "Cancelled", null, null, true, 0),
+                new CancelledSuite("CancelledByBob", 108, "CancelledByBob", null, "bob", false, 0)),
             List.of(test(5, "Unverified")), 0, HEAD, 0);
         when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(result);
+        for (String suite : List.of("SQL", "Watch", "Cache", "Build", "Cancelled"))
+            when(tc.queuePinned(eq(TOKEN), eq(pin(suite)), eq(true), anyString())).thenReturn(build(210, suite, "queued"));
 
         commands.poll();
 
         ArgumentCaptor<PinnedRun> runs = ArgumentCaptor.forClass(PinnedRun.class);
-        verify(tc, times(3)).queuePinned(eq(TOKEN), runs.capture(), eq(true), contains("RunAll 100"));
-        assertThat(runs.getAllValues()).containsExactlyInAnyOrder(pin("Cache"), pin("SQL"), pin("Build"));
+        verify(tc, times(5)).queuePinned(eq(TOKEN), runs.capture(), eq(true), contains("RunAll 100"));
+        assertThat(runs.getAllValues()).containsExactlyInAnyOrder(
+            pin("Cache"), pin("SQL"), pin("Watch"), pin("Build"), pin("Cancelled"));
         verify(tc, never()).triggerRunAll(anyString(), anyInt(), anyBoolean());
         verify(tc, never()).cancelOwnRunAllChains(anyString(), anyInt(), anyString());
         verifyNoInteractions(style);
@@ -188,16 +194,80 @@ class RerunFailedCommandTest {
     }
 
     @Test
-    void aMixedVerdictCannotChooseSuitesForTheHead() {
+    void rerunFailedOnNewerHeadPinsToCurrentHeadAndKeepsRunAllCommitInReplyLink() {
+        String newerHead = "b".repeat(40);
+        when(github.pullState(42)).thenReturn(Optional.of(new GithubClient.PullState("PR", true, false, 0, newerHead)));
+        AnalysisResult afterRerun = new AnalysisResult(42, 100, BRANCH, 0, List.of(), List.of(), List.of(),
+            List.of(), List.of(), 10, 0, false, 0, false, 0, 0, 0, 10, 0, List.of(),
+            List.of(), List.of(), 0, HEAD, 0, List.of(new RunRef("Cache", "Cache", 201, newerHead)), List.of());
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("Cache"))), afterRerun);
+        when(tc.queuePinned(eq(TOKEN), eq(pin("Cache", newerHead)), eq(true), anyString()))
+            .thenReturn(build(201, "Cache", "queued", newerHead));
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished", newerHead));
+
+        commands.poll();
+        commands.updateEtas();
+
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(github, times(2)).appComment(eq(42), eq("alice"), messages.capture());
+        assertThat(messages.getAllValues().get(0)).contains("1 of 1 queued", "on `bbbbbbb`");
+        assertThat(messages.getAllValues().get(1))
+            .contains("No blockers found in a mixed run", "Cache re-ran on bbbbbbb", "ran on aaaaaaa",
+                "&build=100&sha=" + HEAD)
+            .doesNotContain("&sha=" + newerHead);
+    }
+
+    @Test
+    void anAlreadyMixedVerdictQueuesRemainingFailedSuitesOnTheHead() {
+        String newerHead = "b".repeat(40);
+        when(github.pullState(42)).thenReturn(Optional.of(new GithubClient.PullState("PR", true, false, 0, newerHead)));
         AnalysisResult mixed = new AnalysisResult(42, 100, BRANCH, 0, List.of(), List.of(), List.of(),
             List.of(broken("Cache")), List.of(), 10, 0, false, 0, false, 0, 0, 0, 10, 0, List.of(),
-            List.of(), List.of(), 0, HEAD, 0, List.of(new RunRef("SQL", "SQL", 110, "b".repeat(40))), List.of());
+            List.of(), List.of(), 0, HEAD, 0, List.of(new RunRef("SQL", "SQL", 110, newerHead)), List.of());
         when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(mixed);
+        when(tc.queuePinned(eq(TOKEN), eq(pin("Cache", newerHead)), eq(true), anyString()))
+            .thenReturn(build(201, "Cache", "queued", newerHead));
 
         commands.poll();
 
-        nothingQueued("`/run-all`");
+        verify(tc).queuePinned(eq(TOKEN), eq(pin("Cache", newerHead)), eq(true), contains("RunAll 100"));
         assertThat(visas.composeMarkdown(42, mixed)).doesNotContain("`/rerun-failed`");
+    }
+
+    @Test
+    void leafCompileErrorSuiteIsQueuedOnlyAfterHeadMovesPastItsTestedCommit() {
+        String newerHead = "b".repeat(40);
+        BrokenSuite leafCompile = new BrokenSuite("Compile", 104, "Compile", List.of("compilation error"), 0, 0);
+        BrokenSuite buildCompile = new BrokenSuite("Build", 105, "Build", List.of("compilation error"), 0, 0);
+        BrokenSuite victim = new BrokenSuite("Dependent", 106, "Dependent", List.of("failed dependency"), 0, 0,
+            List.of(), new Upstream("Build", 105, "Build"));
+
+        // 1. On the same commit, a leaf compile failure is skipped.
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(leafCompile)));
+        commands.poll();
+        nothingQueued("no failed suites eligible");
+
+        // 2. Once HEAD moves past RunAll's commit, the leaf compile failure is queued, while Build with victims is not.
+        when(github.pullState(42)).thenReturn(Optional.of(new GithubClient.PullState("PR", true, false, 0, newerHead)));
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(leafCompile, buildCompile, victim)));
+        when(tc.queuePinned(eq(TOKEN), eq(pin("Compile", newerHead)), eq(true), anyString()))
+            .thenReturn(build(205, "Compile", "queued", newerHead));
+        when(tc.suiteRun(TOKEN, 205)).thenReturn(build(205, "Compile", "finished", newerHead));
+        comment(2);
+        commands.poll();
+        verify(tc).queuePinned(eq(TOKEN), eq(pin("Compile", newerHead)), eq(true), contains("RunAll 100"));
+        verify(tc, never()).queuePinned(eq(TOKEN), eq(pin("Build", newerHead)), anyBoolean(), anyString());
+
+        // 3. If Compile already re-ran on newerHead and still fails to compile there, /rerun-failed skips it again.
+        AnalysisResult failedOnNewerHead = new AnalysisResult(42, 100, BRANCH, 0, List.of(), List.of(), List.of(),
+            List.of(leafCompile), List.of(), 10, 0, false, 0, false, 0, 0, 0, 10, 0, List.of(),
+            List.of(), List.of(), 0, HEAD, 0, List.of(new RunRef("Compile", "Compile", 205, newerHead)), List.of());
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(failedOnNewerHead);
+        commands.updateEtas();
+        comment(3);
+        commands.poll();
+        verify(tc, times(1)).queuePinned(eq(TOKEN), eq(pin("Compile", newerHead)), eq(true), anyString());
+        verify(github, times(2)).appComment(eq(42), eq("alice"), contains("no failed suites eligible"));
     }
 
     @Test
@@ -420,7 +490,7 @@ class RerunFailedCommandTest {
     }
 
     @Test
-    void watchOnlyVerdictExplainsWhyNoSuitesWereQueued() {
+    void watchOnlyVerdictQueuesTheWatchedSuiteAndIsOfferedOnGithub() {
         TestVerdict watch = new TestVerdict(9L, "WatchTest.run", "Cache", 119L, "Cache", null, false, true, "", "PF", 1);
         AnalysisResult watchOnly = new AnalysisResult(42, 100, BRANCH, 0, List.of(), List.of(watch), List.of(),
             List.of(), List.of(), 10, 0, false, 0, false, 0, 0, 0, 10, 0, List.of(), List.of(), List.of(), 0, HEAD, 0);
@@ -428,7 +498,8 @@ class RerunFailedCommandTest {
 
         commands.poll();
 
-        nothingQueued("1 test to watch needs a suite re-run");
+        verify(tc).queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), contains("RunAll 100"));
+        assertThat(visas.composeMarkdown(42, watchOnly)).contains("`/rerun-failed`", "retry 1 failed suite");
     }
 
     private void nothingQueued(String reason) {
@@ -448,14 +519,22 @@ class RerunFailedCommandTest {
     }
 
     private static TcModel.Build build(long id, String type, String state) {
+        return build(id, type, state, HEAD);
+    }
+
+    private static TcModel.Build build(long id, String type, String state, String sha) {
         return new TcModel.Build(id, "finished".equals(state) ? "SUCCESS" : null, state, BRANCH, type,
             null, null, null, null, null, null, null, null, null, null, null,
-            new TcModel.Revisions(List.of(new TcModel.Revision(HEAD))), null);
+            new TcModel.Revisions(List.of(new TcModel.Revision(sha))), null);
     }
 
     private static PinnedRun pin(String suite) {
+        return pin(suite, HEAD);
+    }
+
+    private static PinnedRun pin(String suite, String sha) {
         return new PinnedRun(suite, BRANCH, List.of(PinnedRun.Pin.forRoot("GitHubApacheIgnite",
-            "refs/" + BRANCH, HEAD)), Map.of());
+            "refs/" + BRANCH, sha)), Map.of());
     }
 
     private static AnalysisResult verdict(List<BrokenSuite> broken) {

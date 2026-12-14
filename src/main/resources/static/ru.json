@@ -276,6 +276,7 @@
   },
   "pr head": {
     "Pick a PR on the left, or type its number in the filter.": "Выбери PR слева или введи его номер в фильтре.",
+    "Failed:": "Упавшие:",
     "RunAll:": "RunAll:",
     "RunAll (~{0} suites):": "RunAll (~{0} {0|сьюта|сьюты|сьют}):",
     "“{0}”:": "«{0}»:",
@@ -533,6 +534,7 @@
     "Rerun {0} suite{1}": "Перезапустить {0} {0|сьюту|сьюты|сьют}",
     "Rerun {0} suites": "Перезапустить {0} {0|сьюту|сьюты|сьют}",
     "the {0} suite{1} of this section": "{0} {0|сьюту|сьюты|сьют} этого раздела",
+    "the {0} failed suite{1}": "{0} {0|упавшую сьюту|упавшие сьюты|упавших сьют}",
     "the {0} suites of this group": "{0} {0|сьюту|сьюты|сьют} этой группы",
     "this suite": "эту сьюту",
     "Queues {0} on ci2, at the top of the queue.": "Ставит {0} в очередь ci2, в её начало.",
