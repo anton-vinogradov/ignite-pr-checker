@@ -130,24 +130,27 @@ public class RunsAtMerge {
         AnalysisResult atMerge = kept.get().verdict();
         List<TcModel.Build> builds = tc.branchBuilds(token, pr, atMerge.queuedAt());
         long readUntil = atMerge.branchWatermarkAt() > 0 ? atMerge.branchWatermarkAt() : mergedAt;
-        List<TcModel.Build> unread = builds.stream()
-            .filter(b -> queuedByMerge(b, mergedAt) && b.canceledInfo() == null
-                && (!finished(b) || TcDates.epochSeconds(b.finishDate()) > readUntil))
+        List<TcModel.Build> eligible = builds.stream()
+            .filter(b -> queuedByMerge(b, mergedAt) && b.canceledInfo() == null).toList();
+        // A RunAll sent to the front of the queue can finish before an older one.
+        long chain = eligible.stream().filter(b -> runAll.equals(b.buildTypeId()) && finished(b))
+            .mapToLong(TcModel.Build::id).reduce(atMerge.buildId(), Math::max);
+        List<TcModel.Build> unread = eligible.stream()
+            .filter(b -> !runAll.equals(b.buildTypeId()) || b.id() >= chain)
+            .filter(b -> !finished(b) || TcDates.epochSeconds(b.finishDate()) > readUntil)
             .toList();
         List<TcModel.Build> ended = unread.stream().filter(RunsAtMerge::finished).toList();
 
         boolean waiting = clock.getAsLong() < mergedAt * 1000 + WAIT_MS;
         if (waiting && ended.size() < unread.size())
             return;
-        if (ended.isEmpty() && !kept.get().needsRecalculation()
+        if (ended.isEmpty() && chain == atMerge.buildId() && !kept.get().needsRecalculation()
             && !mayHaveReadARunAfterTheMerge(atMerge, builds, mergedAt)) {
             merged.settled(pr);
 
             return;
         }
 
-        long chain = ended.stream().filter(b -> runAll.equals(b.buildTypeId())).mapToLong(TcModel.Build::id).max()
-            .orElse(atMerge.buildId());
         AnalysisResult verdict = analyzer.verdictAtMerge(token, pr, chain, mergedAt, builds, named(ended),
             atMerge.targetBranch());
         if (verdict.incompleteSince() == 0)

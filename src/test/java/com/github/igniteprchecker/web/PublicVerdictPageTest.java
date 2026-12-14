@@ -345,7 +345,7 @@ class PublicVerdictPageTest {
 
     @ParameterizedTest
     @CsvSource({"409,source_changed,The saved PR result has changed,true", "409,baseline_unavailable,No newer RunAll,true",
-        "409,evidence_unavailable,TeamCity history could not confirm,false", "409,merged,The PR was merged,true",
+        "409,evidence_unavailable,TeamCity history could not confirm,false",
         "429,busy,Another comparison is in progress,false"})
     void comparisonErrorsKeepTheCurrentVerdictAndOfferReloadOrRetry(int status, String reason, String expected, boolean reload)
         throws Exception {

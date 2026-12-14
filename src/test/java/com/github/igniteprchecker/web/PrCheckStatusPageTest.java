@@ -128,6 +128,22 @@ class PrCheckStatusPageTest {
     }
 
     @Test
+    void aTestMissingFromTheLatestRunDoesNotPromiseAnAutomaticRetry() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            const test = { ...blocker('CacheTest.testTimeout', 'occ-9'), blocker: false,
+                reason: 'No confirmed pass in the latest suite run' };
+            page.route('/api/analyze', { body: verdict({ blockers: [], standing: 'UNPROVEN',
+                incompleteSince: 0, unverified: [test] }) });
+            await page.load('?pr=13575');
+            report({ card: page.text('unverifiedText'), hidden: page.el('unverifiedActs').classList.contains('hidden') });
+            """);
+
+        assertThat(out.path("card").asText()).contains("included the failed tests")
+            .doesNotContain("TeamCity errors", "tries again");
+        assertThat(out.path("hidden").asBoolean()).isTrue();
+    }
+
+    @Test
     void incompleteHistoryShowsAmberStatusAndRechecksHistory() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
             const unv = [Object.assign(blocker('CacheTest.testTimeout', 'occ-9'), { blocker: false,

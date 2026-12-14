@@ -127,7 +127,7 @@ class HistoricalBaselineTest {
         assertThat(refreshed.baselineBuildId()).isEqualTo(30);
         assertThat(refreshed.otherCodeRuns()).extracting(r -> r.buildId()).containsExactly(40L);
         assertThat(after.find("ignite", 12, null, null).orElseThrow().mixed()).isTrue();
-        assertThat(restarted.latestSuiteBuilds(20)).containsEntry("Core", 40L);
+        assertThat(refreshed.latestSuiteBuilds()).containsEntry("Core", 40L);
     }
 
     @ParameterizedTest

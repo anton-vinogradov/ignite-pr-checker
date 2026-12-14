@@ -159,7 +159,8 @@ public class MergedVerdicts {
 
     /** The verdict a merged PR had at its merge, if it was kept. */
     public Optional<AnalysisResult> verdict(int pr) {
-        return merged(pr).filter(m -> !m.needsRecalculation()).map(Merged::verdict);
+        return merged(pr).filter(m -> !m.needsRecalculation()).map(m -> m.rules() == TestVerdict.RULES
+            ? m.verdict() : mergedAt(m.verdict(), m.mergedAt(), true));
     }
 
     /** A merged PR as it stood at its merge, if its verdict was kept: its title, when it was merged and its head. */
@@ -284,7 +285,7 @@ public class MergedVerdicts {
     }
 
     private void keep(AnalysisResult r, GithubClient.PrOutcome outcome, boolean needsRecalculation) {
-        AnalysisResult archived = mergedAt(r, outcome.mergedAt());
+        AnalysisResult archived = mergedAt(r, outcome.mergedAt(), false);
         write(new Merged(r.prNumber(), outcome.title(), outcome.mergedAt(), outcome.mergeCommitSha(),
             outcome.headSha(), System.currentTimeMillis(), TestVerdict.RULES, archived, true, needsRecalculation));
         if (!needsRecalculation)
@@ -315,13 +316,14 @@ public class MergedVerdicts {
         }
     }
 
-    private static AnalysisResult mergedAt(AnalysisResult r, long mergedAt) {
+    private static AnalysisResult mergedAt(AnalysisResult r, long mergedAt, boolean outdatedRules) {
         return new AnalysisResult(r.prNumber(), r.buildId(), r.branchName(), r.computedAt(), r.blockers(), r.watch(),
             r.filtered(), r.brokenSuites(), r.shrunkSuites(), r.suitesRan(), r.suitesReused(), r.interrupted(),
             r.canceledSuites(), r.live(), r.liveBuildId(), r.queuedAt(), r.startedAt(), r.finishedAt(),
             r.branchWatermarkAt(), r.unstableSuites(), r.cancelledSuites(), r.unverified(), r.incompleteSince(),
             r.revision(), mergedAt, r.otherCodeRuns(), r.runsAtMerge(), r.targetBranch(), r.missingBaselineSuites(),
-            r.sameOnTarget(), r.baselineAt(), r.baselineBuildId(), r.prEvidenceHash());
+            r.sameOnTarget(), r.baselineAt(), r.baselineBuildId(), r.prEvidenceHash(), outdatedRules,
+            r.latestSuiteBuilds(), r.incompleteWave0Suites());
     }
 
     /**

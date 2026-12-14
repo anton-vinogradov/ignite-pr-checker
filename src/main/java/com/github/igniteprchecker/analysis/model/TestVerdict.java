@@ -44,6 +44,8 @@ public record TestVerdict(
      */
     public static final int RULES = 15;
 
+    public static final String NO_CONFIRMED_PASS = "No confirmed pass in the latest suite run";
+
     public TestVerdict {
         doubts = doubts == null ? List.of() : List.copyOf(doubts);
     }

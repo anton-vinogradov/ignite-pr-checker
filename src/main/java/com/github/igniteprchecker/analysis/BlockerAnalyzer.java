@@ -294,15 +294,6 @@ public class BlockerAnalyzer {
         return prGlance.get(prNumber);
     }
 
-    public Map<String, Long> latestSuiteBuilds(long build) {
-        Map<String, Long> ids = new HashMap<>();
-        cache.chainReruns(build).ifPresent(r -> r.rerunBuildsBySuite().forEach((suite, runs) -> {
-            if (!runs.isEmpty())
-                ids.put(suite, runs.get(runs.size() - 1));
-        }));
-        return ids;
-    }
-
     /** The verdict of the build the cache holds now, if any. Nothing is computed, and TeamCity is not asked. */
     public Optional<AnalysisResult> held(long buildId) {
         return cache.peekResult(buildId).filter(r -> targetOf(r.prNumber()).matches(r));
@@ -481,7 +472,7 @@ public class BlockerAnalyzer {
                 .map(BrokenSuite::suite).collect(Collectors.toSet());
         }
         return result.withBaseline(targetBranch, chain.missingBaselineSuites(), matching, chain.baselineAt(),
-            chain.baselineBuildId(), read.fingerprint(chain));
+            chain.baselineBuildId(), read.fingerprint(chain), read.suiteReruns(chain), chain.wave0().incomplete());
     }
 
     private boolean sameFailureOnTarget(String token, BrokenSuite suite, TcModel.Build baselineRun, String targetBranch,
@@ -717,10 +708,9 @@ public class BlockerAnalyzer {
                 if (chains.findBuildIdFresh(token, pr).filter(id -> id == build).isEmpty())
                     return Optional.empty();
 
-                Computed computed = compute(token, pr, build, start, pool, source.targetBranch(), base);
-                AnalysisResult result = computed.result();
+                AnalysisResult result = compute(token, pr, build, start, pool, source.targetBranch(), base);
                 if (result.live() || result.finishedAt() != source.finishedAt()
-                    || !source.revision().equalsIgnoreCase(result.revision()) || result.incompleteSince() > 0
+                    || !source.revision().equalsIgnoreCase(result.revision())
                     || result.baselineBuildId() != base.id() || result.missingBaselineSuites().contains("RunAll"))
                     return Optional.empty();
 
@@ -729,9 +719,9 @@ public class BlockerAnalyzer {
                 if (tc.branchFinishedAfter(token, pr, start / 1000 - 1))
                     continue;
 
-                if (!cache.changeBase(source, result))
+                if (result.incompleteSince() > 0 || !cache.changeBase(source, result))
                     return Optional.empty();
-                accepted = store(computed);
+                accepted = store(result);
                 return Optional.of(accepted);
             }
             return Optional.empty();
@@ -750,9 +740,6 @@ public class BlockerAnalyzer {
         return store(compute(token, prNumber, buildId, lookedUpAt, taskPool, targetBranch, chosen));
     }
 
-    private record Computed(AnalysisResult result, AnalysisCache.ChainReruns reruns) {
-    }
-
     private ChainCollector.Chain collect(String token, int pr, long buildId, ExecutorService executor,
         String branch, TcClient.BaseRun base, LongPredicate counted, long mergedAt) {
         if (base == null || mergedAt > 0 && base.finishedAt() > mergedAt) {
@@ -769,7 +756,7 @@ public class BlockerAnalyzer {
             chains.laterRuns(token, pr, build));
     }
 
-    private Computed compute(String token, int prNumber, long buildId, long lookedUpAt, ExecutorService taskPool,
+    private AnalysisResult compute(String token, int prNumber, long buildId, long lookedUpAt, ExecutorService taskPool,
         String targetBranch, TcClient.BaseRun chosen) {
         // Taken before anything is read: a build that finishes while this runs may be missing from the
         // verdict, so it must count as unseen and cost one more recompute rather than be claimed. Nor later than
@@ -801,18 +788,13 @@ public class BlockerAnalyzer {
         }
 
         String revision = chain.revision() != null ? chain.revision() : chainRevision(token, buildId);
-        AnalysisResult result = againstTarget(token, withCodeCheckErrors(judged, revision).result(prNumber, chain, now,
+        return againstTarget(token, withCodeCheckErrors(judged, revision).result(prNumber, chain, now,
             watermarkAt, incompleteSince, revision, 0, List.of()), targetBranch, chain, judged.read());
-
-        return new Computed(result, new AnalysisCache.ChainReruns(
-            judged.read().suiteReruns(chain), chain.wave0().incomplete()));
     }
 
-    private AnalysisResult store(Computed computed) {
-        AnalysisResult result = computed.result();
+    private AnalysisResult store(AnalysisResult result) {
         int prNumber = result.prNumber();
         long buildId = result.buildId();
-        cache.putChainReruns(buildId, computed.reruns());
         cache.putResult(buildId, result);
         rememberVerdict(prNumber, result);
         // A test left unchecked is not "fixed": the run-to-run comparison waits for a complete result.
@@ -903,15 +885,11 @@ public class BlockerAnalyzer {
         }
 
         String revision = chain.revision() != null ? chain.revision() : chainRevision(token, chain.buildId());
-        AnalysisResult result = againstTarget(token, judged.result(prNumber, chain, now, watermarkAt,
-            judged.failedLookups().count() == 0 ? 0 : now, revision, mergedAt, runsAtMerge),
-            targetBranch, chain, judged.read());
         finished.stream().filter(b -> b.buildTypeId() != null).map(ChainCollector::runRef)
             .forEach(judged.read()::noteSeen);
-        cache.putChainReruns(chain.buildId(), new AnalysisCache.ChainReruns(
-            judged.read().suiteReruns(chain), chain.wave0().incomplete()));
-
-        return result;
+        return againstTarget(token, judged.result(prNumber, chain, now, watermarkAt,
+            judged.failedLookups().count() == 0 ? 0 : now, revision, mergedAt, runsAtMerge),
+            targetBranch, chain, judged.read());
     }
 
     /**
@@ -945,7 +923,7 @@ public class BlockerAnalyzer {
                 unverified.add(v);
             else if (v.filterReason() == FilterReason.PASSED_LATER && subject.read().passSuperseded(v, chain.wave0())) {
                 unverified.add(new TestVerdict(v.testId(), v.name(), v.suite(), v.suiteBuildId(), v.suiteName(),
-                    v.occurrenceId(), false, false, "no confirmed pass in the latest suite run", v.branchRuns(), 0));
+                    v.occurrenceId(), false, false, TestVerdict.NO_CONFIRMED_PASS, v.branchRuns(), 0));
             }
             else
                 verdicts.add(v);
@@ -972,7 +950,10 @@ public class BlockerAnalyzer {
         List<BrokenSuite> stillUnstable = withoutFullPass(suites, unstable, failedLookups, subject.read());
         List<CancelledSuite> cancelled = notRunSince(newestFinished, chain, broken, shortReruns, subject.read());
         List<ShrunkSuite> shrunk = newestPerSuite(
-            withFullRunsDropped(suites, chain.shrunkSuites(), failedLookups, subject.read()), shortReruns);
+            withFullRunsDropped(suites, chain.shrunkSuites(), failedLookups, subject.read()), shortReruns).stream()
+            .filter(s -> broken.stream().noneMatch(b -> Objects.equals(s.suite(), b.suite())
+                && b.suiteBuildId() >= s.suiteBuildId()))
+            .toList();
 
         if (subject.read().missingRevision() && (chain.revision() != null || !chain.wave0().testCounts().isEmpty()))
             failedLookups.add("suite revision", new IllegalStateException("TeamCity did not identify the tested commit"));
@@ -2043,20 +2024,18 @@ public class BlockerAnalyzer {
         }
 
         /** Suite re-runs strictly newer than the chain's wave-0 run of each suite, across commits. */
-        Map<String, List<Long>> suiteReruns(ChainCollector.Chain chain) {
+        Map<String, Long> suiteReruns(ChainCollector.Chain chain) {
             Map<String, Long> wave0 = chain.wave0().buildIds();
-            Map<String, Set<Long>> bySuite = new LinkedHashMap<>();
+            Map<String, Long> bySuite = new HashMap<>();
             for (RunRef r : seen) {
                 if (r.suite() == null)
                     continue;
                 long floor = wave0.isEmpty() ? chain.buildId() : wave0.getOrDefault(r.suite(), Long.MAX_VALUE);
                 if (r.buildId() > floor)
-                    bySuite.computeIfAbsent(r.suite(), k -> new HashSet<>()).add(r.buildId());
+                    bySuite.merge(r.suite(), r.buildId(), Math::max);
             }
-            Map<String, List<Long>> sorted = new LinkedHashMap<>();
-            bySuite.forEach((suite, ids) -> sorted.put(suite, ids.stream().sorted().toList()));
 
-            return Map.copyOf(sorted);
+            return bySuite;
         }
     }
 

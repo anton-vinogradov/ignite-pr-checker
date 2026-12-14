@@ -140,6 +140,24 @@ class RunsAtMergeTest {
     }
 
     @Test
+    void anOlderRunAllFinishingLastCannotReplaceTheKeptRunOrHideALaterSuite(@TempDir Path dir) {
+        MergedVerdicts merged = keptAtTheMerge(dir);
+        TcModel.Build older = build(CHAIN - 100, RUN_ALL, "Run All", "finished", "SUCCESS",
+            "20261020T075000+0000", "20261020T102900+0000", "user", RUN_ALL_COMMIT);
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(older, rerun("finished", "20261020T102800+0000"),
+            runAll(), chainCu5()));
+        now = at("20261020T103000+0000") * 1000;
+
+        runsAtMerge(merged).sweep();
+
+        AnalysisResult done = merged.verdict(PR).orElseThrow();
+        assertThat(done.buildId()).isEqualTo(CHAIN);
+        assertThat(done.blockers()).isEmpty();
+        assertThat(done.runsAtMerge()).extracting(RunRef::buildId).containsExactly(RERUN);
+        assertThat(merged.runsDue()).isEmpty();
+    }
+
+    @Test
     void completedVerdictAtTheMergeUpdatesThePublishedGuestReport(@TempDir Path dir) throws Exception {
         MergedVerdicts merged = keptAtTheMerge(dir);
         RunsAtMerge runs = runsAtMerge(merged);

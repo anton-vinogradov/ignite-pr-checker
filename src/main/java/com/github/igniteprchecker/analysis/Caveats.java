@@ -3,6 +3,7 @@ package com.github.igniteprchecker.analysis;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.RunRef;
+import com.github.igniteprchecker.analysis.model.TestVerdict;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -63,6 +64,8 @@ public final class Caveats {
     public static List<String> onPage(AnalysisResult r) {
         Gaps g = Gaps.of(r);
         List<String> out = new ArrayList<>(g.upstream());
+        if (r.outdatedRules())
+            out.add("This report may be missing the latest suite re-runs.");
         if (g.neverRan() > 0)
             out.add("the RunAll was interrupted — " + suites(g.neverRan()) + " never ran");
         if (g.broken() > 0) {
@@ -75,11 +78,13 @@ public final class Caveats {
         }
         if (!r.missingBaselineSuites().isEmpty())
             out.add("No comparable run on " + comparisonBranch(r) + " for " + named(r.missingBaselineSuites()));
-        if (g.unchecked() > 0) {
-            out.add(g.unchecked() + " failed test" + (g.unchecked() == 1 ? "" : "s")
-                + " could not be checked (TeamCity errors)");
-        }
-        else if (g.incomplete())
+        long skipped = r.unverified().stream().filter(t -> TestVerdict.NO_CONFIRMED_PASS.equals(t.reason())).count();
+        if (skipped > 0)
+            out.add(TestVerdict.NO_CONFIRMED_PASS);
+        long unchecked = g.unchecked() - skipped;
+        if (unchecked > 0)
+            out.add(unchecked + " failed test" + (unchecked == 1 ? "" : "s") + " could not be checked (TeamCity errors)");
+        else if (r.incompleteSince() > 0)
             out.add(TEAMCITY_ERRORS);
         if (g.live())
             out.add(r.liveBuildId() == r.buildId() ? CURRENT_RUN_GOING : NEWER_RUN_GOING);
@@ -223,7 +228,8 @@ public final class Caveats {
     /** The run's only gaps are broken suites with the same problem kind last read on master. */
     public static boolean onlyMasterFailures(AnalysisResult r, MasterSuites masters) {
         Gaps gaps = Gaps.of(r);
-        return r.incompleteSince() == 0 && r.missingBaselineSuites().isEmpty() && r.blockers().isEmpty()
+        return !r.outdatedRules() && r.incompleteSince() == 0 && r.missingBaselineSuites().isEmpty()
+            && r.blockers().isEmpty()
             && r.watch().isEmpty() && gaps.broken() > 0 && gaps.upstream().isEmpty() && gaps.neverRan() == 0
             && gaps.shrunk() == 0 && gaps.unchecked() == 0 && !gaps.live() && r.otherCodeRuns().isEmpty()
             && gaps.causes().stream().allMatch(g -> g.suites().stream().allMatch(s -> MasterSuites.brokenLikeTarget(r, masters, g, s)));

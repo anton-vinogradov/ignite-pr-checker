@@ -161,7 +161,7 @@ public class PrTestRuns {
         CompletableFuture<Head> checked = CompletableFuture.supplyAsync(
             () -> headOf(verdict.isPresent() ? filesAt.head() : head(pr, null)), lookups);
         Ran ran = known.orElseGet(() -> {
-            Ran now = lookUp(token, pr, buildId, classes, running, targetBranch, finishedBy, verdict.orElse(null));
+            Ran now = lookUp(token, buildId, classes, running, targetBranch, finishedBy, verdict.orElse(null));
             if (now.keep())
                 kept.put(asked, now);
 
@@ -218,7 +218,7 @@ public class PrTestRuns {
         suites.evictExpired();
     }
 
-    private Ran lookUp(String token, int pr, long buildId, List<ClassFile> classes, boolean running,
+    private Ran lookUp(String token, long buildId, List<ClassFile> classes, boolean running,
         String targetBranch, long finishedBy, AnalysisResult verdict) {
         List<String> names = classes.stream().map(ClassFile::simple).filter(n -> CLASS_NAME.matcher(n).matches())
             .distinct().toList();
@@ -240,21 +240,14 @@ public class PrTestRuns {
             if (verdict != null)
                 verdict.otherCodeRuns().forEach(run -> relevant.add(run.suite()));
             boolean anyClassUnseenInWave0 = seenInWave0.size() < classes.size();
-            AnalysisCache.ChainReruns reruns = resolveChainReruns(token, pr, buildId, verdict);
-            List<Map.Entry<String, List<Long>>> suitesToAsk = reruns.rerunBuildsBySuite().entrySet().stream()
-                .filter(e -> !e.getValue().isEmpty()
-                    && (anyClassUnseenInWave0
-                        || relevant.contains(e.getKey())
-                        || reruns.incompleteWave0Suites() == null
-                        || reruns.incompleteWave0Suites().contains(e.getKey())))
-                .toList();
+            SuiteReruns reruns = suiteReruns(token, verdict);
             // A re-run replaces the suite even when it skipped every changed test.
-            matched.removeIf(m -> m.run().suite() != null
-                && !reruns.rerunBuildsBySuite().getOrDefault(m.run().suite(), List.of()).isEmpty());
-            var fetched = suitesToAsk.stream()
-                .map(Map.Entry::getValue)
-                .map(ids -> CompletableFuture.supplyAsync(
-                    () -> tc.testRunsOfClasses(token, ids.get(ids.size() - 1), names), lookups))
+            matched.removeIf(m -> m.run().suite() != null && reruns.latest().containsKey(m.run().suite()));
+            var fetched = reruns.latest().entrySet().stream()
+                .filter(e -> anyClassUnseenInWave0 || relevant.contains(e.getKey())
+                    || reruns.incomplete() == null || reruns.incomplete().contains(e.getKey()))
+                .map(e -> CompletableFuture.supplyAsync(
+                    () -> tc.testRunsOfClasses(token, e.getValue(), names), lookups))
                 .toList();
             for (var answer : fetched) {
                 Optional<List<TcModel.TestOccurrence>> latest = answer.join();
@@ -288,54 +281,49 @@ public class PrTestRuns {
     }
 
     private Optional<AnalysisResult> knownVerdict(int pr, long buildId) {
-        if (cache == null)
-            return Optional.empty();
-        Optional<AnalysisResult> cached = cache.peekResult(buildId).filter(r -> r.prNumber() == pr);
-        if (cached.isPresent() || merged == null)
-            return cached;
-
-        return merged.verdict(pr).filter(r -> r.buildId() == buildId);
+        // A re-run queued before the merge can finish after the last live snapshot.
+        if (merged != null) {
+            Optional<AnalysisResult> archived = merged.verdict(pr)
+                .filter(r -> r.prNumber() == pr && r.buildId() == buildId);
+            if (archived.isPresent())
+                return archived;
+        }
+        return cache == null ? Optional.empty()
+            : cache.peekResult(buildId).filter(r -> r.prNumber() == pr && r.buildId() == buildId);
     }
 
     private static String evidenceOf(AnalysisResult r) {
         return r.prEvidenceHash() != null ? r.prEvidenceHash() : String.valueOf(r.branchWatermarkAt());
     }
 
-    private AnalysisCache.ChainReruns resolveChainReruns(String token, int pr, long buildId,
-        AnalysisResult verdict) {
-        if (cache == null)
-            return new AnalysisCache.ChainReruns(Map.of(), Set.of());
-        Optional<AnalysisCache.ChainReruns> cached = cache.chainReruns(buildId);
-        if (cached.isPresent())
-            return cached.get();
-        if (verdict == null || verdict.queuedAt() <= 0)
-            return new AnalysisCache.ChainReruns(Map.of(), Set.of());
+    private SuiteReruns suiteReruns(String token, AnalysisResult verdict) {
+        if (verdict == null)
+            return SuiteReruns.NONE;
+        if (verdict.latestSuiteBuilds() != null)
+            return new SuiteReruns(verdict.latestSuiteBuilds(), verdict.incompleteWave0Suites());
 
+        // Only older snapshots lack suite build IDs. An empty map means the verdict saw no re-runs.
+        if (cache == null || verdict.queuedAt() <= 0)
+            return SuiteReruns.NONE;
+        long buildId = verdict.buildId();
         TcModel.Build chainBuild = cache.facts().chain(buildId, () -> tc.getBuildWithDeps(token, buildId));
         ChainCollector.Wave0Suites wave0 = ChainCollector.wave0Suites(chainBuild, verdict.shrunkSuites());
         if (wave0.buildIds().isEmpty())
-            return new AnalysisCache.ChainReruns(Map.of(), Set.of());
+            return SuiteReruns.NONE;
 
         List<TcModel.Build> branch = verdict.mergedAt() > 0
-            ? tc.branchBuilds(token, pr, verdict.queuedAt()).stream()
+            ? tc.branchBuilds(token, verdict.prNumber(), verdict.queuedAt()).stream()
                 .filter(b -> "finished".equalsIgnoreCase(b.state()) && b.canceledInfo() == null
-                    && TcDates.epochSeconds(b.queuedDate()) > 0
-                    && TcDates.epochSeconds(b.queuedDate()) <= verdict.mergedAt())
+                    && RunsAtMerge.queuedByMerge(b, verdict.mergedAt()))
                 .toList()
-            : tc.finishedBuildsSince(token, pr, TcDates.format(verdict.queuedAt()));
-        Map<String, Set<Long>> bySuite = new LinkedHashMap<>();
+            : tc.finishedBuildsSince(token, verdict.prNumber(), TcDates.format(verdict.queuedAt()));
+        Map<String, Long> latest = new LinkedHashMap<>();
         for (TcModel.Build b : branch) {
             String suite = b.buildTypeId();
-            if (suite == null || !wave0.buildIds().containsKey(suite))
-                continue;
-            if (b.id() > wave0.buildIds().get(suite))
-                bySuite.computeIfAbsent(suite, k -> new HashSet<>()).add(b.id());
+            if (suite != null && b.id() > wave0.buildIds().getOrDefault(suite, Long.MAX_VALUE))
+                latest.merge(suite, b.id(), Math::max);
         }
-        Map<String, List<Long>> sorted = new LinkedHashMap<>();
-        bySuite.forEach((suite, ids) -> sorted.put(suite, ids.stream().sorted().toList()));
-        // A concurrent analysis may already have published a newer set of re-runs.
-        return cache.chainReruns(buildId)
-            .orElseGet(() -> new AnalysisCache.ChainReruns(Map.copyOf(sorted), wave0.incomplete()));
+        return new SuiteReruns(latest, wave0.incomplete());
     }
 
     private static List<MatchedRun> matchClasses(List<ClassFile> classes, List<TcModel.TestOccurrence> occurrences) {
@@ -515,6 +503,10 @@ public class PrTestRuns {
     }
 
     private record Asked(FileKey files, long buildId, long finishedBy, String evidence) {
+    }
+
+    private record SuiteReruns(Map<String, Long> latest, Set<String> incomplete) {
+        static final SuiteReruns NONE = new SuiteReruns(Map.of(), Set.of());
     }
 
     private record MatchedRun(ClassFile cls, PrTests.Run run) {

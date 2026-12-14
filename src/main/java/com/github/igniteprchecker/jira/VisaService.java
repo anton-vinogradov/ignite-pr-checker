@@ -226,8 +226,17 @@ public class VisaService {
                 + names(r.missingBaselineSuites().stream().map(ink::text).toList()) + ".");
         }
         if (!r.unverified().isEmpty()) {
-            blocks.add(under(found.said() == Said.UNVERIFIED ? null : count(r.unverified().size(), "failed test")
-                + " could not be checked (TeamCity errors)", list(ink, tests, r.unverified(), false)));
+            List<TestVerdict> skipped = new ArrayList<>();
+            List<TestVerdict> unchecked = new ArrayList<>();
+            for (TestVerdict t : r.unverified())
+                (TestVerdict.NO_CONFIRMED_PASS.equals(t.reason()) ? skipped : unchecked).add(t);
+            if (!skipped.isEmpty())
+                blocks.add(under(TestVerdict.NO_CONFIRMED_PASS, list(ink, tests, skipped, false)));
+            if (!unchecked.isEmpty()) {
+                String title = skipped.isEmpty() && found.said() == Said.UNVERIFIED ? null
+                    : count(unchecked.size(), "failed test") + " could not be checked (TeamCity errors)";
+                blocks.add(under(title, list(ink, tests, unchecked, false)));
+            }
         }
         else if (r.incompleteSince() > 0 && found.said() != Said.UNVERIFIED)
             blocks.add("TeamCity errors prevented verifying part of this run.");
@@ -435,6 +444,8 @@ public class VisaService {
             return "run RunAll again to cover the suites that never ran.";
         if (!r.shrunkSuites().isEmpty())
             return "find out why they ran fewer tests: a test that never ran can't fail.";
+        if (r.unverified().stream().anyMatch(t -> TestVerdict.NO_CONFIRMED_PASS.equals(t.reason())))
+            return "check whether the latest suite runs included the failed tests.";
         if (!r.unverified().isEmpty() || r.incompleteSince() > 0)
             return "ask for the verdict again later, with ↻ on the checker's page.";
         if (!r.otherCodeRuns().isEmpty())

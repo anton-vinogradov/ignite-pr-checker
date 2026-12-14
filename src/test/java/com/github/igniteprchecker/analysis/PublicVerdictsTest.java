@@ -235,13 +235,24 @@ class PublicVerdictsTest {
     }
 
     @Test
-    void anIncompleteRecalculationCannotReplaceTheCompletedVerdict() {
-        reports.ignite(result(100, 1, SHA, false, 1));
-        assertThat(reports.find("ignite", 42, 100L, SHA).orElseThrow().incomplete()).isTrue();
-        reports.ignite(result(100, 2, SHA, false));
-        reports.ignite(result(100, 3, SHA, false, 3));
+    void aFailedLookupMakesTheSameRunUnprovenForGuestsAndSignedInReaders() {
+        var cache = new AnalysisCache(CFG, ServiceMapper.get(), reports);
+        for (long missingSince : List.of(0L, 3L)) {
+            var run = new AnalysisResult(42, 100, "pull/42/head", 2 + missingSince, List.of(), List.of(),
+                List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 0, 0, 1, 0, List.of(), List.of(),
+                List.of(), missingSince, SHA, 0).withBaseline("master", List.of(), Set.of(), 1, 80, "same");
+            cache.putResult(100, run);
+            var expected = missingSince == 0 ? Caveats.Standing.CLEAN : Caveats.Standing.UNPROVEN;
+            assertThat(Caveats.standing(cache.peekResult(100).orElseThrow(), null)).isEqualTo(expected);
+            assertThat(reports.find("ignite", 42, null, null).orElseThrow().standing()).isEqualTo(expected);
+        }
+    }
 
-        assertThat(reports.find("ignite", 42, 100L, SHA).orElseThrow().computedAt()).isEqualTo(2);
+    @Test
+    void anIncompleteClientLookupKeepsTheLastCompleteReport() {
+        reports.remember("python", SHA, 100, result(100, 2, SHA, false));
+        reports.remember("python", SHA, 100, result(100, 3, SHA, false, 3));
+        assertThat(reports.find("python", 42, null, null).orElseThrow().computedAt()).isEqualTo(2);
     }
 
     @Test

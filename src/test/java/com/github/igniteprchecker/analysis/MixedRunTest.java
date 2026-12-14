@@ -295,7 +295,29 @@ class MixedRunTest {
 
         assertThat(r.filtered()).isEmpty();
         assertThat(r.unverified()).extracting(v -> v.testId()).containsExactly(1001L);
+        assertThat(Caveats.onPage(r)).containsExactly("No confirmed pass in the latest suite run");
         assertThat(Caveats.standing(r, 0)).isEqualTo(Standing.UNPROVEN);
+    }
+
+    @Test
+    void aBrokenRerunReplacesTheEarlierCoverageWarning() {
+        long queued = TcDates.epochSeconds(QUEUED);
+        var partial = ChainCollector.shrunk(CU5, "Control Utility 5", CHAIN_CU5, 20, 200);
+        var wave = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(CU5), Map.of(CU5, 20));
+        var broken = new BrokenSuite(CU5, RERUN, "Control Utility 5", List.of("execution timeout"), 0, 200);
+        var rerun = suite(RERUN, "FAILURE", HEAD, 0);
+        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
+        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
+            "pull/13709/head", List.of(), List.of(broken), List.of(partial), 1, 0, false, 0, false, 0, queued,
+            queued + 10, queued + 600, List.of(), List.of(), RUN_ALL_COMMIT, List.of(ChainCollector.runRef(rerun)),
+            List.of(), 0, 0, Map.of(CU5, 200), wave));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(rerun));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(r.brokenSuites()).containsExactly(broken);
+        assertThat(r.shrunkSuites()).isEmpty();
+        assertThat(r.otherCodeRuns()).extracting(RunRef::buildId).containsExactly(RERUN);
     }
 
     @Test

@@ -132,21 +132,21 @@ public class AnalyzeController {
      * read on master, by the comparison the PR comment uses; it changes neither the standing nor the saved analysis.
      */
     public record Served(@JsonUnwrapped AnalysisResult result, Caveats.Standing standing, List<String> caveats,
-        Map<String, Object> pushed, boolean runsAtMergeDue, boolean onlyMasterFailures, Map<String, Long> latestSuiteBuilds) {
+        Map<String, Object> pushed, boolean runsAtMergeDue, boolean onlyMasterFailures) {
         static Served of(AnalysisResult raw, BlockerAnalyzer analyzer, PendingCommits pending, MasterSuites masters) {
             AnalysisResult r = MasterSuites.sanitizeTargetMatches(raw);
             return of(r, pending.listedPast(r), r.mergedAt() > 0 && analyzer.runsAtMergeDue(r.prNumber()),
-                Caveats.onlyMasterFailures(r, masters), analyzer.latestSuiteBuilds(r.buildId()));
+                Caveats.onlyMasterFailures(r, masters));
         }
 
         static Served of(AnalysisResult r) {
-            return of(r, null, false, false, Map.of());
+            return of(r, null, false, false);
         }
 
         static Served of(AnalysisResult r, PendingCommits.Ahead listed, boolean runsAtMergeDue,
-            boolean onlyMasterFailures, Map<String, Long> latestSuiteBuilds) {
+            boolean onlyMasterFailures) {
             return new Served(r, Caveats.standing(r, null), Caveats.onPage(r),
-                listed == null ? null : answer(listed, Caveats.headMoved()), runsAtMergeDue, onlyMasterFailures, latestSuiteBuilds);
+                listed == null ? null : answer(listed, Caveats.headMoved()), runsAtMergeDue, onlyMasterFailures);
         }
     }
 }

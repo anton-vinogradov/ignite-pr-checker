@@ -322,7 +322,7 @@ async function offerBaseComparison(pr, run) {
 
 function comparisonError(c, reason) {
     if (baseComparison !== c) return;
-    const reload = ['source_changed', 'baseline_unavailable', 'merged'].includes(reason);
+    const reload = ['source_changed', 'baseline_unavailable'].includes(reason);
     const note = $('baseComparisonNote');
     let message;
     switch (reason) {
@@ -331,9 +331,6 @@ function comparisonError(c, reason) {
             break;
         case 'baseline_unavailable':
             message = T('No newer RunAll is available on {0}.', c.branch);
-            break;
-        case 'merged':
-            message = T('The PR was merged. Its comparison is fixed.');
             break;
         case 'evidence_unavailable':
             message = T('TeamCity history could not confirm the results of PR run #{0}.', c.build);
@@ -490,6 +487,8 @@ function publicNextLine(v, info, confirmed, master, outdated, retargeted) {
     }
     if ((v.cancelledSuites || []).length) return T('Next: start a new run to cover the cancelled suites.');
     if ((v.shrunkSuites || []).length) return T('Next: check why fewer tests ran and re-run if unintentional.');
+    if (v.unverified?.some(t => t.reason === 'No confirmed pass in the latest suite run'))
+        return T('Check whether the latest suite runs included the failed tests.');
     if (v.incomplete === true || (v.unverified || []).length)
         return T('Next: recheck the verdict later after TeamCity recovers.');
     return '';
@@ -3172,9 +3171,13 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     const unverified = res.unverified || [];
     $('unverifiedCard').classList.toggle('hidden', unverified.length === 0);
     $('unverifiedCount').textContent = unverified.length ? countLabel(unverified) : '';
-    $('unverifiedActs').classList.toggle('hidden', !!res.mergedAt || unverified.length === 0);
-    $('unverifiedText').textContent = T('These tests failed, but TeamCity errors stopped the check. They are not counted as blockers.')
-        + (res.mergedAt ? '' : ' ' + T('The checker tries again by itself.'));
+    const skipped = unverified.some(t => t.reason === 'No confirmed pass in the latest suite run');
+    const retry = !res.mergedAt && res.incompleteSince > 0;
+    $('unverifiedActs').classList.toggle('hidden', !retry || unverified.length === 0);
+    $('unverifiedText').textContent = (skipped
+        ? T('Check whether the latest suite runs included the failed tests.')
+        : T('These tests failed, but TeamCity errors stopped the check. They are not counted as blockers.'))
+        + (retry ? ' ' + T('The checker tries again by itself.') : '');
     renderList($('unverified'), unverified, true, false);
     $('blockersCard').classList.toggle('hidden', !hasBlockers);
     wireSectActs('blockerActs', suitesOfTests(res.blockers));
@@ -3432,6 +3435,8 @@ function verdictExplanation(res, standing) {
 }
 
 function verdictTitle(res, standing) {
+    if (res.outdatedRules && !res.blockers.length && standing === 'UNPROVEN')
+        return T('An earlier version of the checker saved this verdict');
     if (waitingForRunResult(res)) return T('Run in progress — waiting for results');
     const n = res.blockers.length;
     if (n) {

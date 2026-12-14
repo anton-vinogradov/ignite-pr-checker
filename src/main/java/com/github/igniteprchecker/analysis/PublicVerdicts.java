@@ -140,7 +140,7 @@ public class PublicVerdicts implements SnapshotCache {
             "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites(),
             r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash(), r.mergedAt(), failedBuild, List.copyOf(skipped),
             unstable, revision(igniteSha), rerunId != null && rerunId > 0 ? rerunId : null, recoveredBuild,
-            otherCodeRuns, TestVerdict.RULES);
+            otherCodeRuns, r.outdatedRules() ? null : TestVerdict.RULES);
     }
 
     private static String failedRootOnly(AnalysisResult r, List<BrokenGroup> groups, List<Item> cancelled,
@@ -210,8 +210,8 @@ public class PublicVerdicts implements SnapshotCache {
             if (sameTarget && previous.selectedBase() && (previous.baselineAt() > report.baselineAt()
                 || previous.baselineAt() == report.baselineAt() && previous.baselineBuildId() > report.baselineBuildId()))
                 return;
-            if (sameTarget && !previous.incomplete() && report.incomplete()
-                && Objects.equals(previous.prEvidenceHash(), report.prEvidenceHash()))
+            // An incomplete Ignite lookup can miss a re-run even if the known build IDs are unchanged.
+            if (!"ignite".equals(report.project()) && !previous.incomplete() && report.incomplete())
                 return;
         }
 
@@ -250,7 +250,8 @@ public class PublicVerdicts implements SnapshotCache {
     }
 
     private static List<Item> tests(List<TestVerdict> tests) {
-        return tests.stream().map(t -> test(t, null)).toList();
+        return tests.stream().map(t -> test(t, TestVerdict.NO_CONFIRMED_PASS.equals(t.reason())
+            ? TestVerdict.NO_CONFIRMED_PASS : null)).toList();
     }
 
     private static List<Item> testsWithDoubts(List<TestVerdict> tests, AnalysisResult r) {
