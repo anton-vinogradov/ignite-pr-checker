@@ -166,6 +166,7 @@ class TcClientTest {
 
     @Test
     void branchFinishedAfterIncludesFailedToStartBuilds() {
+        buildBody = "{\"count\":0,\"build\":[]}";
         client().branchFinishedAfter("tok", 13335, 1_700_000_000L);
 
         assertThat(buildLocators).singleElement().asString().contains("failedToStart:any");

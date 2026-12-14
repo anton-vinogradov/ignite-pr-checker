@@ -45,6 +45,8 @@ import tools.jackson.databind.node.ObjectNode;
  * runs of the suites that finished a build on the branch in between.
  */
 class IncrementalRecomputeTest {
+    private static final TcModel.Revisions CODE = new TcModel.Revisions(List.of(new TcModel.Revision("a".repeat(40))));
+
     private static final String TOK = "t";
 
     private static final int PR = 13583;
@@ -439,7 +441,7 @@ class IncrementalRecomputeTest {
 
     private static TcModel.TestOccurrence run(long build, String suite, String status) {
         return new TcModel.TestOccurrence(null, null, status, null,
-            new TcModel.BuildRef(build, null, "finished", status, suite, null, null, null), null);
+            new TcModel.BuildRef(build, null, "finished", status, suite, null, CODE, null), null);
     }
 
     private static List<TcModel.TestOccurrence> cleanMaster() {
@@ -450,19 +452,19 @@ class IncrementalRecomputeTest {
     private static TcModel.Build chain(String state, List<TcModel.Build> deps) {
         return new TcModel.Build(CHAIN, "FAILURE", state, "pull/" + PR + "/head", RUN_ALL, null, null, null, null,
             null, null, new TcModel.BuildType(RUN_ALL, "Run All"), null, new TcModel.SnapshotDeps(deps.size(), deps),
-            null, null, null, null);
+            null, null, CODE, null);
     }
 
     private static TcModel.Build suite(long id, String buildTypeId, String state) {
         return new TcModel.Build(id, "FAILURE", state, "pull/" + PR + "/head", buildTypeId, null, null, null, null,
             null, null, new TcModel.BuildType(buildTypeId, buildTypeId), null, null, null,
-            new TcModel.ProblemOccurrences(List.of(new TcModel.ProblemOccurrence("TC_EXIT_CODE", null))), null,
+            new TcModel.ProblemOccurrences(List.of(new TcModel.ProblemOccurrence("TC_EXIT_CODE", null))), CODE,
             new TcModel.TestOccurrences(300, List.of()));
     }
 
     private static TcModel.Build passed(long id, String buildTypeId) {
         return new TcModel.Build(id, "SUCCESS", "finished", "pull/" + PR + "/head", buildTypeId, null, null, null,
-            null, null, null, new TcModel.BuildType(buildTypeId, buildTypeId), null, null, null, null, null,
+            null, null, null, new TcModel.BuildType(buildTypeId, buildTypeId), null, null, null, null, CODE,
             new TcModel.TestOccurrences(300, List.of()));
     }
 }

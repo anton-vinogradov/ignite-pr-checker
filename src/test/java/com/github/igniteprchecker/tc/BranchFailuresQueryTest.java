@@ -16,7 +16,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -100,12 +99,14 @@ class BranchFailuresQueryTest {
     private static String answer(String locator) {
         String since = sinceOf(locator);
 
-        return CI2.stream()
-            .filter(b -> locator.contains("branch:(name:pull/" + PR + "/head)") && locator.contains("status:FAILURE"))
+        List<String> rows = CI2.stream()
+            .filter(b -> locator.contains("branch:(name:pull/" + PR + "/head)"))
             .filter(b -> since == null || TcDates.epochSeconds(b.startDate()) >= TcDates.epochSeconds(since))
             .map(b -> "{\"id\":" + b.id() + ",\"buildTypeId\":\"" + b.buildTypeId()
                 + "\",\"status\":\"FAILURE\",\"state\":\"finished\",\"startDate\":\"" + b.startDate() + "\"}")
-            .collect(Collectors.joining(",", "{\"build\":[", "]}"));
+            .toList();
+
+        return "{\"count\":" + rows.size() + ",\"build\":[" + String.join(",", rows) + "]}";
     }
 
     private static String sinceOf(String locator) {

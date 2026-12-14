@@ -76,7 +76,7 @@ class ReadableTestListTest {
 
         String md = visas.composeMarkdown(PR, result(blockers), null);
 
-        assertThat(md).startsWith("❌ **8 blockers in 7 suites** · [full verdict](")
+        assertThat(md).startsWith("❌ **8 blockers in 7 suites** · [current report](")
             .contains("- Cache 0 · `Test0` — 2 tests: `testIt`, `testOther`")
             .contains("- Cache 4 · `Test4.testIt`")
             .contains("<details><summary>2 more tests in 2 classes</summary>\n\n- Cache 5 · `Test5.testIt`")
@@ -109,8 +109,8 @@ class ReadableTestListTest {
         String md = visas.composeMarkdown(PR, result(blockers), null);
 
         assertThat(md).contains("- Cache 49 · `Test49.testIt`").doesNotContain("Test50")
-            .contains("- … and 10 more tests in 10 classes on [the checker's page]"
-                + "(https://checker.example/ignite?pr=13583&build=9500000)\n\n</details>\n");
+            .contains("- … and 10 more tests in 10 classes · [current report]"
+                + "(https://checker.example/ignite?pr=13583)\n\n</details>\n");
     }
 
     /**
@@ -140,7 +140,7 @@ class ReadableTestListTest {
         assertThat(md).startsWith("❌ **239 blockers in 1 suite** · ")
             .contains("\n\n- Cache 3 · `GridCacheNearMultiNodeSelfTest0x0`"
             + " — 4 tests")
-            .contains("more tests in", "on [the checker's page](https://checker.example/ignite?pr=13583&build=9500000)");
+            .contains("more tests in", "· [current report](https://checker.example/ignite?pr=13583)");
     }
 
     @Test
@@ -151,7 +151,7 @@ class ReadableTestListTest {
 
         assertThat(visas.compose(PR, result(blockers), null)).contains("- Cache 9 · {{Test9.testIt}}")
             .doesNotContain("Test10")
-            .contains("… and 2 more tests in 2 classes on [the checker's page|https://checker.example/ignite?pr=13583&build=9500000]");
+            .contains("… and 2 more tests in 2 classes · [current report|https://checker.example/ignite?pr=13583]");
     }
 
     /** IGNITE-28877: "[sqlTxMode=NONE]" inside {{…}} was read as a link and shown as a red error. */

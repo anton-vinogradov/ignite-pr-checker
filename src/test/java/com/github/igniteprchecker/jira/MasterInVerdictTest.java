@@ -79,7 +79,7 @@ class MasterInVerdictTest {
         AnalysisResult r = verdict(List.of(), List.of(NODE, DUCKTESTS, PHP));
 
         assertThat(visas.composeMarkdown(PR, r, null, SHA)).isEqualTo("""
-            🔎 **No blockers found** · [full verdict](https://checker.example/ignite?pr=13860&build=9505015)
+            🔎 **No blockers found** · [current report](https://checker.example/ignite?pr=13860)
 
             3 suites gave no result, same as on master:
             - [Thin client: Node.js](https://ci2.example/build/9505101) — execution timeout · non-zero exit code
@@ -92,8 +92,9 @@ class MasterInVerdictTest {
             [1f16ac0](https://github.com/apache/ignite/pull/13860/commits/%s) · Compared with master</sub>"""
             .formatted(SHA) + VisaService.HELP);
         assertThat(visas.compose(PR, r, null, SHA))
-            .startsWith("(?) *No blockers found* — [Ignite PR Checker|https://checker.example/ignite?pr=13860&build=9505015]"
-                + " verdict for PR 13860\n\n3 suites gave no result, same as on master:\n"
+            .startsWith("(?) *No blockers found* — Ignite PR Checker · [current report for PR 13860|"
+                + "https://checker.example/ignite?pr=13860]"
+                + "\n\n3 suites gave no result, same as on master:\n"
                 + "- [Thin client: Node.js|https://ci2.example/build/9505101] — execution timeout · non-zero exit code\n")
             .contains("\n\n*Next:* nothing to do for this PR.\n\n_RunAll [9505015|https://ci2.example/build/9505015] · ");
     }
@@ -102,7 +103,7 @@ class MasterInVerdictTest {
     @Test
     void aSuiteThatIsFineOnMasterIsTheOneToReRun() {
         assertThat(visas.composeMarkdown(PR, verdict(List.of(), List.of(PHP, CACHE)), null, null)).startsWith("""
-            ⚠️ **No blockers found, 1 suite needs a re-run** · [full verdict](https://checker.example/ignite?pr=13860&build=9505015)
+            ⚠️ **No blockers found, 1 suite needs a re-run** · [current report](https://checker.example/ignite?pr=13860)
 
             - [Cache 5](https://ci2.example/build/9505104) — execution timeout, ran 33 of master's 67 tests, fine on master
 
@@ -146,7 +147,7 @@ class MasterInVerdictTest {
             "o1", true, false, "not seen failing in 100 master runs", "FF", 2);
 
         assertThat(visas.composeMarkdown(PR, verdict(List.of(blocker), List.of(PHP)), null, null))
-            .startsWith("❌ **1 blocker in 1 suite** · [full verdict](https://checker.example/ignite?pr=13860&build=9505015)\n\n"
+            .startsWith("❌ **1 blocker in 1 suite** · [current report](https://checker.example/ignite?pr=13860)\n\n"
                 + "- Cache 1 · `CacheTest.testPut` — failed 2 of 2 runs of this code")
             .contains("\n\n1 suite gave no result, same as on master:\n- [Thin client: PHP](https://ci2.example/build/"
                 + "9505103) — non-zero exit code\n\n**Next:** fix the blockers, push, and run RunAll again");
@@ -169,7 +170,7 @@ class MasterInVerdictTest {
     @Test
     void aVerdictOfOlderCodeSaysSoFirst() {
         assertThat(visas.composeMarkdown(PR, verdict(List.of(), List.of(PHP)), 2, null)).startsWith("""
-            ⏩ **Outdated: 2 commits pushed since this run** · [full verdict](https://checker.example/ignite?pr=13860&build=9505015)
+            ⏩ **Outdated: 2 commits pushed since this run** · [current report](https://checker.example/ignite?pr=13860)
 
             Of the code it tested: No blockers found.
 
@@ -190,7 +191,7 @@ class MasterInVerdictTest {
             List.of(), List.of(), 80, 0, false, 0, true, 9505015L, 0, 0, 0, 0);
 
         assertThat(visas.composeMarkdown(PR, going, null, null))
-            .startsWith("🔎 **No blockers so far, this run is still going** · [full verdict](")
+            .startsWith("🔎 **No blockers so far, this run is still going** · [current report](")
             .contains("\n\n**Next:** wait for this run to finish.\n\n<sub>RunAll ");
     }
 

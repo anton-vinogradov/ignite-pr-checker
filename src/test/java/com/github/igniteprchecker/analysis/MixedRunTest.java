@@ -17,7 +17,6 @@ import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
-import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcDates;
@@ -29,6 +28,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * apache/ignite#13709: RunAll 9425992 tested c577b18 and blamed a test of Control Utility 5. The author fixed the code
@@ -43,6 +45,8 @@ class MixedRunTest {
     private static final int PR = 13709;
 
     private static final long CHAIN = 9425992L;
+
+    private static final String QUEUED = "20261020T080000+0000";
 
     private static final long CHAIN_CU5 = 9425950L;
 
@@ -242,53 +246,107 @@ class MixedRunTest {
             + "clean");
     }
 
-    /** A failing test deleted or renamed in a newer commit clears when its suite runs in full on the newer commit. */
     @Test
-    void aDeletedOrRenamedFailingTestClearsOnANewerFullSuiteRun() {
-        long queuedAt = 1_797_180_000L;
-        FailedTest deleted = new FailedTest(1001L, "GridCommandHandlerTest.testDeletedInNextCommit", CU5, CHAIN_CU5,
-            "Control Utility 5", "build:(id:" + CHAIN_CU5 + "),id:1");
-        ChainCollector.Wave0Suites wave0 = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(),
-            Map.of(CU5, 200));
-        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
-        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
-            "pull/13709/head", List.of(deleted), List.of(), List.of(), 148, 1, false, 0, false, 0, queuedAt,
-            queuedAt + 10, queuedAt + 600, List.of(), List.of(), RUN_ALL_COMMIT, List.of(), List.of(), 0, 0,
-            Map.of(CU5, 200), wave0));
-        when(tc.getBaseBranchHistory(TOK, 1001L, CU5)).thenReturn(passes(50));
+    void passingTheOther99TestsOnTheSameCommitDoesNotClearTheMissingBlocker() {
+        withSuite(100, 100, true);
         when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT)));
-        when(tc.finishedBuildsSince(TOK, PR, TcDates.format(queuedAt))).thenReturn(List.of(passedRun(HEAD)));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(suite(RERUN, "SUCCESS", RUN_ALL_COMMIT, 99)));
 
         AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
 
-        assertThat(r.blockers()).isEmpty();
-        assertThat(r.filtered()).singleElement().satisfies(v -> {
-            assertThat(v.filterReason()).isEqualTo(FilterReason.PASSED_LATER);
-            assertThat(v.reason()).isEqualTo("not failing in the last finished run (passed on re-run)");
-        });
-        assertThat(r.otherCodeRuns()).containsExactly(new RunRef(CU5, "Control Utility 5", RERUN, HEAD));
-        assertThat(Caveats.standing(r, null)).isEqualTo(Standing.UNPROVEN);
+        assertThat(r.blockers()).extracting(v -> v.testId()).containsExactly(1001L);
+        assertThat(r.filtered()).isEmpty();
+        assertThat(Caveats.standing(r, null)).isEqualTo(Standing.BLOCKERS);
+    }
+
+    @Test
+    void aSecondFailureWhileReadingTestHistoryKeepsTheBlocker() {
+        withSuite(100, 100, true);
+        when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT)));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(suite(RERUN, "FAILURE", RUN_ALL_COMMIT, 100)));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(r.blockers()).hasSize(1);
+        assertThat(r.incompleteSince()).isPositive();
+    }
+
+    @Test
+    void aLateFailureInAnOriginallyGreenSuiteKeepsTheVerdictProvisional() {
+        withSuite(100, 100, false);
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(suite(RERUN, "FAILURE", RUN_ALL_COMMIT, 100)));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(r.incompleteSince()).isPositive();
+        assertThat(Caveats.standing(r, 0)).isEqualTo(Standing.UNPROVEN);
+    }
+
+    @Test
+    void aPassOnAnotherCommitDoesNotStandForATestSkippedOnTheOriginalCode() {
+        withSuite(100, 100, true);
+        when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(
+            run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT), run(RERUN, "SUCCESS", HEAD),
+            run(RERUN + 1, "UNKNOWN", RUN_ALL_COMMIT)));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(
+            suite(RERUN, "SUCCESS", HEAD, 100), suite(RERUN + 1, "SUCCESS", RUN_ALL_COMMIT, 100)));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(r.filtered()).isEmpty();
+        assertThat(r.unverified()).extracting(v -> v.testId()).containsExactly(1001L);
+        assertThat(Caveats.standing(r, 0)).isEqualTo(Standing.UNPROVEN);
+    }
+
+    @Test
+    void theLatestPartialRunSuppliesTheCountAndLink() {
+        withSuite(20, 200, false);
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(suite(RERUN, "SUCCESS", HEAD, 150)));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(r.shrunkSuites()).extracting(ShrunkSuite::suiteBuildId, ShrunkSuite::tests, ShrunkSuite::baseline)
+            .containsExactly(tuple(RERUN, 150, 200));
+        assertThat(r.otherCodeRuns()).extracting(RunRef::buildId).containsExactly(RERUN);
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"N/A", "UNKNOWN"})
+    void aPassWithNoKnownRevisionCannotProveTheCurrentCodeClean(String commit) {
+        withSuite(100, 100, true);
+        when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(
+            run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT), run(RERUN, "SUCCESS", commit)));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(suite(RERUN, "SUCCESS", commit, 100)));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(r.otherCodeRuns()).isEmpty();
+        assertThat(Caveats.standing(r, 0)).isEqualTo(Standing.UNPROVEN);
+    }
+
+    @Test
+    void aFullRunAllWithNoKnownRevisionCannotProveTheCurrentCodeClean() {
+        long queued = TcDates.epochSeconds(QUEUED);
+        var wave = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(), Map.of(CU5, 100));
+        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
+        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
+            "pull/13709/head", List.of(), List.of(), List.of(), 1, 0, false, 0, false, 0, queued,
+            queued + 10, queued + 600, List.of(), List.of(), null, List.of(), List.of(), 0, 0, Map.of(CU5, 100), wave));
+        when(tc.buildRevision(TOK, CHAIN)).thenReturn(Optional.of("N/A"));
+
+        AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(r.revision()).isNull();
+        assertThat(Caveats.standing(r, 0)).isEqualTo(Standing.UNPROVEN);
     }
 
     /** A short (-Dtest) run of another test in the suite must not clear a blocker that did not run in it. */
     @Test
     void aShortRunOfAnotherTestDoesNotClearAnAbsentBlocker() {
-        long queuedAt = 1_797_180_000L;
-        FailedTest unrun = new FailedTest(1001L, "GridCommandHandlerTest.testStillFailing", CU5, CHAIN_CU5,
-            "Control Utility 5", "build:(id:" + CHAIN_CU5 + "),id:1");
-        ChainCollector.Wave0Suites wave0 = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(),
-            Map.of(CU5, 200));
-        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
-        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
-            "pull/13709/head", List.of(unrun), List.of(), List.of(), 148, 1, false, 0, false, 0, queuedAt,
-            queuedAt + 10, queuedAt + 600, List.of(), List.of(), RUN_ALL_COMMIT, List.of(), List.of(), 0, 0,
-            Map.of(CU5, 200), wave0));
-        when(tc.getBaseBranchHistory(TOK, 1001L, CU5)).thenReturn(passes(50));
+        withSuite(200, 200, true);
         when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT)));
-        TcModel.Build singleTestRerun = new TcModel.Build(RERUN, "SUCCESS", "finished", "pull/13709/head", CU5, null,
-            null, null, null, null, null, new TcModel.BuildType(CU5, "Control Utility 5"), null, null, null, null,
-            revisions(HEAD), new TcModel.TestOccurrences(1, List.of()));
-        when(tc.finishedBuildsSince(TOK, PR, TcDates.format(queuedAt))).thenReturn(List.of(singleTestRerun));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(suite(RERUN, "SUCCESS", HEAD, 1)));
 
         AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
 
@@ -300,20 +358,10 @@ class MixedRunTest {
     /** TeamCity reports @Ignore / failed Assume as UNKNOWN: an ignored test in the newer run must NOT clear a blocker. */
     @Test
     void anIgnoredFailingTestInANewerFullSuiteRunIsNotCleared() {
-        long queuedAt = 1_797_180_000L;
-        FailedTest ignored = new FailedTest(1001L, "GridCommandHandlerTest.testIgnoredLater", CU5, CHAIN_CU5,
-            "Control Utility 5", "build:(id:" + CHAIN_CU5 + "),id:1");
-        ChainCollector.Wave0Suites wave0 = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(),
-            Map.of(CU5, 200));
-        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
-        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
-            "pull/13709/head", List.of(ignored), List.of(), List.of(), 148, 1, false, 0, false, 0, queuedAt,
-            queuedAt + 10, queuedAt + 600, List.of(), List.of(), RUN_ALL_COMMIT, List.of(), List.of(), 0, 0,
-            Map.of(CU5, 200), wave0));
-        when(tc.getBaseBranchHistory(TOK, 1001L, CU5)).thenReturn(passes(50));
+        withSuite(200, 200, true);
         when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(
             run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT), run(RERUN, "UNKNOWN", HEAD)));
-        when(tc.finishedBuildsSince(TOK, PR, TcDates.format(queuedAt))).thenReturn(List.of(passedRun(HEAD)));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(passedRun(HEAD)));
 
         AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
 
@@ -344,30 +392,38 @@ class MixedRunTest {
         assertThat(Caveats.standing(r, null)).isEqualTo(Standing.UNPROVEN);
     }
 
-    /** Deleting 1 failing test from a 10-test suite (< SHRINK_MIN_BASELINE) clears it when the remaining 9 tests run. */
     @Test
-    void aDeletedFailingTestInASmallSuiteClearsOnANewerCommit() {
-        long queuedAt = 1_797_180_000L;
-        FailedTest deleted = new FailedTest(1001L, "SmallSuiteTest.testRemoved", CU5, CHAIN_CU5,
-            "Control Utility 5", "build:(id:" + CHAIN_CU5 + "),id:1");
-        ChainCollector.Wave0Suites wave0 = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(),
-            Map.of(CU5, 10));
-        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
-        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
-            "pull/13709/head", List.of(deleted), List.of(), List.of(), 148, 1, false, 0, false, 0, queuedAt,
-            queuedAt + 10, queuedAt + 600, List.of(), List.of(), RUN_ALL_COMMIT, List.of(), List.of(), 0, 0,
-            Map.of(CU5, 10), wave0));
-        when(tc.getBaseBranchHistory(TOK, 1001L, CU5)).thenReturn(passes(50));
+    void aTestAbsentAfterAPushHasNoConfirmedPass() {
+        withSuite(10, 10, true);
         when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT)));
-        TcModel.Build nineOfTen = new TcModel.Build(RERUN, "SUCCESS", "finished", "pull/13709/head", CU5, null,
-            null, null, null, null, null, new TcModel.BuildType(CU5, "Control Utility 5"), null, null, null, null,
-            revisions(HEAD), new TcModel.TestOccurrences(9, List.of()));
-        when(tc.finishedBuildsSince(TOK, PR, TcDates.format(queuedAt))).thenReturn(List.of(nineOfTen));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(suite(RERUN, "SUCCESS", HEAD, 9)));
 
         AnalysisResult r = analyzer.analyze(TOK, PR).orElseThrow();
 
-        assertThat(r.blockers()).isEmpty();
-        assertThat(r.filtered()).extracting(v -> v.filterReason()).containsExactly(FilterReason.PASSED_LATER);
+        assertThat(r.blockers()).hasSize(1);
+        assertThat(r.filtered()).isEmpty();
+        assertThat(r.otherCodeRuns()).extracting(RunRef::revision).containsExactly(HEAD);
+    }
+
+    private void withSuite(int tests, int baseline, boolean failed) {
+        long queuedAt = TcDates.epochSeconds(QUEUED);
+        List<FailedTest> failures = failed ? List.of(new FailedTest(1001L, "GridCommandHandlerTest.testCacheIdle",
+            CU5, CHAIN_CU5, "Control Utility 5", "build:(id:" + CHAIN_CU5 + "),id:1")) : List.of();
+        var wave = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(), Map.of(CU5, tests));
+        List<ShrunkSuite> shrunk = tests < baseline
+            ? List.of(ChainCollector.shrunk(CU5, "Control Utility 5", CHAIN_CU5, tests, baseline)) : List.of();
+        when(chains.findBuildId(TOK, PR)).thenReturn(Optional.of(CHAIN));
+        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
+            "pull/13709/head", failures, List.of(), shrunk, 1, 0, false, 0, false, 0, queuedAt,
+            queuedAt + 10, queuedAt + 600, List.of(), List.of(), RUN_ALL_COMMIT, List.of(), List.of(), 0, 0,
+            Map.of(CU5, baseline), wave));
+        when(tc.getBaseBranchHistory(TOK, 1001L, CU5)).thenReturn(passes(50));
+    }
+
+    private static TcModel.Build suite(long id, String status, String commit, int tests) {
+        return new TcModel.Build(id, status, "finished", "pull/13709/head", CU5, null, null, null, null, null, null,
+            new TcModel.BuildType(CU5, "Control Utility 5"), null, null, null, null, revisions(commit),
+            new TcModel.TestOccurrences(tests, List.of()));
     }
 
     /** The test of Control Utility 5 failed in the RunAll and passed in the suite's re-run on {@code commit}. */

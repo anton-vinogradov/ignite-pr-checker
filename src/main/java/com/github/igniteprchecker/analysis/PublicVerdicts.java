@@ -1,5 +1,6 @@
 package com.github.igniteprchecker.analysis;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
@@ -16,11 +17,11 @@ import com.github.igniteprchecker.github.ThinClients;
 import com.github.igniteprchecker.persist.SnapshotCache;
 import com.github.igniteprchecker.persist.Snapshots;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,8 +36,8 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * The public part of finished runs. A GitHub comment can outlive the analysis cache. Keep its report by TeamCity
- * build number, including the project and tested PR commit so an old link can never open another run.
+ * Public reports outlive the analysis cache. The newest RunAll supplies the PR page, and its selected
+ * target run survives subsequent suite re-runs and a cold analysis cache.
  */
 @Component
 public class PublicVerdicts implements SnapshotCache {
@@ -51,6 +52,7 @@ public class PublicVerdicts implements SnapshotCache {
     private final MasterSuites masters;
     private final Set<String> projects = new HashSet<>();
     private final Map<Long, Report> reports = new LinkedHashMap<>();
+    private Path snapshot;
 
     // MasterSuites reads AnalysisCache, which publishes here. Consult its local history only when a run finishes.
     public PublicVerdicts(ObjectMapper mapper, TeamcityProperties teamcity, GithubProperties github, ThinClients clients,
@@ -85,10 +87,9 @@ public class PublicVerdicts implements SnapshotCache {
         if (!supports(project) || r.live() || r.finishedAt() <= 0 || r.prNumber() <= 0 || build <= 0)
             return;
 
-        keep(report(project, sha, build, r, igniteSha, rerunId), false);
+        keep(report(project, sha, build, r, igniteSha, rerunId));
     }
 
-    /** Builds the guest view without replacing the original when a reader compares another baseline. */
     public Report report(String project, String sha, long build, AnalysisResult r) {
         return report(project, sha, build, r, null, null);
     }
@@ -130,7 +131,7 @@ public class PublicVerdicts implements SnapshotCache {
 
         return new Report(project, r.prNumber(), build, revision(sha), r.computedAt(), r.finishedAt(),
             Caveats.standing(r, null), r.suitesRan(), r.suitesReused(), !r.otherCodeRuns().isEmpty(), interrupted,
-            same, r.incompleteSince() > 0, testsWithDoubts(r.blockers()), testsWithDoubts(r.watch()),
+            same, r.incompleteSince() > 0, testsWithDoubts(r.blockers(), r), testsWithDoubts(r.watch(), r),
             tests(r.unverified()), List.copyOf(broken),
             r.shrunkSuites().stream().map(s -> new Item(s.suiteName(), s.suiteBuildId(), null,
                 shrunkReason(s, r))).toList(),
@@ -139,7 +140,7 @@ public class PublicVerdicts implements SnapshotCache {
             "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites(),
             r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash(), r.mergedAt(), failedBuild, List.copyOf(skipped),
             unstable, revision(igniteSha), rerunId != null && rerunId > 0 ? rerunId : null, recoveredBuild,
-            otherCodeRuns);
+            otherCodeRuns, TestVerdict.RULES);
     }
 
     private static String failedRootOnly(AnalysisResult r, List<BrokenGroup> groups, List<Item> cancelled,
@@ -155,7 +156,36 @@ public class PublicVerdicts implements SnapshotCache {
         return BrokenGroup.nameOf(root.suiteName(), root.suite());
     }
 
-    private synchronized void keep(Report report, boolean fromArchive) {
+    /** Publish the new base only if it can replace the same run both on disk and in memory. */
+    boolean changeBase(Report source, AnalysisResult result) {
+        Report next = report("ignite", result.revision(), result.buildId(), result);
+        synchronized (this) {
+            Report current = find("ignite", source.pr(), null, null).orElse(null);
+            if (current == null || current.buildId() != next.buildId() || current.computedAt() > next.computedAt()
+                || !current.matches("ignite", next.pr(), next.revision()) || !current.targetBranch().equals(next.targetBranch())
+                || current.mergedAt() != null && current.mergedAt() > 0 || !next.selectedBase()
+                || current.baselineAt() > next.baselineAt()
+                || current.baselineAt() == next.baselineAt() && current.baselineBuildId() >= next.baselineBuildId())
+                return false;
+
+            if (snapshot != null) {
+                List<Report> copy = new ArrayList<>(reports.values());
+                copy.remove(current);
+                copy.add(next);
+                try {
+                    Snapshots.writeAtomic(mapper, snapshot, copy);
+                }
+                catch (IOException e) {
+                    throw new UncheckedIOException("Could not save the selected target run", e);
+                }
+            }
+            reports.remove(next.buildId());
+            reports.put(next.buildId(), next);
+            return true;
+        }
+    }
+
+    private synchronized void keep(Report report) {
         if (!supports(report.project()) || !TC.equals(report.tcBase()))
             return;
 
@@ -171,22 +201,22 @@ public class PublicVerdicts implements SnapshotCache {
                 && (report.mergedAt() == null || report.mergedAt() <= 0))
                 return;
 
-            // Either archive can load first. An analysis of the same chain after a retarget belongs
-            // on the current PR page; a link in its earlier comment retains the original target.
-            boolean mergedUpdate = Objects.equals(previous.targetBranch(), report.targetBranch())
-                && report.mergedAt() != null && report.mergedAt() > 0
-                && !report.incomplete() && report.computedAt() >= previous.computedAt();
-            if (!mergedUpdate && previous.baselineAt() > 0 && !previous.incomplete() && !previous.sameBaseline(report)) {
-                if (!fromArchive || report.baselineAt() <= 0 || report.incomplete())
-                    return;
-            }
-            else if (previous.computedAt() > report.computedAt() || Objects.equals(previous.targetBranch(), report.targetBranch())
-                && !previous.incomplete() && report.incomplete())
+            // Snapshots can load in either order. Once a reader advanced the base, an older
+            // calculation for this RunAll cannot move it back. A retarget starts a new comparison.
+            boolean sameTarget = Objects.equals(previous.targetBranch(), report.targetBranch());
+            if (previous.computedAt() > report.computedAt()
+                || !previous.outdatedRules() && report.outdatedRules())
+                return;
+            if (sameTarget && previous.selectedBase() && (previous.baselineAt() > report.baselineAt()
+                || previous.baselineAt() == report.baselineAt() && previous.baselineBuildId() > report.baselineBuildId()))
+                return;
+            if (sameTarget && !previous.incomplete() && report.incomplete()
+                && Objects.equals(previous.prEvidenceHash(), report.prEvidenceHash()))
                 return;
         }
 
-        // A public snapshot can lack reasons or upstream grouping recovered from the same analysis. A pinned link still
-        // takes precedence when only that snapshot knows the revision confirmed at publication.
+        // A public snapshot can lack reasons or upstream grouping recovered from the same analysis. Keep the
+        // revision TeamCity confirmed when the comment was published.
         if (previous != null && previous.computedAt() == report.computedAt()
             && previous.incomplete() == report.incomplete() && (previous.revision() != null || report.revision() == null)
             && (previous.filtered().stream().anyMatch(t -> t.reason() != null)
@@ -196,8 +226,15 @@ public class PublicVerdicts implements SnapshotCache {
 
         reports.remove(report.buildId());
         reports.put(report.buildId(), report);
-        if (reports.size() > KEPT)
-            reports.remove(reports.keySet().iterator().next());
+        if (reports.size() > KEPT) {
+            // Evict old runs before discarding the only record of a PR's manual selection.
+            long newest = report.buildId();
+            long evict = reports.values().stream().filter(r -> r.buildId() != newest && (!r.selectedBase()
+                || r.mergedAt() != null && r.mergedAt() > 0
+                || find(r.project(), r.pr(), null, null).orElseThrow().buildId() != r.buildId()))
+                .map(Report::buildId).findFirst().orElse(reports.keySet().iterator().next());
+            reports.remove(evict);
+        }
     }
 
     public synchronized Optional<Report> find(String project, int pr, Long build, String sha) {
@@ -216,18 +253,18 @@ public class PublicVerdicts implements SnapshotCache {
         return tests.stream().map(t -> test(t, null)).toList();
     }
 
-    private static List<Item> testsWithDoubts(List<TestVerdict> tests) {
-        return tests.stream().map(t -> test(t, doubtReason(t))).toList();
+    private static List<Item> testsWithDoubts(List<TestVerdict> tests, AnalysisResult r) {
+        return tests.stream().map(t -> test(t, doubtReason(t, Caveats.comparisonBranch(r)))).toList();
     }
 
-    private static String doubtReason(TestVerdict t) {
+    private static String doubtReason(TestVerdict t, String branch) {
         if (t.doubts().isEmpty())
             return null;
         List<String> parts = new ArrayList<>();
         if (t.doubts().contains(TestVerdict.Doubt.ONE_RUN))
             parts.add("1 run");
         if (t.doubts().contains(TestVerdict.Doubt.NO_MASTER_HISTORY))
-            parts.add("no master history");
+            parts.add("master".equals(branch) ? "no master history" : "no history on " + branch);
 
         return parts.isEmpty() ? null : String.join(" · ", parts);
     }
@@ -320,18 +357,15 @@ public class PublicVerdicts implements SnapshotCache {
         return "public-verdicts.json";
     }
 
-    @Override public void saveTo(Path file) throws IOException {
-        List<Report> copy;
-        synchronized (this) {
-            copy = List.copyOf(reports.values());
-        }
-        Snapshots.writeAtomic(mapper, file, copy);
+    @Override public synchronized void saveTo(Path file) throws IOException {
+        Snapshots.writeAtomic(mapper, file, reports.values());
     }
 
     @Override public void loadFrom(Path file) throws IOException {
+        snapshot = file;
         if (Files.exists(file)) {
             for (Report report : mapper.readValue(file.toFile(), Report[].class))
-                keep(report, true);
+                keep(report);
         }
     }
 
@@ -344,8 +378,14 @@ public class PublicVerdicts implements SnapshotCache {
         List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered, String tcBase,
         String targetBranch, List<String> missingBaselineSuites, long baselineBuildId, long baselineAt,
         String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites, List<Item> unstableSuites,
-        String igniteSha, Long rerunId, String recoveredBuild, List<RunRef> otherCodeRuns) {
+        String igniteSha, Long rerunId, String recoveredBuild, List<RunRef> otherCodeRuns, Integer rules) {
         public Report {
+            // Older versions could clear a failed test when its suite passed without running it.
+            if ("ignite".equals(project) && (rules == null || rules != TestVerdict.RULES)) {
+                if (standing == Caveats.Standing.CLEAN)
+                    standing = Caveats.Standing.UNPROVEN;
+                onlyMasterFailures = false;
+            }
             // Ignite archives written before release-branch comparisons always used master.
             if (targetBranch == null && "ignite".equals(project))
                 targetBranch = "master";
@@ -355,42 +395,9 @@ public class PublicVerdicts implements SnapshotCache {
             otherCodeRuns = otherCodeRuns == null ? List.of() : List.copyOf(otherCodeRuns);
         }
 
-        public Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
-            Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
-            boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch, List<Item> unverified,
-            List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered,
-            String tcBase, String targetBranch, List<String> missingBaselineSuites, long baselineBuildId,
-            long baselineAt, String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites,
-            List<Item> unstableSuites, String igniteSha, Long rerunId, String recoveredBuild) {
-            this(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused, mixed,
-                interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites, shrunkSuites,
-                cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId, baselineAt,
-                prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
-                recoveredBuild, List.of());
-        }
-
-        public Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
-            Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
-            boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch, List<Item> unverified,
-            List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered,
-            String tcBase, String targetBranch, List<String> missingBaselineSuites, long baselineBuildId,
-            long baselineAt, String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites) {
-            this(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused, mixed,
-                interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites, shrunkSuites,
-                cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId, baselineAt,
-                prEvidenceHash, mergedAt, failedBuild, skippedSuites, List.of(), null, null, null, List.of());
-        }
-
-        public Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
-            Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
-            boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch, List<Item> unverified,
-            List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites, List<Item> filtered,
-            String tcBase, String targetBranch, List<String> missingBaselineSuites, long baselineBuildId,
-            long baselineAt, String prEvidenceHash, Long mergedAt) {
-            this(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused, mixed,
-                interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites, shrunkSuites,
-                cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId, baselineAt,
-                prEvidenceHash, mergedAt, null, List.of(), List.of(), null, null, null, List.of());
+        @JsonProperty(value = "outdatedRules", access = JsonProperty.Access.READ_ONLY)
+        public boolean outdatedRules() {
+            return "ignite".equals(project) && (rules == null || rules != TestVerdict.RULES);
         }
 
         private Report withRevision(String sha) {
@@ -398,41 +405,11 @@ public class PublicVerdicts implements SnapshotCache {
                 mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
                 shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
                 baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
-                recoveredBuild, otherCodeRuns);
+                recoveredBuild, otherCodeRuns, rules);
         }
 
-        private boolean sameBaseline(Report other) {
-            return Objects.equals(targetBranch, other.targetBranch()) && baselineBuildId == other.baselineBuildId()
-                && baselineAt == other.baselineAt();
-        }
-
-        /** Replaying an old report must reproduce the evidence and attribution before another baseline is applied. */
-        public boolean sameVerdict(Report replay) {
-            return matches(replay.project(), replay.pr(), replay.revision()) && buildId == replay.buildId()
-                && finishedAt == replay.finishedAt() && Objects.equals(targetBranch, replay.targetBranch())
-                && (prEvidenceHash == null || prEvidenceHash.equals(replay.prEvidenceHash()))
-                && standing == replay.standing() && suitesRan == replay.suitesRan() && suitesReused == replay.suitesReused()
-                && mixed == replay.mixed() && interrupted == replay.interrupted() && onlyMasterFailures == replay.onlyMasterFailures()
-                && incomplete == replay.incomplete() && Objects.equals(failedBuild, replay.failedBuild())
-                && sameItems(blockers, replay.blockers()) && sameItems(watch, replay.watch())
-                && sameItems(unverified, replay.unverified()) && sameItems(brokenSuites, replay.brokenSuites())
-                && sameItems(shrunkSuites, replay.shrunkSuites()) && sameItems(cancelledSuites, replay.cancelledSuites())
-                && sameItems(skippedSuites, replay.skippedSuites())
-                && (unstableSuites.isEmpty() || sameItems(unstableSuites, replay.unstableSuites()))
-                && (otherCodeRuns.isEmpty() || sameItems(otherCodeRuns, replay.otherCodeRuns()))
-                && sameItems(filtered, replay.filtered())
-                && sameItems(missingBaselineSuites, replay.missingBaselineSuites());
-        }
-
-        private static <T> boolean sameItems(List<T> first, List<T> second) {
-            if (first.equals(second))
-                return true;
-            if (first.size() != second.size())
-                return false;
-            Map<T, Integer> counts = new HashMap<>();
-            first.forEach(item -> counts.merge(item, 1, Integer::sum));
-            second.forEach(item -> counts.merge(item, -1, Integer::sum));
-            return counts.values().stream().allMatch(n -> n == 0);
+        boolean selectedBase() {
+            return "ignite".equals(project) && baselineBuildId > 0 && finishedAt > 0 && baselineAt > finishedAt;
         }
 
         private boolean matches(String project, int pr, String sha) {

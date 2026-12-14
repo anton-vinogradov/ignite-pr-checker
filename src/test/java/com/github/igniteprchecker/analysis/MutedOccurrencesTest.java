@@ -191,7 +191,7 @@ class MutedOccurrencesTest {
             if (path.startsWith("/app/rest/builds/id:"))
                 body = chainBuild(Long.parseLong(path.substring("/app/rest/builds/id:".length())), query.get("fields"));
             else if (path.equals("/app/rest/builds"))
-                body = Map.of("build", List.of()); // no chain newer than the one under test
+                body = Map.of("count", 0, "build", List.of()); // no chain newer than the one under test
             else if (path.equals("/app/rest/testOccurrences"))
                 body = Map.of("testOccurrence", testOccurrences(query.get("locator")));
             else {

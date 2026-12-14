@@ -279,7 +279,7 @@ class BranchWatermarkTest {
             }
             lastWalk = walked;
 
-            respond(ex, 200, "{\"build\":[" + found.stream().map(b -> "{\"id\":" + b.id() + "}")
+            respond(ex, 200, "{\"count\":" + found.size() + ",\"build\":[" + found.stream().map(b -> "{\"id\":" + b.id() + "}")
                 .collect(Collectors.joining(",")) + "]}");
         }
 

@@ -106,7 +106,23 @@ public class AnalysisCache implements SnapshotCache {
 
     /** The cached result for a build, if fresh; never recomputes. */
     public Optional<AnalysisResult> peekResult(long buildId) {
-        return results.peek(buildId);
+        return results.peek(buildId).filter(this::matchesSelection);
+    }
+
+    private boolean matchesSelection(AnalysisResult r) {
+        return chosenBaseline(r.prNumber(), r.buildId(), r.targetBranch())
+            .map(base -> base.id() == r.baselineBuildId()).orElse(true);
+    }
+
+    boolean changeBase(PublicVerdicts.Report source, AnalysisResult result) {
+        return published != null && published.changeBase(source, result);
+    }
+
+    /** Only an explicit comparison can select a target run that finished after the PR run. */
+    Optional<TcClient.BaseRun> chosenBaseline(int pr, long build, String branch) {
+        return published == null ? Optional.empty() : published.find("ignite", pr, build, null)
+            .filter(r -> Objects.equals(branch, r.targetBranch()) && r.selectedBase())
+            .map(r -> new TcClient.BaseRun(r.baselineBuildId(), r.baselineAt()));
     }
 
     /** Restarts a cached result's TTL — per-build results are immutable, so this is always safe. */
@@ -145,7 +161,7 @@ public class AnalysisCache implements SnapshotCache {
 
     /** The currently-fresh cached analysis results (for the flaky-stats harvester). */
     public List<AnalysisResult> freshResults() {
-        return results.freshValues();
+        return results.freshValues().stream().filter(this::matchesSelection).toList();
     }
 
     /**
@@ -154,7 +170,7 @@ public class AnalysisCache implements SnapshotCache {
      * keeps it from these. They expire as results do, and a flush leaves them.
      */
     public List<AnalysisResult> carriedOver() {
-        return carriedOver.freshValues();
+        return carriedOver.freshValues().stream().filter(this::matchesSelection).toList();
     }
 
     /**
@@ -218,7 +234,8 @@ public class AnalysisCache implements SnapshotCache {
     public void saveTo(Path file) throws IOException {
         Snapshots.writeAtomic(mapper, file,
             new Persisted(history.export(), prBranchHistory.export(), results.export(), TestVerdict.RULES,
-                facts.export(), TEXTS, carriedOver.export(), published != null && published.supports("ignite")));
+                facts.export(), TEXTS, carriedOver.export(), published != null && published.supports("ignite"),
+                chainReruns.export()));
     }
 
     @Override
@@ -246,6 +263,8 @@ public class AnalysisCache implements SnapshotCache {
         boolean sameRules = p.rules() != null && p.rules() == TestVerdict.RULES;
         if (sameRules && p.texts() != null && p.texts() == TEXTS) {
             results.importAll(p.results());
+            if (p.chainReruns() != null)
+                chainReruns.importAll(p.chainReruns());
             if (published != null)
                 freshResults().forEach(published::ignite);
         }
@@ -287,7 +306,8 @@ public class AnalysisCache implements SnapshotCache {
         BuildFacts.Saved facts,
         Integer texts,
         List<TtlCache.Snapshot<Long, AnalysisResult>> carriedOver,
-        Boolean publicIgnite
+        Boolean publicIgnite,
+        List<TtlCache.Snapshot<Long, ChainReruns>> chainReruns
     ) {
     }
 }

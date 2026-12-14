@@ -228,19 +228,19 @@ public class TcClient {
 
         // Past a full list, an older chain may still be the one: asked for as before, which is rare.
         boolean more = latest.size() >= LATEST_CHAINS;
-        Optional<TcModel.Build> clean = first(latest, b -> finished(b) && b.canceledInfo() == null);
+        Optional<TcModel.Build> clean = newest(latest, b -> finished(b) && b.canceledInfo() == null);
         if (clean.isEmpty() && more)
             clean = findRunAllBuild(token, prNumber, true);
         if (clean.isPresent())
             return clean;
 
-        Optional<TcModel.Build> cancelled = first(latest, TcClient::finished);
+        Optional<TcModel.Build> cancelled = newest(latest, TcClient::finished);
         if (cancelled.isEmpty() && more)
             cancelled = findRunAllBuild(token, prNumber, false);
         if (cancelled.isPresent())
             return cancelled;
 
-        Optional<TcModel.Build> running = first(latest, b -> "running".equalsIgnoreCase(b.state()));
+        Optional<TcModel.Build> running = newest(latest, b -> "running".equalsIgnoreCase(b.state()));
 
         return running.isEmpty() && more ? findRunningRunAll(token, prNumber) : running;
     }
@@ -278,8 +278,9 @@ public class TcClient {
         return "finished".equalsIgnoreCase(b.state());
     }
 
-    private static Optional<TcModel.Build> first(List<TcModel.Build> builds, Predicate<TcModel.Build> matching) {
-        return builds.stream().filter(matching).findFirst();
+    // A RunAll sent to the front of the queue may start first. Use the same order as the public PR page.
+    private static Optional<TcModel.Build> newest(List<TcModel.Build> builds, Predicate<TcModel.Build> matching) {
+        return builds.stream().filter(matching).max(Comparator.comparingLong(TcModel.Build::id));
     }
 
     /** Empty when an ordinary RunAll has finished on the branch, including one in a Nightly chain. */
@@ -376,113 +377,80 @@ public class TcClient {
         return list == null || list.build() == null ? List.of() : list.build();
     }
 
-    /**
-     * The PR branch's finished FAILURE builds of any kind that started since the given TeamCity time,
-     * or the newest ones when it is null. The single-suite re-runs among them belong to no chain, so
-     * no dependency walk ever sees them; callers pick them out. Callers bound it by a chain's queue
-     * time rather than by {@code sinceBuild}: on ci2 that cut RunAll 9389046 at 22:05, 43 minutes after
-     * the chain started, and so dropped the early re-runs of the suites that had failed by then. Every
-     * build queued after the chain starts after its queue time, so this bound drops none.
-     */
+    /** Standalone re-runs include ERROR builds, which the TeamCity status:FAILURE filter can miss. */
     public List<TcModel.Build> failedBuildsSince(String token, int prNumber, String since) {
-        String locator = "branch:(name:pull/" + prNumber + "/head),state:finished,canceled:false,status:FAILURE"
-            + (since == null ? "" : ",sinceDate:" + since) + ",count:1000";
-
-        TcModel.BuildList list = get("branchFailures", token, url("app/rest/builds", query(
-            "locator", locator, "fields", "build(" + SUITE_FIELDS + ")")), TcModel.BuildList.class);
-
-        return list == null || list.build() == null ? List.of() : list.build();
+        return suiteBuildsSince("branchFailures", token, prNumber, TcDates.epochSeconds(since), false, SUITE_FIELDS).stream()
+            .filter(b -> "FAILURE".equals(b.status()) || "ERROR".equals(b.status())).toList();
     }
 
-    /**
-     * The PR branch's finished, not cancelled builds of any kind that started since the given TeamCity time,
-     * or the newest ones when it is null, with their test counts and commits: what may have run a suite a chain left
-     * unrun since, whether it ran in full, and on which code. One call for all its suites; a chain and its re-runs fit
-     * well within the count.
-     */
+    /** All finished suite runs after the chain was queued, including re-runs that finished before RunAll started. */
     public List<TcModel.Build> finishedBuildsSince(String token, int prNumber, String since) {
-        String locator = "branch:(name:pull/" + prNumber + "/head),state:finished,canceled:false"
-            + (since == null ? "" : ",sinceDate:" + since) + ",count:1000";
-
-        TcModel.BuildList list = get("branchRuns", token, url("app/rest/builds", query(
-            "locator", locator,
-            "fields", "build(id,buildTypeId,buildType(name),status,testOccurrences(count),revisions(revision(version)))")),
-            TcModel.BuildList.class);
-
-        return list == null || list.build() == null ? List.of() : list.build();
+        return suiteBuildsSince("branchRuns", token, prNumber, TcDates.epochSeconds(since), false,
+            "id,buildTypeId,buildType(name),status,testOccurrences(count),revisions(revision(version))");
     }
 
-    /**
-     * Every build on the PR branch, newest first, up to 1000, in any state, cancelled ones included: its suite, when it
-     * was queued and finished, how it ended, its test count, its commit, and whether a person or another build queued
-     * it. What tells the runs of a merged PR queued before the merge from those queued after it, in one call.
-     */
-    public List<TcModel.Build> branchBuilds(String token, int prNumber) {
-        String locator = "branch:(name:" + prBranch(prNumber) + "),defaultFilter:false,personal:false,count:1000";
-
-        TcModel.BuildList list = get("branchRuns", token, url("app/rest/builds", query(
-            "locator", locator,
-            "fields", "build(id,buildTypeId,state,status,queuedDate,finishDate,buildType(name),triggered(type),"
-                + "canceledInfo(text),testOccurrences(count),revisions(revision(version)))")),
-            TcModel.BuildList.class);
-
-        return list == null || list.build() == null ? List.of() : list.build();
-    }
-
-    /** All finished PR builds since the source chain was queued, or an empty list if the range cannot be verified. */
-    public List<TcModel.Build> finishedPrBuildsBy(String token, int pr, TcModel.Build anchor, long cutoff) {
-        long earliest = TcDates.epochSeconds(anchor.queuedDate());
-        if (earliest == 0)
-            earliest = TcDates.epochSeconds(anchor.startDate());
-        if (earliest == 0 || cutoff < earliest)
-            return unavailableHistory(pr, anchor.id(), "missing source start time");
-        if (anchor.snapshotDependencies() != null && anchor.snapshotDependencies().build() != null) {
-            for (TcModel.Build suite : anchor.snapshotDependencies().build()) {
-                long queued = TcDates.epochSeconds(suite.queuedDate());
-                if (queued > 0)
-                    earliest = Math.min(earliest, queued);
-            }
-        }
-
-        // ci2 stops after examining 10,000 builds across all branches. It can return zero rows
-        // and a nextHref that repeats the same locator. Date windows move the search to this PR.
+    private List<TcModel.Build> suiteBuildsSince(String operation, String token, int pr, long since,
+        boolean includeCancelled, String fields) {
+        // ci2 stops after examining 10,000 builds across all branches. Even an empty page can carry
+        // a nextHref that repeats the same locator. Split by start time, overlapping at the boundary.
         record Window(long from, long to) {}
         ArrayDeque<Window> pending = new ArrayDeque<>();
-        pending.add(new Window(earliest, cutoff));
-        Map<Long, TcModel.Build> found = new HashMap<>();
-        String branch = prBranch(pr);
+        pending.add(new Window(since, 0));
+        Map<Long, TcModel.Build> found = new LinkedHashMap<>();
+        String branch = "branch:(name:" + prBranch(pr) + "),defaultFilter:false,personal:false,state:finished"
+            + (includeCancelled ? "" : ",canceled:false");
         for (int requests = 0; !pending.isEmpty() && requests < 31; requests++) {
             Window window = pending.removeFirst();
-            String locator = "branch:(name:" + branch + "),defaultFilter:false,personal:false,state:finished,"
-                + "sinceDate:" + TcDates.format(window.from() - 1) + ",untilDate:" + TcDates.format(window.to() + 1)
+            String locator = branch
+                + (window.from() == 0 ? "" : ",sinceDate:" + TcDates.format(window.from()))
+                + (window.to() == 0 ? "" : ",untilDate:" + TcDates.format(window.to()))
                 + ",count:1000";
-            TcModel.BuildPage page = get("branchRuns", token, url("app/rest/builds", query("locator", locator, "fields",
-                "count,nextHref,build(" + SUITE_FIELDS + ",branchName,startDate,finishDate,triggered(type))")), TcModel.BuildPage.class);
+            TcModel.BuildPage page = get(operation, token, url("app/rest/builds", query("locator", locator, "fields",
+                "count,nextHref,build(" + fields + ")")), TcModel.BuildPage.class);
             List<TcModel.Build> rows = buildRows(page);
             if (page.nextHref() != null) {
-                if (window.from() >= window.to())
-                    return unavailableHistory(pr, anchor.id(), "TeamCity truncated a single-second window");
-                long middle = window.from() + (window.to() - window.from()) / 2;
-                pending.add(new Window(window.from(), middle));
-                pending.add(new Window(middle + 1, window.to()));
+                long end = window.to() == 0 ? System.currentTimeMillis() / 1000 : window.to();
+                if (window.from() == 0 || end <= window.from() + 2)
+                    throw new IllegalStateException("TeamCity truncated the PR build history");
+                long middle = window.from() + (end - window.from()) / 2;
+                pending.add(new Window(window.from(), middle + 1));
+                pending.add(new Window(middle, window.to()));
                 continue;
             }
-            for (TcModel.Build build : rows) {
-                if (branch.equals(build.branchName()) && "finished".equals(build.state())
-                    && finishedBy(build.finishDate(), cutoff))
-                    found.put(build.id(), build);
-            }
-            if (found.size() > 1000)
-                return unavailableHistory(pr, anchor.id(), "more than 1000 builds");
+            rows.forEach(b -> found.put(b.id(), b));
         }
         if (!pending.isEmpty())
-            return unavailableHistory(pr, anchor.id(), "TeamCity could not verify the date range within 31 lookups");
-        return found.values().stream().sorted(Comparator.comparingLong(TcModel.Build::id).reversed()).toList();
+            throw new IllegalStateException("TeamCity could not verify the PR build history within 31 lookups");
+
+        return List.copyOf(found.values());
     }
 
-    private static List<TcModel.Build> unavailableHistory(int pr, long anchor, String reason) {
-        log.info("PR {}: cannot verify historical build evidence for RunAll {} ({})", pr, anchor, reason);
-        return List.of();
+    /** Builds needed to finish a merged PR's verdict, including builds that have not started yet. */
+    public List<TcModel.Build> branchBuilds(String token, int pr, long queuedAt) {
+        String branch = "branch:(name:" + prBranch(pr) + "),defaultFilter:false,personal:false";
+        String fields = "id,buildTypeId,state,status,queuedDate,finishDate,buildType(name),triggered(type),"
+            + "canceledInfo(text),testOccurrences(count),revisions(revision(version))";
+        String selection = "count,nextHref,build(" + fields + ")";
+        TcModel.BuildPage page = get("branchRuns", token, url("app/rest/builds", query(
+            "locator", branch + ",count:1000", "fields", selection)), TcModel.BuildPage.class);
+        List<TcModel.Build> builds = buildRows(page);
+        if (page.nextHref() == null)
+            return builds;
+
+        // Start-time windows miss queued builds. Read active states first, so a build that starts
+        // or finishes between requests can only move to a state we have yet to check.
+        Map<Long, TcModel.Build> found = new LinkedHashMap<>();
+        for (String state : List.of("queued", "running")) {
+            TcModel.BuildPage active = get("branchRuns", token, url("app/rest/builds", query(
+                "locator", branch + ",state:" + state + ",count:1000", "fields", selection)), TcModel.BuildPage.class);
+            buildRows(active).forEach(b -> found.put(b.id(), b));
+            if (active.nextHref() != null)
+                throw new IllegalStateException("TeamCity truncated the PR's " + state + " builds");
+        }
+        suiteBuildsSince("branchRuns", token, pr, Math.max(0, queuedAt - 1), true, fields)
+            .forEach(b -> found.put(b.id(), b));
+
+        return found.values().stream().sorted(Comparator.comparingLong(TcModel.Build::id).reversed()).toList();
     }
 
     /**
@@ -623,7 +591,7 @@ public class TcClient {
     /** CI2 lists chains by start. An overlapping chain can have finished later than the first match. */
     public Optional<BaseRun> latestFinishedBaseRun(String token, String branch, long finishedBy) {
         String locator = "buildType:(id:" + analysis.runAllBuildType() + ")," + baseBranchLocator(branch)
-            + ",state:finished,canceled:false,";
+            + ",state:finished,canceled:false,personal:false,failedToStart:false,";
         String fields = "count,nextHref,build(id,finishDate)";
         String end = finishedBy > 0 ? "untilDate:" + TcDates.format(finishedBy + 1) + "," : "";
         TcModel.BuildPage first = get("baseline", token, url("app/rest/builds", query("locator",
@@ -646,37 +614,13 @@ public class TcClient {
         if (finishedBy > 0)
             overlap += "startDate:(date:" + TcDates.format(finishedBy + 1) + ",condition:before),";
         TcModel.BuildPage later = get("baseline", token, url("app/rest/builds", query("locator",
-            locator + overlap + "count:100", "fields", fields)), TcModel.BuildPage.class);
+            locator + end + overlap + "count:100", "fields", fields)), TcModel.BuildPage.class);
         List<TcModel.Build> possible = buildRows(later);
         if (later.nextHref() != null)
             throw new IllegalStateException("TeamCity returned too many overlapping baseline builds");
         return possible.stream().map(TcClient::baseRun)
             .filter(b -> b.finishedAt() >= candidate.finishedAt() && (finishedBy == 0 || b.finishedAt() <= finishedBy))
             .max(Comparator.comparingLong(BaseRun::finishedAt).thenComparingLong(BaseRun::id)).or(() -> Optional.of(candidate));
-    }
-
-    /** Confirms the baseline selected in the reader's tab, even if a newer RunAll has since finished. */
-    public Optional<BaseRun> finishedBaseRun(String token, String branch, long id) {
-        BaseBuild build;
-        try {
-            build = get("baseline", token, url("app/rest/builds/id:" + id, query("fields",
-                "id,state,buildTypeId,branchName,finishDate,canceledInfo(text),personal,failedToStart")), BaseBuild.class);
-        }
-        catch (RestClientResponseException e) {
-            if (e.getStatusCode().value() == 404)
-                return Optional.empty();
-            throw e;
-        }
-        if (build == null || build.id() != id || !analysis.runAllBuildType().equals(build.buildTypeId())
-            || !"finished".equals(build.state()) || build.canceledInfo() != null || !Boolean.FALSE.equals(build.personal())
-            || !Boolean.FALSE.equals(build.failedToStart()) || !onBranchName(build.branchName(), branch))
-            return Optional.empty();
-        long finish = TcDates.epochSeconds(build.finishDate());
-        return finish > 0 ? Optional.of(new BaseRun(id, finish)) : Optional.empty();
-    }
-
-    private record BaseBuild(long id, String state, String buildTypeId, String branchName, String finishDate,
-        TcModel.CanceledInfo canceledInfo, Boolean personal, Boolean failedToStart) {
     }
 
     private static List<TcModel.Build> buildRows(TcModel.BuildPage page) {
@@ -958,15 +902,6 @@ public class TcClient {
     private static final Comparator<TcModel.TestOccurrence> OCCURRENCE_ORDER = Comparator
         .comparingLong((TcModel.TestOccurrence o) -> o.build().id())
         .thenComparingInt(o -> "FAILURE".equals(o.status()) ? 1 : 0);
-
-    /** Includes the test's runs before the chain and excludes reruns that finished after the report was saved. */
-    public List<TcModel.TestOccurrence> prBranchRuns(String token, int pr, long testId, String suite, long cutoff) {
-        String locator = "test:(id:" + testId + "),branch:(name:" + prBranch(pr) + "),buildType:(id:" + suite + "),muted:false";
-        String fields = "testOccurrence(id,status,build(id,state,status,buildTypeId,buildType(name),"
-            + "finishDate,revisions(revision(version))," + CONDITIONS_SLOT + "))";
-        return occurrencesBefore("prRuns", token, locator, fields, cutoff, 100, TcClient::finishedOtherRun)
-            .stream().sorted(OCCURRENCE_ORDER).toList();
-    }
 
     /**
      * The same on any branch, by the name TeamCity gives it: a PR of the Python thin client runs its suite on
@@ -1637,7 +1572,7 @@ public class TcClient {
      */
     public boolean branchFinishedAfter(String token, int prNumber, long epochSec) {
         boolean failedToStart = finishedSinceFailedToStart;
-        TcModel.BuildList list;
+        TcModel.BuildPage list;
         try {
             list = anyBuildFinishedAfter(token, prNumber, epochSec, failedToStart);
         }
@@ -1651,17 +1586,17 @@ public class TcClient {
                 + "builds that failed to start are left out of it", e.getStatusText());
         }
 
-        return list != null && list.build() != null && !list.build().isEmpty();
+        return list == null || list.nextHref() != null || !buildRows(list).isEmpty();
     }
 
-    private TcModel.BuildList anyBuildFinishedAfter(String token, int prNumber, long epochSec, boolean failedToStart) {
+    private TcModel.BuildPage anyBuildFinishedAfter(String token, int prNumber, long epochSec, boolean failedToStart) {
         String locator = "branch:(name:pull/" + prNumber + "/head),state:finished,canceled:any,"
             + (failedToStart ? "failedToStart:any," : "")
             + "startDate:(date:" + TcDates.format(epochSec - LONGEST_BUILD_SECONDS) + ",condition:after),"
             + "finishDate:(date:" + TcDates.format(epochSec) + ",condition:after),count:1";
 
         return get("findBuild", token, url("app/rest/builds", query(
-            "locator", locator, "fields", "build(id)")), TcModel.BuildList.class);
+            "locator", locator, "fields", "count,nextHref,build(id)")), TcModel.BuildPage.class);
     }
 
     /**
@@ -1672,7 +1607,7 @@ public class TcClient {
      */
     public Optional<Set<String>> suitesFinishedAfter(String token, int prNumber, long epochSec) {
         boolean failedToStart = finishedSinceFailedToStart;
-        TcModel.BuildList list;
+        TcModel.BuildPage list;
         try {
             list = buildsFinishedAfter(token, prNumber, epochSec, failedToStart);
         }
@@ -1686,7 +1621,9 @@ public class TcClient {
                 + "builds that failed to start are left out of it", e.getStatusText());
         }
 
-        List<TcModel.Build> builds = list == null || list.build() == null ? List.of() : list.build();
+        if (list == null || list.nextHref() != null)
+            return Optional.empty();
+        List<TcModel.Build> builds = buildRows(list);
         if (builds.size() >= FINISHED_SINCE_MAX)
             return Optional.empty();
 
@@ -1699,14 +1636,14 @@ public class TcClient {
         return Optional.of(suites);
     }
 
-    private TcModel.BuildList buildsFinishedAfter(String token, int prNumber, long epochSec, boolean failedToStart) {
+    private TcModel.BuildPage buildsFinishedAfter(String token, int prNumber, long epochSec, boolean failedToStart) {
         String locator = "branch:(name:pull/" + prNumber + "/head),state:finished,canceled:any,"
             + (failedToStart ? "failedToStart:any," : "")
             + "startDate:(date:" + TcDates.format(epochSec - LONGEST_BUILD_SECONDS) + ",condition:after),"
             + "finishDate:(date:" + TcDates.format(epochSec) + ",condition:after),count:" + FINISHED_SINCE_MAX;
 
         return get("branchMoves", token, url("app/rest/builds", query(
-            "locator", locator, "fields", "build(id,buildTypeId)")), TcModel.BuildList.class);
+            "locator", locator, "fields", "count,nextHref,build(id,buildTypeId)")), TcModel.BuildPage.class);
     }
 
     /** A PR's branch as TeamCity names it in the RunAll chain of Ignite. */
@@ -1800,7 +1737,7 @@ public class TcClient {
         return b.revisions().revision().stream()
             .filter(r -> r.vcsRootInstance() != null && vcsRootId.equals(r.vcsRootInstance().vcsRootId()))
             .map(TcModel.RootedRevision::version)
-            .filter(v -> v != null && !v.isBlank())
+            .filter(v -> knownRevision(v) != null)
             .findFirst();
     }
 
@@ -1819,7 +1756,13 @@ public class TcClient {
         if (b == null || b.revisions() == null || b.revisions().revision() == null || b.revisions().revision().isEmpty())
             return Optional.empty();
 
-        return Optional.ofNullable(b.revisions().revision().get(0).version());
+        return Optional.ofNullable(knownRevision(b.revisions().revision().get(0).version()));
+    }
+
+    /** CI2 can put N/A in every VCS root when it failed to collect changes. */
+    public static String knownRevision(String version) {
+        return version == null || version.isBlank() || "N/A".equalsIgnoreCase(version)
+            || "UNKNOWN".equalsIgnoreCase(version) ? null : version;
     }
 
     /** Current state of one build (works for queued builds too — TeamCity keeps the id across the queue). */

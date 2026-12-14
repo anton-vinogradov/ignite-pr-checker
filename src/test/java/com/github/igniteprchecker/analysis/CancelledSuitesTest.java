@@ -92,7 +92,7 @@ class CancelledSuitesTest {
     void theRunsSinceTheChainComeWithTheirTestCounts() throws IOException {
         List<String> fields = new CopyOnWriteArrayList<>();
         HttpServer server = serve("/app/rest/builds", """
-            {"build":[{"id":9392500,"buildTypeId":"IgniteTests24Java8_Cache1","status":"SUCCESS",
+            {"count":1,"build":[{"id":9392500,"buildTypeId":"IgniteTests24Java8_Cache1","status":"SUCCESS",
              "testOccurrences":{"count":30}}]}
             """, fields);
         try {
@@ -287,7 +287,7 @@ class CancelledSuitesTest {
             boolean asked = ex.getRequestURI().getPath().endsWith(path);
             if (asked)
                 fields.add(param(ex.getRequestURI().getRawQuery(), "fields"));
-            byte[] body = (asked ? json : "{\"build\":[]}").getBytes(UTF_8);
+            byte[] body = (asked ? json : "{\"count\":0,\"build\":[]}").getBytes(UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
             ex.sendResponseHeaders(200, body.length);
             ex.getResponseBody().write(body);

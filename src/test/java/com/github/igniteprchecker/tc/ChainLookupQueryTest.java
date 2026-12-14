@@ -99,6 +99,13 @@ class ChainLookupQueryTest {
         assertThat(locators).hasSize(1);
     }
 
+    @Test
+    void movingTheNewRunToTheFrontOfTheQueueDoesNotRestoreThePreviousReport() {
+        chains = List.of(clean(9391879L), clean(9392100L));
+
+        assertThat(find()).map(TcModel.Build::id).contains(9392100L);
+    }
+
     /** A chain cancelled after most of its suites ran still shows their failures while nothing cleaner exists. */
     @Test
     void theNewestCancelledChainIsShownWhenNoneFinishedClean() {

@@ -275,8 +275,10 @@ public class MergedVerdicts {
      */
     private List<AnalysisResult> latestPerPr() {
         Map<Integer, AnalysisResult> latest = new HashMap<>();
+        Comparator<AnalysisResult> order = Comparator.comparingLong(AnalysisResult::buildId)
+            .thenComparingLong(AnalysisResult::computedAt);
         for (AnalysisResult r : Stream.concat(cache.freshResults().stream(), cache.carriedOver().stream()).toList())
-            latest.merge(r.prNumber(), r, (a, b) -> a.computedAt() >= b.computedAt() ? a : b);
+            latest.merge(r.prNumber(), r, (a, b) -> order.compare(a, b) >= 0 ? a : b);
 
         return latest.values().stream().sorted(Comparator.comparingInt(AnalysisResult::prNumber)).toList();
     }

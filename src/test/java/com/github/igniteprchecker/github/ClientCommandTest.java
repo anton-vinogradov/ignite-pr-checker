@@ -170,11 +170,11 @@ class ClientCommandTest {
             .contains("❌ **1 blocker:**\n- `test_sql.test_sql_fields_query` — not seen failing in 100 master runs;"
                 + " failed the only run on this branch (1 run) · [TC](https://ci2.example/buildConfiguration/"
                 + SUITE + "/9424005?buildTab=tests&expandedTest=o2#testNameId502)")
-            .contains("**1 failing test is not blamed on this PR.** [The checker's page](" + PAGE
-                + "&build=" + RUN + "&sha=" + CLIENT + ") shows it.\n\n")
+            .contains("**1 failing test is not blamed on this PR.** [All tests in this build]"
+                + "(https://ci2.example/build/" + RUN + "?buildTab=tests).\n\n")
             .doesNotContain("test_cache_config")
             .contains(" against Ignite master at [`1f2e3d4`](https://github.com/apache/ignite/commit/" + IGNITE + ")."
-                + " [Full verdict](" + PAGE + "&build=" + RUN + "&sha=" + CLIENT + ").\n\n");
+                + " [Current report](" + PAGE + ").\n\n");
         verify(github).appDelete(CLIENT_REPO, PR, "author", 88L);
     }
 

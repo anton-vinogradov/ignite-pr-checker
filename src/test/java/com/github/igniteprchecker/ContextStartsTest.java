@@ -90,8 +90,6 @@ class ContextStartsTest {
 
     @Test
     void liveBaselineHistoryRequiresATeamCitySession() {
-        assertThat(http.getForEntity("/api/linked-run?pr=13930&build=1&sha=" + "a".repeat(40),
-            String.class).getStatusCode().value()).isEqualTo(401);
         assertThat(http.getForEntity("/api/verdict/baseline", String.class).getStatusCode().value())
             .isEqualTo(401);
         assertThat(http.getForEntity("/api/pr-baseline?pr=13930", String.class).getStatusCode().value())

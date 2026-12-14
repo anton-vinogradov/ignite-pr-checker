@@ -2,7 +2,6 @@ package com.github.igniteprchecker.analysis;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -43,7 +42,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -74,62 +72,60 @@ class PublicVerdictsTest {
     }
 
     @Test
-    void theReadersSelectedBaselineDoesNotReplaceTheSavedVerdict() throws Exception {
+    void theButtonChoosesTheLatestBaseAtClickTimeAndReturnsTheNormalPageResult() throws Exception {
         TcClient tc = mock(TcClient.class);
         BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
         String branch = "ignite-2.19";
-        AnalysisResult original = result(101, 2_000, SHA, false).withBaseline(branch, List.of(), Set.of(), 1, 80, "recorded-pr-evidence");
-        reports.ignite(original);
-        TcClient.BaseRun later = new TcClient.BaseRun(120, 10);
-        when(tc.latestFinishedBaseRun("reader", branch, 0)).thenReturn(Optional.of(later));
-        when(tc.finishedBaseRun("reader", branch, 120)).thenReturn(Optional.of(later));
-        var source = reports.find("ignite", 42, 101L, SHA).orElseThrow();
-        when(analyzer.compareBaseline(eq("reader"), eq(source), eq(later), any())).thenAnswer(invocation -> {
-                Predicate<AnalysisResult> matchesSaved = invocation.getArgument(3);
-                assertThat(matchesSaved.test(original)).isTrue();
-                assertThat(matchesSaved.test(original.withBaseline(branch, List.of("Missing"), Set.of(), 1, 80))).isFalse();
-                assertThat(matchesSaved.test(original.withBaseline(branch, List.of(), Set.of(), 1, 80, "other-pr-runs"))).isFalse();
-                return Optional.of(result(101, 20_000, SHA, false).withBaseline(branch, List.of(), Set.of(), 10, 120));
-            });
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(new PublicVerdictController(reports),
-            new BaselineComparisonController(reports, tc, analyzer)).build();
-        String key = "?project=ignite&pr=42&build=101&sha=" + SHA;
+        reports.ignite(result(101, 2_000, SHA, false).withBaseline(branch, List.of(), Set.of(), 1, 80));
+        var source = reports.find("ignite", 42, null, null).orElseThrow();
+        TcClient.BaseRun latest = new TcClient.BaseRun(122, 12);
+        when(tc.latestFinishedBaseRun("reader", branch, 0)).thenReturn(Optional.of(new TcClient.BaseRun(120, 10)))
+            .thenReturn(Optional.of(latest));
+        when(analyzer.openOnTarget(source)).thenReturn(true);
+        var updated = result(101, 20_000, SHA, false).withBaseline(branch, List.of(), Set.of(), 12, 122);
+        when(analyzer.updateBaseline("reader", source, latest)).thenReturn(Optional.of(updated));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new BaselineComparisonController(reports, tc, analyzer,
+            mock(PendingCommits.class), null)).build();
+        String key = "?project=ignite&pr=42&build=101&targetBranch=" + branch + "&sha=" + SHA;
         mvc.perform(get("/api/verdict/baseline" + key.replace(SHA, OTHER)).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
             .andExpect(status().isNotFound());
-        mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=1900&baseBuild=120")
-            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isConflict())
-            .andExpect(jsonPath("$.reason").value("source_changed"));
+        mvc.perform(post("/api/verdict/compare" + key.replace(branch, "master"))
+            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isConflict());
         verifyNoInteractions(tc, analyzer);
-        String offer = mvc.perform(get("/api/verdict/baseline" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
-            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(offer).contains(branch, "\"sourceAt\":2000", "\"originalBuildId\":80", "\"newerBuildId\":120");
-        verifyNoInteractions(analyzer);
-        mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=2000&baseBuild=121").requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+        mvc.perform(get("/api/verdict/baseline" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.newerBuildId").value(120));
+        mvc.perform(post("/api/verdict/compare" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.baselineBuildId").value(122))
+            .andExpect(jsonPath("$.prNumber").value(42)).andExpect(jsonPath("$.standing").value("BLOCKERS"));
+        reports.ignite(updated);
+        when(analyzer.openOnTarget(reports.find("ignite", 42, null, null).orElseThrow())).thenReturn(true);
+        mvc.perform(get("/api/verdict/baseline" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.newerBuildId").doesNotExist());
+        mvc.perform(post("/api/verdict/compare" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
             .andExpect(status().isConflict()).andExpect(jsonPath("$.reason").value("baseline_unavailable"));
-        String preview = mvc.perform(post("/api/verdict/compare" + key + "&sourceAt=2000&baseBuild=120")
-            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isOk())
-            .andReturn().getResponse().getContentAsString();
-        assertThat(preview).contains("\"baselineBuildId\":120").doesNotContain("private-", "checkout-secret", "secret.log");
-        assertThat(mvc.perform(get("/api/public/verdict" + key)).andExpect(status().isOk())
-            .andReturn().getResponse().getContentAsString()).contains("\"baselineBuildId\":80");
     }
 
     @Test
-    void aReaderCanTellWhenTheOriginalRunCannotBeReproduced() throws Exception {
-        AnalysisResult original = result(101, 2_000, SHA, false).withBaseline("ignite-2.19", List.of(), Set.of(), 1, 80);
-        reports.ignite(original);
+    void aMergedPrOrAnOldRunCannotAdvanceTheReport() throws Exception {
+        reports.ignite(result(101, 2_000, SHA, false).withBaseline("master", List.of(), Set.of(), 1, 80));
         TcClient tc = mock(TcClient.class);
-        when(tc.finishedBaseRun("reader", "ignite-2.19", 120)).thenReturn(Optional.of(new TcClient.BaseRun(120, 10)));
         BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
-        when(analyzer.compareBaseline(eq("reader"), any(), any(), any())).thenReturn(Optional.empty());
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(new BaselineComparisonController(reports, tc, analyzer)).build();
-        mvc.perform(post("/api/verdict/compare?project=ignite&pr=42&build=101&sha=" + SHA + "&sourceAt=2000&baseBuild=120")
-            .requestAttr(AuthInterceptor.TOKEN_ATTR, "reader")).andExpect(status().isConflict())
-            .andExpect(jsonPath("$.reason").value("evidence_unavailable"));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new BaselineComparisonController(reports, tc, analyzer,
+            mock(PendingCommits.class), null)).build();
+        String key = "?project=ignite&pr=42&build=101&targetBranch=master&sha=" + SHA;
+        mvc.perform(get("/api/verdict/baseline" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isNotFound());
+        mvc.perform(post("/api/verdict/compare" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isConflict());
+        when(analyzer.openOnTarget(any())).thenReturn(true);
+        reports.ignite(result(102, 3_000, OTHER, false));
+        mvc.perform(post("/api/verdict/compare" + key).requestAttr(AuthInterceptor.TOKEN_ATTR, "reader"))
+            .andExpect(status().isConflict());
+        verifyNoInteractions(tc);
     }
 
     @Test
-    void aLinkStaysWithTheRunAndRevisionEvenAfterAnotherRunOrARestart(@TempDir Path dir) throws Exception {
+    void theLinkOpensTheCurrentReportAndTheApiCanStillIdentifyAnEarlierRunAfterRestart(@TempDir Path dir) throws Exception {
         AnalysisCache cache = new AnalysisCache(CFG, ServiceMapper.get(), reports);
         AnalysisResult first = result(100, 2, SHA, false);
         cache.putResult(100, first);
@@ -137,7 +133,7 @@ class PublicVerdictsTest {
         cache.putResult(100, result(100, 1, SHA, false));
         cache.putResult(102, result(102, 4, OTHER, true));
         assertThat(new VisaService(TC, "https://checker.example").composeMarkdown(42, first))
-            .contains("[full verdict](https://checker.example/ignite?pr=42&build=100&sha=" + SHA + ")");
+            .contains("[current report](https://checker.example/ignite?pr=42)", "RunAll [100](", "/pull/42/commits/" + SHA);
         Path file = dir.resolve(reports.fileName());
         reports.saveTo(file);
         assertThat(Files.readString(file)).doesNotContain("private-", "checkout-secret", "cancelledBy",
@@ -161,18 +157,19 @@ class PublicVerdictsTest {
     }
 
     @Test
-    void theCommitConfirmedByTeamCityOpensTheReportThatHadNoRevision() {
+    void aCommitConfirmedLaterIsAddedToTheCommentAndTheReport() {
         AnalysisResult run = result(100, 1, null, false);
         reports.ignite(run);
         VisaService visas = new VisaService(TC, "https://checker.example", GH, null, null, reports);
 
-        assertThat(visas.composeMarkdown(42, run, null, SHA)).contains("&build=100&sha=" + SHA);
+        assertThat(visas.composeMarkdown(42, run, null, SHA))
+            .contains("/ignite?pr=42)", "/pull/42/commits/" + SHA);
         assertThat(reports.find("ignite", 42, 100L, SHA)).isPresent();
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void thePublishedBaselineSurvivesARetargetAndARestart(boolean publicFirst, @TempDir Path dir) throws Exception {
+    void theGuestReportFollowsTheNewTargetAcrossRestarts(boolean publicFirst, @TempDir Path dir) throws Exception {
         AnalysisResult run = result(101, 2_000, SHA, false).withBaseline("ignite-2.19", List.of(), Set.of(), 1, 80);
         AnalysisResult retargeted = result(101, 3_000, SHA, false).withBaseline("master", List.of(), Set.of(), 1, 88);
         reports.ignite(run);
@@ -188,8 +185,8 @@ class PublicVerdictsTest {
             after.loadFrom(file);
 
         PublicVerdicts.Report saved = after.find("ignite", 42, 101L, SHA).orElseThrow();
-        assertThat(saved.targetBranch()).isEqualTo("ignite-2.19");
-        assertThat(saved.baselineBuildId()).isEqualTo(80);
+        assertThat(saved.targetBranch()).isEqualTo("master");
+        assertThat(saved.baselineBuildId()).isEqualTo(88);
     }
 
     @Test
@@ -199,7 +196,42 @@ class PublicVerdictsTest {
         PublicVerdicts.Report saved = reports.find("ignite", 42, 101L, SHA).orElseThrow();
         assertThat(saved.targetBranch()).isEqualTo("master");
         assertThat(saved.baselineBuildId()).isZero();
-        assertThat(saved.sameVerdict(reports.report("ignite", SHA, 101, run))).isTrue();
+    }
+
+    @Test
+    void theSameRunCannotRevertToAnEarlierBaseEvenIfTheTwoFinishedInTheSameSecond() {
+        var cache = new AnalysisCache(CFG, ServiceMapper.get(), reports);
+        var selected = result(100, 2, SHA, false).withBaseline("master", List.of(), Set.of(), 10, 95);
+        reports.ignite(selected);
+        cache.putResult(100, result(100, 3, SHA, false).withBaseline("master", List.of(), Set.of(), 10, 94));
+        assertThat(cache.peekResult(100)).isEmpty();
+        assertThat(cache.freshResults()).isEmpty();
+        assertThat(cache.chosenBaseline(42, 100, "master")).contains(new TcClient.BaseRun(95, 10));
+        assertThat(cache.chosenBaseline(42, 101, "master")).isEmpty();
+        assertThat(cache.chosenBaseline(42, 100, "ignite-2.19")).isEmpty();
+        reports.ignite(result(100, 4, SHA, false).withBaseline("ignite-2.19", List.of(), Set.of(), 1, 80));
+        assertThat(cache.chosenBaseline(42, 100, "master")).isEmpty();
+    }
+
+    @Test
+    void aNewSuiteRunWithMissingResultsDoesNotLeaveThePreviousVerdictOnTheGuestPage() {
+        reports.ignite(result(100, 2, SHA, false).withBaseline("master", List.of(), Set.of(), 1, 80, "before"));
+        reports.ignite(result(100, 3, SHA, false, 3).withBaseline("master", List.of(), Set.of(), 1, 80, "after"));
+        assertThat(reports.find("ignite", 42, null, null).orElseThrow().incomplete()).isTrue();
+    }
+
+    @Test
+    void aGuestCannotGetAGreenVerdictFromAnOldSnapshotThatCouldMissAReRun(@TempDir Path dir) throws Exception {
+        var file = dir.resolve(reports.fileName());
+        Files.writeString(file, """
+            [{"project":"ignite","pr":42,"buildId":100,"standing":"CLEAN","tcBase":"https://ci2.ignite.apache.org/",
+              "filtered":[],"blockers":[],"onlyMasterFailures":true}]
+            """);
+        reports.loadFrom(file);
+        var saved = reports.find("ignite", 42, null, null).orElseThrow();
+        assertThat(saved.standing()).isEqualTo(Caveats.Standing.UNPROVEN);
+        assertThat(saved.onlyMasterFailures()).isFalse();
+        assertThat(ServiceMapper.get().writeValueAsString(saved)).contains("\"outdatedRules\":true");
     }
 
     @Test
@@ -328,7 +360,7 @@ class PublicVerdictsTest {
         runs.publish(spec, pins, result(100, 2, OTHER, false), null);
         String body = runs.verdictComment(spec, "author", 42, 100, spec.suiteLabel(), pins,
             result(100, 2, OTHER, false), null, ClientVisa.NONE, page, false);
-        assertThat(body).contains("[Full verdict](" + page + "&build=100&sha=" + SHA + ")");
+        assertThat(body).contains("[Current report](" + page + ")", "[build 100](", "/pull/42/commits/" + SHA);
         assertThat(reports.find(key, 42, 100L, SHA)).isPresent();
         assertThat(reports.find(key, 42, 100L, OTHER)).isEmpty();
         assertThat(reports.find("ignite", 42, null, null).orElseThrow().buildId()).isEqualTo(99);
@@ -336,7 +368,8 @@ class PublicVerdictsTest {
         runs.publish(spec, pins, result(101, 3, OTHER, false), ClientVerdict.Rerun.standsIn(102));
         String replacement = runs.verdictComment(spec, "author", 42, 101, spec.suiteLabel(), pins,
             result(101, 3, OTHER, false), ClientVerdict.Rerun.standsIn(102), ClientVisa.NONE, page, false);
-        assertThat(replacement).contains("[Full verdict](" + page + "&build=102&sha=" + SHA + ")");
+        assertThat(replacement)
+            .contains("[Current report](" + page + ")", "[build 102](", "/pull/42/commits/" + SHA);
         assertThat(reports.find(key, 42, 102L, SHA)).isPresent();
         assertThat(reports.find(key, 42, 101L, SHA)).isEmpty();
     }
@@ -442,6 +475,9 @@ class PublicVerdictsTest {
 
         assertThat(saved.blockers())
             .containsExactly(new PublicVerdicts.Item("Cache", 44, "Example.one()", "1 run · no master history"));
+        reports.ignite(run.withTargetBranch("ignite-2.19", List.of(), Set.of()));
+        assertThat(reports.find("ignite", 42, null, null).orElseThrow().blockers())
+            .extracting(PublicVerdicts.Item::reason).containsExactly("1 run · no history on ignite-2.19");
     }
 
     @Test
@@ -486,7 +522,6 @@ class PublicVerdictsTest {
         PublicVerdicts.Report saved = reports.find("ignite", 42, 107L, SHA).orElseThrow();
         assertThat(saved.mixed()).isTrue();
         assertThat(saved.otherCodeRuns()).containsExactly(new RunRef(null, "Control Utility 5", 9426316L, OTHER));
-        assertThat(saved.sameVerdict(reports.report("ignite", SHA, 107, mixed))).isTrue();
     }
 
     private static AnalysisResult result(long build, long at, String sha, boolean live) {

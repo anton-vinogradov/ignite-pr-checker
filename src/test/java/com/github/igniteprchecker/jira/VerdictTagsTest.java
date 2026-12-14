@@ -7,6 +7,7 @@ import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.Doubt;
 import com.github.igniteprchecker.config.TeamcityProperties;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -39,6 +40,17 @@ class VerdictTagsTest {
             .contains("\n\n_1 run: the test ran once on this code and failed; a re-run of its suite confirms or clears it"
                 + " · new test / no master history: master has no runs of the test on this JDK to compare with: a new "
                 + "test, or one master does not run._\n\n_RunAll ");
+    }
+
+    @Test
+    void theTagAndItsExplanationReferToTheReleaseBranchInBothMessages() {
+        AnalysisResult r = result(List.of(test("GridCommandHandlerTest.testCacheIdle", true, "F", 1,
+            Doubt.NO_MASTER_HISTORY)), List.of()).withBaseline("ignite-2.19", List.of(), Set.of(), 1, 80);
+
+        for (String message : List.of(visas.composeMarkdown(PR, r), visas.compose(PR, r))) {
+            assertThat(message).contains("no ignite-2.19 history", "ignite-2.19 has no runs")
+                .doesNotContain("master");
+        }
     }
 
     @Test

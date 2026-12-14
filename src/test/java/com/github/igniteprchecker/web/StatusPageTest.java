@@ -232,7 +232,7 @@ class StatusPageTest {
         assertThat(out.get("second").asText()).contains(history).doesNotStartWith(history);
 
         Set<String> recorded = new HashSet<>();
-        Matcher m = Pattern.compile("(?:get|recorded|occurrencesWithConditions)\\(\"([A-Za-z]+)\"")
+        Matcher m = Pattern.compile("(?:get|recorded|occurrencesWithConditions|suiteBuildsSince)\\(\"([A-Za-z]+)\"")
             .matcher(Files.readString(TC_CLIENT, UTF_8));
         while (m.find())
             recorded.add(m.group(1));

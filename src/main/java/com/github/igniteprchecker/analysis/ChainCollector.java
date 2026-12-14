@@ -209,7 +209,9 @@ public class ChainCollector {
         String chainRevision = revisionOf(build);
         if (chainRevision != null) {
             for (TcModel.Build dep : depBuilds(build)) {
-                if (otherCommit(dep, chainRevision))
+                if (dep.canceledInfo() == null && finishedWithResult(dep)
+                    && (otherCommit(dep, chainRevision) || revisionOf(dep) == null && dep.testOccurrences() != null
+                        && dep.testOccurrences().count() > 0))
                     newerRuns.add(runRef(dep));
             }
         }
@@ -456,9 +458,7 @@ public class ChainCollector {
         if (revs == null || revs.revision() == null || revs.revision().isEmpty())
             return null;
 
-        String version = revs.revision().get(0).version();
-
-        return version == null || version.isBlank() ? null : version;
+        return TcClient.knownRevision(revs.revision().get(0).version());
     }
 
     private static boolean otherCommit(TcModel.Build build, String chainRevision) {
@@ -467,7 +467,7 @@ public class ChainCollector {
             return false;
 
         List<String> versions = revs.revision().stream().map(TcModel.Revision::version)
-            .filter(v -> v != null && !v.isBlank()).toList();
+            .filter(v -> TcClient.knownRevision(v) != null).toList();
 
         return !versions.isEmpty() && versions.stream().noneMatch(chainRevision::equalsIgnoreCase);
     }

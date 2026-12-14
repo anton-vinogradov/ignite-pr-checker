@@ -194,7 +194,7 @@ class RerunFailedCommandTest {
     }
 
     @Test
-    void rerunFailedOnNewerHeadPinsToCurrentHeadAndKeepsRunAllCommitInReplyLink() {
+    void rerunFailedOnNewerHeadPinsToCurrentHeadAndKeepsRunAllCommitInReply() {
         String newerHead = "b".repeat(40);
         when(github.pullState(42)).thenReturn(Optional.of(new GithubClient.PullState("PR", true, false, 0, newerHead)));
         AnalysisResult afterRerun = new AnalysisResult(42, 100, BRANCH, 0, List.of(), List.of(), List.of(),
@@ -213,8 +213,8 @@ class RerunFailedCommandTest {
         assertThat(messages.getAllValues().get(0)).contains("1 of 1 queued", "on `bbbbbbb`");
         assertThat(messages.getAllValues().get(1))
             .contains("No blockers found in a mixed run", "Cache re-ran on bbbbbbb", "ran on aaaaaaa",
-                "&build=100&sha=" + HEAD)
-            .doesNotContain("&sha=" + newerHead);
+                "[current report](", "/ignite?pr=42)", "RunAll [100](", "/pull/42/commits/" + HEAD)
+            .doesNotContain("&build=", "&sha=");
     }
 
     @Test

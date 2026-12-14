@@ -31,13 +31,13 @@ class VisaServiceTest {
         String md = visas.composeMarkdown(42, r);
         assertThat(md)
             .doesNotContain("No blockers")
-            .startsWith("⚠️ **No proven blockers yet, 1 test needs a re-run** · [full verdict](")
+            .startsWith("⚠️ **No proven blockers yet, 1 test needs a re-run** · [current report](")
             .contains("- Calcite SQL 2 · `T.testJoin` — one run of this code")
             .contains("**Next:** re-run Calcite SQL 2.");
 
         assertThat(visas.compose(42, r))
             .doesNotContain("No blockers")
-            .startsWith("(!) *No proven blockers yet, 1 test needs a re-run* — [Ignite PR Checker|")
+            .startsWith("(!) *No proven blockers yet, 1 test needs a re-run* — Ignite PR Checker · [current report for PR ")
             .contains("*Next:* re-run Calcite SQL 2.");
     }
 

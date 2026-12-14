@@ -211,15 +211,19 @@ Sign in to view projects with other settings.
 When an instance first adds guest access, the checker skips old analysis results whose source it cannot verify.
 Verdicts appear as the checker analyses PRs in the background or at a signed-in user's request.
 
-The **full verdict** link in a GitHub comment selects the TeamCity build that the comment describes.
-The link includes the tested SHA when available. If the saved result is missing, the page says so.
-Choose **Open current PR** to see the latest run. Guests can read either link. Account settings and build controls require signing in.
+The **current report** link in a GitHub comment opens the PR's latest verdict. The TeamCity link opens
+the build described in the comment. Older checker links also open the current report.
+Guests can read it. Account settings and build controls require signing in.
 
-A finished Ignite RunAll uses the target branch history available when the PR run ended.
-When you open the report after signing in, the checker uses your CI2 token to look for a newer completed RunAll of that branch.
-If it finds one, you can compare the same PR run with that baseline. The button names the target branch.
-The result appears on the page. Return to the original comparison at any time. The GitHub comment keeps its original verdict.
-Older saved reports can lack the original baseline build number. If TeamCity can no longer reproduce the PR results, the checker keeps showing the saved report.
+Each Ignite RunAll starts with the target branch history available when the PR run finished.
+A suite re-run updates that suite and keeps the selected target run. If a re-run fails before reaching
+a test, its previous failure remains unresolved. The report flags results from different commits as `mixed`.
+
+When you open an Ignite PR after signing in, the checker looks for a newer completed RunAll of its target branch.
+Choose **Compare with the latest run** to update the report for everyone, including guests.
+The checker picks the latest completed target run at the time of your click and uses the current PR suite results.
+If the comparison fails, the previous report stays available. A successful update replaces the previous comparison.
+Existing GitHub comments and JIRA visas stay as posted. Once the PR merges, its comparison stays fixed.
 
 Expand **Not blamed on this PR** to see failures grouped by reason. Each group and suite shows its test count.
 The checker counts each test once per suite, even if it failed repeatedly. Expand a group to see the tests.
@@ -671,7 +675,7 @@ page to switch to Russian, or share a link such as `/ignite?pr=42&lang=ru`.
   in an hour. The rest of those 40 writes stay for the stories of the PR's runs and their verdict comments. When a
   limit is reached, the page says so; press again later.
 - A visa and a PR comment open with the verdict and a link to the checker's page. On projects with guest access,
-  **full verdict** links to that build and commit. The verdict lists the tests and the suites that gave no result.
+  **current report** opens the current PR verdict. The verdict lists the tests and the suites that gave no result.
   In the PR, use **TC** beside a failed test or click the name of a suite that gave
   no result to open its TeamCity run. Without a build ID the name appears as plain text. Suites whose newest master run
   ended with the same kind of problem stand under **same as on master**: they say nothing of the PR. A suite whose

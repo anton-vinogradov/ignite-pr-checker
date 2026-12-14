@@ -32,11 +32,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -57,6 +57,8 @@ class RunsAtMergeTest {
     private static final long CHAIN = 9425992L;
 
     private static final long CHAIN_CU5 = 9425950L;
+
+    private static final long QUEUED_AT = at("20261020T080000+0000");
 
     private static final long RERUN = 9426316L;
 
@@ -103,7 +105,7 @@ class RunsAtMergeTest {
         RunsAtMerge runs = runsAtMerge(merged);
         assertThat(merged.runsDue()).containsExactly(PR);
 
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("running", null), rerunsBuild(), runAll(), chainCu5()));
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(rerun("running", null), rerunsBuild(), runAll(), chainCu5()));
         runs.sweep();
 
         assertThat(merged.verdict(PR).orElseThrow().blockers()).as("while the re-run goes").hasSize(1);
@@ -111,7 +113,7 @@ class RunsAtMergeTest {
         verify(tc, never()).getBuildWithDeps(anyString(), anyLong());
 
         now = at("20261020T103000+0000") * 1000;
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
             runAll(), chainCu5()));
         runs.sweep();
 
@@ -147,7 +149,7 @@ class RunsAtMergeTest {
         });
 
         now = at("20261020T103000+0000") * 1000;
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
             runAll(), chainCu5()));
         runs.sweep();
 
@@ -167,7 +169,7 @@ class RunsAtMergeTest {
             "20261020T130000+0000", "user", HEAD);
         TcModel.Build laterCu5 = build(9426990L, CU5, "Control Utility 5", "finished", "FAILURE",
             "20261020T110000+0000", "20261020T120000+0000", null, HEAD);
-        when(tc.branchBuilds(TOK, PR)).thenReturn(List.of(later, laterCu5,
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(List.of(later, laterCu5,
             rerun("finished", "20261020T102800+0000"), rerunsBuild(), runAll(), chainCu5()));
         when(tc.recentChains(TOK, PR, 3)).thenReturn(List.of(later));
         when(tc.failedBuildsSince(anyString(), anyInt(), anyString())).thenReturn(List.of(laterCu5));
@@ -185,57 +187,10 @@ class RunsAtMergeTest {
         verify(tc, never()).getFailedTests(TOK, 9426990L);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void comparingAMergedReportKeepsOnlyRerunsQueuedByTheMerge(boolean legacy, @TempDir Path dir) {
-        keptAtTheMerge(dir);
-        var later = build(9426990L, CU5, "Control Utility 5", "finished", "FAILURE",
-            "20261020T110000+0000", "20261020T120000+0000", null, HEAD);
-        var builds = List.of(later, rerun("finished", "20261020T102800+0000"), runAll(), chainCu5());
-        var occurrences = List.of(occurrence(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT),
-            occurrence(RERUN, "SUCCESS", HEAD), occurrence(later.id(), "FAILURE", HEAD));
-        when(tc.prBranchRuns(TOK, PR, TEST, CU5)).thenReturn(occurrences);
-        AnalysisResult original = analyzer.verdictAtMerge(TOK, PR, CHAIN, MERGED_AT, Set.of(later.id()), builds,
-            List.of(), "master");
-        assertThat(original.filtered()).extracting(TestVerdict::branchRuns).containsExactly("FP");
-
-        var reports = new PublicVerdicts(mapper, new TeamcityProperties("https://ci2.ignite.apache.org/"),
-            new GithubProperties(null, null, null), ThinClients.defaults(), cfg, null);
-        var saved = reports.report("ignite", RUN_ALL_COMMIT, CHAIN, original);
-        assertThat(saved.mergedAt()).isEqualTo(MERGED_AT);
-        var json = (ObjectNode)mapper.valueToTree(saved);
-        if (legacy)
-            json.remove("mergedAt");
-        var source = mapper.treeToValue(json, PublicVerdicts.Report.class);
-        long cutoff = source.computedAt() / 1000;
-        when(tc.finishedPrBuildsBy(TOK, PR, chainWithCu5(null, 200), cutoff)).thenReturn(builds);
-        when(tc.prBranchRuns(TOK, PR, TEST, CU5, cutoff)).thenReturn(occurrences);
-        when(tc.baseSuiteStatsForBuild(TOK, "master", 9500000L))
-            .thenReturn(new TcClient.MasterSuiteStats(Map.of(CU5, 200), Map.of(), 1));
-        when(github.pullState(PR)).thenReturn(Optional.of(new GithubClient.PullState("merged", false, true,
-            MERGED_AT, HEAD, "master")));
-
-        var pool = Executors.newFixedThreadPool(2);
-        try {
-            var replay = new BlockerAnalyzer(tc, new ChainCollector(tc, baseline), cfg, pool, pool, pool, pool,
-                cache, new RunDeltaStore(mapper), MergedVerdicts.none(), github);
-            AnalysisResult compared = replay.compareBaseline(TOK, source, new TcClient.BaseRun(9500000L, MERGED_AT + 3600),
-                r -> source.sameVerdict(reports.report("ignite", RUN_ALL_COMMIT, CHAIN, r))).orElseThrow();
-            assertThat(compared.mergedAt()).isEqualTo(MERGED_AT);
-            assertThat(compared.baselineBuildId()).isEqualTo(9500000L);
-            assertThat(compared.filtered()).extracting(TestVerdict::branchRuns).containsExactly("FP");
-            if (!legacy)
-                verify(github, never()).pullState(PR);
-        }
-        finally {
-            pool.shutdownNow();
-        }
-    }
-
     @Test
     void aMergeWithNoRunGoingKeepsTheVerdictAsItWas(@TempDir Path dir) throws Exception {
         MergedVerdicts merged = keptAtTheMerge(dir);
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(runAll(), chainCu5()));
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(runAll(), chainCu5()));
 
         runsAtMerge(merged).sweep();
 
@@ -250,7 +205,7 @@ class RunsAtMergeTest {
     @Test
     void aVerdictTeamCityErrorsLeftIncompleteIsTriedAgain(@TempDir Path dir) throws Exception {
         MergedVerdicts merged = keptAtTheMerge(dir);
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), runAll(),
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), runAll(),
             chainCu5()));
         when(tc.prBranchRuns(TOK, PR, TEST, CU5)).thenThrow(new IllegalStateException("502 Bad Gateway"));
         now = at("20261020T103000+0000") * 1000;
@@ -286,7 +241,7 @@ class RunsAtMergeTest {
     @Test
     void aReRunThatEndedAfterTheKeptVerdictButBeforeTheMergeCompletesIt(@TempDir Path dir) {
         MergedVerdicts merged = kept(dir, "20261020T100500+0000", "20261020T100400+0000", keptAtTheMergeBlocker());
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("finished", "20261020T101000+0000"), runAll(),
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(rerun("finished", "20261020T101000+0000"), runAll(),
             chainCu5()));
         now = at("20261020T103000+0000") * 1000;
 
@@ -313,8 +268,13 @@ class RunsAtMergeTest {
             others.add(onOtherPr(9427001L + pr * 10L, pr));
         }
         when(tc.otherBranchRuns(TOK, TEST, CU5)).thenReturn(others);
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(build(RERUN, CU5, "Control Utility 5", "finished", "FAILURE",
-            "20261020T100150+0000", "20261020T102800+0000", "user", HEAD), runAll(), chainCu5()));
+        TcModel.Build failure = build(RERUN, CU5, "Control Utility 5", "finished", "FAILURE",
+            "20261020T100150+0000", "20261020T102800+0000", "user", HEAD);
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(failure, runAll(), chainCu5()));
+        when(tc.failedBuildsSince(TOK, PR, runAll().queuedDate())).thenReturn(List.of(failure));
+        when(tc.getFailedTests(TOK, RERUN)).thenReturn(List.of(new TcModel.TestOccurrence(
+            "build:(id:" + RERUN + "),id:1", "GridCommandHandlerTest.testCacheIdle", "FAILURE",
+            new TcModel.TestRef(TEST), null, null)));
         now = at("20261020T103000+0000") * 1000;
 
         runsAtMerge(merged).sweep();
@@ -327,13 +287,10 @@ class RunsAtMergeTest {
         verify(tc, never()).otherBranchRuns(TOK, TEST, CU5);
     }
 
-    /**
-     * The open PR's verdict computed at 10:45, half an hour after the merge, was kept: it read a re-run queued at
-     * 10:15, after the merge, which passed. Nothing was going at the merge, but the verdict is computed once more
-     * without that run, as the merged code's verdict.
-     */
-    @Test
-    void aRunQueuedAfterTheMergeDoesNotStayInAVerdictKeptAfterIt(@TempDir Path dir) {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"not a date", "20261020T101500+0000"})
+    void aPassWithoutEvidenceItWasQueuedByTheMergeCannotClearABlocker(String queued, @TempDir Path dir) {
         long afterMerge = 9426400L;
         MergedVerdicts merged = kept(dir, "20261020T104500+0000", "20261020T104400+0000", new TestVerdict(TEST,
             "GridCommandHandlerTest.testCacheIdle", CU5, CHAIN_CU5, "Control Utility 5",
@@ -341,8 +298,8 @@ class RunsAtMergeTest {
             "not failing in the last finished run (passed on re-run)", "FP", 0));
         when(tc.prBranchRuns(TOK, PR, TEST, CU5)).thenReturn(List.of(occurrence(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT),
             occurrence(afterMerge, "SUCCESS", HEAD)));
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(build(afterMerge, CU5, "Control Utility 5", "finished",
-            "SUCCESS", "20261020T101500+0000", "20261020T104000+0000", "user", HEAD), runAll(), chainCu5()));
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(build(afterMerge, CU5, "Control Utility 5", "finished",
+            "SUCCESS", queued, "20261020T104000+0000", "user", HEAD), runAll(), chainCu5()));
         now = at("20261020T110000+0000") * 1000;
 
         runsAtMerge(merged).sweep();
@@ -360,7 +317,7 @@ class RunsAtMergeTest {
             "GridCommandHandlerTest.testCacheIdle", CU5, CHAIN_CU5, "Control Utility 5", null, false, false,
             "also failed on the target after merge", "F", 0));
         when(tc.prBranchRuns(TOK, PR, TEST, CU5)).thenReturn(List.of(occurrence(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT)));
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(runAll(), chainCu5()));
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(runAll(), chainCu5()));
         now = at("20261020T110000+0000") * 1000;
 
         assertThat(merged.verdict(PR)).isEmpty();
@@ -379,7 +336,7 @@ class RunsAtMergeTest {
         MergedVerdicts merged = keptAtTheMerge(dir);
         when(tc.getBuildWithDeps(TOK, CHAIN)).thenReturn(chainWithCu5("TC_EXECUTION_TIMEOUT", 10));
         when(tc.getFailedTests(TOK, CHAIN_CU5)).thenReturn(List.of());
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(
             build(9426990L, CU5, "Control Utility 5", "finished", "SUCCESS", "20261020T101500+0000",
                 "20261020T104000+0000", "user", HEAD),
             build(9426300L, "IgniteTests24Java8_Cache1", "Cache 1", "finished", "SUCCESS", "20261020T100100+0000",
@@ -402,7 +359,7 @@ class RunsAtMergeTest {
             "20261020T100150+0000", null, "20261020T102000+0000", null, null,
             new TcModel.BuildType(CU5, "Control Utility 5"), new TcModel.Triggered("user", null), null, null, null,
             revisions(HEAD), new TcModel.TestOccurrences(0, List.of()), new TcModel.CanceledInfo("stopped", null));
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(cancelled, runAll(), chainCu5()));
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(cancelled, runAll(), chainCu5()));
         now = at("20261020T103000+0000") * 1000;
 
         runsAtMerge(merged).sweep();
@@ -422,8 +379,8 @@ class RunsAtMergeTest {
         writeAsTheReleaseBefore(dir, 13600, realNow - 3 * 86_400);
         MergedVerdicts merged = keptAtTheMerge(dir);
         assertThat(merged.runsDue()).containsExactlyInAnyOrder(13600, PR);
-        when(tc.branchBuilds(TOK, 13600)).thenThrow(new IllegalStateException("404 Not Found"));
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
+        when(tc.branchBuilds(TOK, 13600, 0)).thenThrow(new IllegalStateException("404 Not Found"));
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
             runAll(), chainCu5()));
         now = at("20261020T103000+0000") * 1000;
         RunsAtMerge runs = runsAtMerge(merged);
@@ -449,14 +406,14 @@ class RunsAtMergeTest {
             Executors.newFixedThreadPool(2), Executors.newFixedThreadPool(2), Executors.newFixedThreadPool(2),
             Executors.newFixedThreadPool(2), cache, new RunDeltaStore(mapper), merged), mock(RunDeltaStore.class),
             mock(PendingCommits.class), mock(PrHeads.class));
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("running", null), rerunsBuild(), runAll(), chainCu5()));
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(rerun("running", null), rerunsBuild(), runAll(), chainCu5()));
         RunsAtMerge runs = runsAtMerge(merged);
 
         runs.sweep();
         JsonNode going = mapper.valueToTree(page.analyze(PR, TOK).getBody());
 
         now = at("20261020T103000+0000") * 1000;
-        when(tc.branchBuilds(TOK, PR)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
+        when(tc.branchBuilds(TOK, PR, QUEUED_AT)).thenReturn(branch(rerun("finished", "20261020T102800+0000"), rerunsBuild(),
             runAll(), chainCu5()));
         runs.sweep();
         JsonNode done = mapper.valueToTree(page.analyze(PR, TOK).getBody());

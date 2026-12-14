@@ -48,6 +48,44 @@ class MixedRunPageTest {
         assertThat(out.get("primary").asBoolean()).as("the next step").isTrue();
     }
 
+    @Test
+    void aPushAfterARerunUpdatesBothTheCommitLabelAndTheRerunButton() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + MIXED + """
+            const pushed = head => ({ pending: true, headRevision: head, headSha: head.slice(0, 7), builtSha: 'c577b18' });
+            const broken = [{ suite: CU5.suite, suiteName: CU5.suiteName, compileError: true, problems: ['compilation error'] }];
+            page.route('/api/analyze', { body: { ...MIXED, brokenSuites: broken, pushed: pushed(HEAD) } });
+            let finish;
+            page.route('/api/pending', () => new Promise(resolve => { finish = resolve; }));
+            await page.load('?pr=13575');
+            const retryable = () => page.run('failedSuitesOf')(page.run('lastResult'));
+            const before = retryable();
+            page.route('/api/analyze', { body: { ...MIXED, brokenSuites: broken, pushed: pushed('c'.repeat(40)) } });
+            page.route('/api/pending', () => new Promise(() => {}));
+            await page.run('analyze')(13575, true);
+            finish({ body: pushed(HEAD) });
+            await page.settle();
+            report({ before, after: retryable(), line: state().line });
+            """);
+
+        assertThat(out.get("before").size()).isZero();
+        assertThat(out.get("after").toString()).contains("IgniteTests24Java8_ControlUtility5");
+        assertThat(out.get("line").asText()).contains("The PR is now at ccccccc").doesNotContain("9b02561, the PR's head");
+    }
+
+    @Test
+    void aSuiteHeadingOpensTheRerunAndTheFailureRowOpensTheFailedBuild() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + MIXED + """
+            const test = { ...blocker('CacheTest.testKnown', 'occ-1'), blocker: false, suite: CU5.suite,
+                suiteName: CU5.suiteName, suiteBuildId: 9425950, filterReason: 'PASSED_LATER' };
+            page.route('/api/analyze', { body: { ...MIXED, filtered: [test], latestSuiteBuilds: { [CU5.suite]: 9426316 } } });
+            await page.load('?pr=13575');
+            report({ html: page.el('filtered').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).contains("IgniteTests24Java8_ControlUtility5/9426316",
+            "IgniteTests24Java8_ControlUtility5/9425950?buildTab=tests");
+    }
+
     /** Before the page knows the PR's head, and when the head moved past the re-run too. */
     @Test
     void theLineNamesThePrsHeadOnlyOnceItIsKnown() throws Exception {

@@ -8,7 +8,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,27 +37,34 @@ final class TestGroups {
     /** How many methods of a class a group spells out. */
     private static final int METHODS_NAMED = 3;
 
-    /** What a blocker or a test to watch rests on short of proof, tagged as the checker's page tags it. */
-    private static final Map<Doubt, String> TAGS = new EnumMap<>(Map.of(
-        Doubt.ONE_RUN, "1 run",
-        Doubt.NO_MASTER_HISTORY, "new test / no master history",
-        Doubt.UNCHECKED, "unverified"));
-
-    /** What each tag means: the page says it in a tooltip, the PR comment and the visa under their lists. */
-    private static final Map<Doubt, String> MEANS = new EnumMap<>(Map.of(
-        Doubt.ONE_RUN, "the test ran once on this code and failed; a re-run of its suite confirms or clears it",
-        Doubt.NO_MASTER_HISTORY, "master has no runs of the test on this JDK to compare with: a new test, or one "
-            + "master does not run",
-        Doubt.UNCHECKED, "a TeamCity error kept the check of other PRs' runs of the test from being made"));
-
     private final String tcBase;
 
     private final String pageUrl;
 
-    /** {@code tcBase} ends with a slash; {@code pageUrl} is the checker's page of the PR. */
-    TestGroups(String tcBase, String pageUrl) {
+    private final String target;
+
+    /** The branch name has already been escaped for the comment or visa. */
+    TestGroups(String tcBase, String pageUrl, String target) {
         this.tcBase = tcBase;
         this.pageUrl = pageUrl;
+        this.target = target;
+    }
+
+    private static String tag(Doubt d, String target) {
+        return switch (d) {
+            case ONE_RUN -> "1 run";
+            case NO_MASTER_HISTORY -> "new test / no " + target + " history";
+            case UNCHECKED -> "unverified";
+        };
+    }
+
+    private String meaning(Doubt d) {
+        return switch (d) {
+            case ONE_RUN -> "the test ran once on this code and failed; a re-run of its suite confirms or clears it";
+            case NO_MASTER_HISTORY -> target + " has no runs of the test on this JDK to compare with: a new test, or one "
+                + target + " does not run";
+            case UNCHECKED -> "a TeamCity error kept the check of other PRs' runs of the test from being made";
+        };
     }
 
     /** The list in GitHub's markdown, one line per group; {@code why}: each lone test says why it is listed. */
@@ -80,21 +86,21 @@ final class TestGroups {
         }
         if (groups.size() > listed)
             b.append("- … and ").append(more(groups.subList(listed, groups.size())))
-                .append(" on [the checker's page](").append(pageUrl).append(")\n");
+                .append(" · [current report](").append(pageUrl).append(")\n");
         if (listed > SHOWN_MARKDOWN)
             b.append("\n</details>\n");
 
         return b.toString();
     }
 
-    /** The same in JIRA's wiki markup: the first groups, and how many more are on the checker's page. */
+    /** The first groups and a count of the rest, in JIRA wiki markup. */
     String wiki(List<TestVerdict> tests, boolean why) {
         List<Group> groups = group(tests);
         StringBuilder b = new StringBuilder();
         groups.stream().limit(SHOWN_WIKI).forEach(g -> b.append(wikiLine(g, why)));
         if (groups.size() > SHOWN_WIKI)
             b.append("… and ").append(more(groups.subList(SHOWN_WIKI, groups.size())))
-                .append(" on [the checker's page|").append(pageUrl).append("]\n");
+                .append(" · [current report|").append(pageUrl).append("]\n");
 
         return b.toString();
     }
@@ -140,13 +146,13 @@ final class TestGroups {
     }
 
     /** "(1 run; unverified: 2 of 489)": each tag all of the group's tests carry, or how many of them do. */
-    private static String groupTags(Group g) {
+    private String groupTags(Group g) {
         int n = g.tests().size();
         List<String> parts = new ArrayList<>();
         for (Doubt d : Doubt.values()) {
             long k = g.tests().stream().filter(t -> t.doubts().contains(d)).count();
             if (k > 0)
-                parts.add(k == n ? TAGS.get(d) : TAGS.get(d) + ": " + k + " of " + n);
+                parts.add(tag(d, target) + (k == n ? "" : ": " + k + " of " + n));
         }
 
         return parts.isEmpty() ? "" : " (" + String.join("; ", parts) + ")";
@@ -154,14 +160,14 @@ final class TestGroups {
 
     /** What the tags the tests carry mean, in GitHub's markdown; empty when they carry none. */
     String markdownLegend(List<TestVerdict> tests) {
-        List<String> meanings = tagged(tests).stream().map(d -> "**" + TAGS.get(d) + "**: " + MEANS.get(d)).toList();
+        List<String> meanings = tagged(tests).stream().map(d -> "**" + tag(d, target) + "**: " + meaning(d)).toList();
 
         return meanings.isEmpty() ? "" : "<sub>" + String.join(" · ", meanings) + ".</sub>";
     }
 
     /** The same in JIRA's wiki markup. */
     String wikiLegend(List<TestVerdict> tests) {
-        List<String> meanings = tagged(tests).stream().map(d -> TAGS.get(d) + ": " + MEANS.get(d)).toList();
+        List<String> meanings = tagged(tests).stream().map(d -> tag(d, target) + ": " + meaning(d)).toList();
 
         return meanings.isEmpty() ? "" : "_" + String.join(" · ", meanings) + "._";
     }
@@ -223,7 +229,7 @@ final class TestGroups {
      * Why a test is listed, in a few words: how many runs of the code under review it failed, and the tags of what
      * it rests on short of proof. A verdict that rests on one failure is tagged "1 run".
      */
-    static String shortReason(TestVerdict t) {
+    private String shortReason(TestVerdict t) {
         String runs = t.branchRuns() == null ? "" : t.branchRuns();
         String code = t.codeRuns() > 0 && t.codeRuns() < runs.length() ? runs.substring(runs.length() - t.codeRuns())
             : runs;
@@ -235,15 +241,16 @@ final class TestGroups {
             parts.add("failed " + failed + " of " + code.length() + " runs of this code");
         for (Doubt d : Doubt.values()) {
             if (t.doubts().contains(d))
-                parts.add(TAGS.get(d));
+                parts.add(tag(d, target));
         }
 
         return String.join("; ", parts);
     }
 
     /** The tags of what the test rests on short of proof, as the page shows them: "1 run; unverified"; "" for none. */
-    static String tags(TestVerdict t) {
-        return String.join("; ", Arrays.stream(Doubt.values()).filter(t.doubts()::contains).map(TAGS::get).toList());
+    static String tags(TestVerdict t, String branch) {
+        return String.join("; ", Arrays.stream(Doubt.values()).filter(t.doubts()::contains)
+            .map(d -> tag(d, branch)).toList());
     }
 
     /** How many of the tests rest on one failure. */

@@ -66,7 +66,7 @@ class BlockerAnalyzerTest {
         when(tc.prBranchRuns(TOK, 42, 4, "SuiteD")).thenReturn(repeat("FAILURE", 1));
         // 5) clean on master but its last finished run passed (a re-run) -> not reproducible -> filtered.
         when(tc.getBaseBranchHistory(TOK, 5, "SuiteE")).thenReturn(repeat("SUCCESS", 50));
-        when(tc.prBranchRuns(TOK, 42, 5, "SuiteE")).thenReturn(repeat("SUCCESS", 1));
+        when(tc.prBranchRuns(TOK, 42, 5, "SuiteE")).thenReturn(List.of(run("SUCCESS", 205L, "SuiteE", "abc")));
 
         AnalysisResult r = analyzer.analyze(TOK, 42).orElseThrow();
 

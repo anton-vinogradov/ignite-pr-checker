@@ -321,6 +321,38 @@ class PrTestRunsTest {
     }
 
     @Test
+    void theLatestSuiteReplacesPriorResultsEvenForIgnoredAndMissingTests() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        String test = "GridCommandHandlerTest.test";
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(100, 1, test + "One", "SUCCESS", 200, CONTROL),
+            runInBuild(100, 2, test + "Two", "FAILURE", 200, CONTROL),
+            runInBuild(100, 3, test + "Three", "SUCCESS", 200, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(102L), any())).thenReturn(Optional.of(List.of(
+            runInBuild(102, 1, test + "One", "UNKNOWN", 0, CONTROL),
+            runInBuild(102, 2, test + "Two", "UNKNOWN", 0, CONTROL))));
+        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(Map.of(CONTROL, List.of(101L, 102L)), Set.of()));
+
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).singleElement().satisfies(c -> assertThat(c.runs())
+            .extracting(PrTests.Run::testId, PrTests.Run::status, PrTests.Run::suiteBuildId)
+            .containsExactly(tuple(1L, "UNKNOWN", 102L), tuple(2L, "UNKNOWN", 102L)));
+    }
+
+    @Test
+    void aRerunThatDidNotReachThisClassDoesNotShowItsOldPass() {
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "modified")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
+            runInBuild(100, 1, "GridCommandHandlerTest.test", "SUCCESS", 200, CONTROL))));
+        when(tc.testRunsOfClasses(eq(TOK), eq(101L), any())).thenReturn(Optional.of(List.of()));
+        cache.putChainReruns(CHAIN, new AnalysisCache.ChainReruns(Map.of(CONTROL, List.of(101L)), Set.of()));
+
+        assertThat(prTests.of(TOK, PR, CHAIN, false).classes()).singleElement()
+            .satisfies(c -> assertThat(c.runs()).isEmpty());
+    }
+
+    @Test
     void sameCommitRerunOfUnrelatedCompletedSuiteIsNotQueried() {
         when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(GAP, "added")));
         when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of(
@@ -417,7 +449,30 @@ class PrTestRunsTest {
     }
 
     @Test
+    void aNewHeadInvalidatesTheFileListEvenBeforeAnotherRun() {
+        cache.putResult(CHAIN, cachedVerdict("same-runs"));
+        when(github.listedHead(eq(PR), anyLong())).thenReturn("a".repeat(40), "b".repeat(40));
+        when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(GAP, "added")))
+            .thenReturn(List.of(new GithubClient.PrFile(HANDLER, "added")));
+        when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of()));
+
+        assertThat(prTests.of(TOK, PR, CHAIN, false).classes()).extracting(PrTests.TestClass::path).containsExactly(GAP);
+        assertThat(prTests.of(TOK, PR, CHAIN, false).classes()).extracting(PrTests.TestClass::path).containsExactly(HANDLER);
+    }
+
+    private static AnalysisResult cachedVerdict(String evidence) {
+        return new AnalysisResult(PR, CHAIN, "pull/" + PR + "/head", 1, List.of(), List.of(), List.of(),
+            List.of(), List.of(), 1, 0, false, 0, false, 0, 0, 0, 1, 0)
+            .withBaseline("master", List.of(), Set.of(), 0, 0, evidence);
+    }
+
+    @Test
     void testClassAddedAfterRunAllIsPickedUpFromNewerCommitSuiteRerun() {
+        cache.putResult(CHAIN, cachedVerdict("before"));
+        when(github.prTestFiles(PR)).thenReturn(List.of());
+        assertThat(prTests.of(TOK, PR, CHAIN, false).classes()).isEmpty();
+
+        cache.putResult(CHAIN, cachedVerdict("after"));
         when(github.prTestFiles(PR)).thenReturn(List.of(new GithubClient.PrFile(HANDLER, "added")));
         when(tc.testRunsOfClasses(eq(TOK), eq(CHAIN), any())).thenReturn(Optional.of(List.of()));
         when(tc.testRunsOfClasses(eq(TOK), eq(9566000L), any())).thenReturn(Optional.of(List.of(

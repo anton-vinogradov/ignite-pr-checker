@@ -17,7 +17,7 @@ class PrCheckStatusPageTest {
             report({ earlier, current: page.el('prCheckNext').textContent, headline: page.el('prCheckHeadline').textContent });
             """);
 
-        assertThat(out.path("earlier").asText()).isEqualTo("The result below is from the previous RunAll #9001.");
+        assertThat(out.path("earlier").asText()).isEqualTo("Preliminary results based on RunAll #9001 and the latest suite runs.");
         assertThat(out.path("current").asText()).isEqualTo("The result below is preliminary.");
         assertThat(out.path("headline").asText()).isEqualTo("RunAll #9120 is running");
     }
@@ -42,7 +42,7 @@ class PrCheckStatusPageTest {
             """);
 
         assertThat(out.path("wasClean").asText()).contains("don't need to fix");
-        assertThat(out.at("/before/scope").asText()).isEqualTo("Previous result · RunAll #9001");
+        assertThat(out.at("/before/scope").asText()).isEqualTo("Based on RunAll #9001");
         assertThat(out.at("/before/line").asText()).isEqualTo("Wait for the updated verdict.");
         assertThat(out.at("/before/previous").asBoolean()).isTrue();
         assertThat(out.path("after").asText()).contains("don't need to fix");
@@ -103,7 +103,7 @@ class PrCheckStatusPageTest {
                 pendingText: page.el('pending').textContent,
                 rerunShown: !page.el('pendingRerun').classList.contains('hidden')
             };
-            const foldedBlocker = Object.assign(blocker('CacheTest.testNewBreak', 'occ-2'), { suiteBuildId: 9125 });
+            const foldedBlocker = Object.assign(blocker('CacheTest.testNewBreak', 'occ-2'), { suiteBuildId: 9100 });
             page.route('/api/analyze', { body: verdict({ buildId: 9001, live: true, liveBuildId: 9120,
                 blockers: [foldedBlocker], standing: 'BLOCKERS' }) });
             page.route('/api/runs', { body: [{ buildId: 9120, state: 'running', runAll: true, mine: true }] });
@@ -122,8 +122,8 @@ class PrCheckStatusPageTest {
         assertThat(out.at("/staleLive/pendingShown").asBoolean()).isTrue();
         assertThat(out.at("/staleLive/pendingText").asText()).contains("RunAll #9001 is still testing older code.");
         assertThat(out.at("/staleLive/rerunShown").asBoolean()).isTrue();
-        assertThat(out.at("/folded/scope").asText()).isEqualTo("Preliminary result · RunAll #9001 + #9120");
-        assertThat(out.at("/folded/next").asText()).contains("Includes failures already seen in RunAll #9120");
+        assertThat(out.at("/folded/scope").asText()).isEqualTo("Based on RunAll #9001");
+        assertThat(out.at("/folded/next").asText()).contains("Preliminary results based on RunAll #9001 and the latest suite runs.");
         assertThat(out.at("/folded/hasBlockers").asBoolean()).isTrue();
     }
 
