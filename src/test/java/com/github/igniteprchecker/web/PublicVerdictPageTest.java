@@ -484,7 +484,10 @@ class PublicVerdictPageTest {
         String catalog = Files.readString(Path.of("src/main/resources/static/ru.json"));
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT
             + "page.route('/ru.json', { body: " + catalog + " });\n" + """
-            saved.filtered = [{ name: 'Test A', reason: 'MASTER_FAILING' }, { name: 'Test B', reason: 'PASSED_LATER' }];
+            saved.filtered = [
+                { name: 'Test A', reason: 'MASTER_FAILING' }, { name: 'Test B', reason: 'PASSED_LATER' },
+                { name: 'QueryTest.executionError', reason: 'CLASS_RECOVERED', suiteName: 'Queries 3', suiteBuildId: 9004 }
+            ];
             page.route('/api/public/verdict', { body: { ...saved, mixed: true, interrupted: true, incomplete: true } });
             await page.load('/ignite?pr=13575&lang=ru');
             report({ text: page.text('publicVerdict'), list: page.el('publicPrList').innerHTML });
@@ -492,8 +495,8 @@ class PublicVerdictPageTest {
 
         assertThat(out.get("text").asText()).contains("Найдены блокеры", "Битые сьюты", "ошибка компиляции",
             "Прогон прервали", "с разных коммитов", "Вердикт сохранён", "Вердикт предварительный.",
-            "Не вменено этому PR (2)", "Стабильно падали на master (1)", "Прошли в более позднем прогоне (1)",
-            "на момент анализа");
+            "Не вменено этому PR (3)", "Стабильно падали на master (1)", "Прошли в более позднем прогоне (1)",
+            "Класс прошёл при повторе (1)", "на момент анализа");
         assertThat(out.get("list").asText()).contains("/ignite?pr=13461&amp;lang=ru");
     }
 

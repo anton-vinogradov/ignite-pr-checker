@@ -42,7 +42,7 @@ public record TestVerdict(
      * deploy would show a stale verdict, or report the rule change as "new blockers since your last
      * run". Snapshot stores drop what does not match.
      */
-    public static final int RULES = 15;
+    public static final int RULES = 16;
 
     public static final String NO_CONFIRMED_PASS = "No confirmed pass in the latest suite run";
 
@@ -65,7 +65,7 @@ public record TestVerdict(
 
     /** Only these categories can appear in the public report. Detailed reasons can include agent paths. */
     public enum FilterReason {
-        MASTER_FLAKY, MASTER_FAILING, MASTER_FAILURE, BRANCH_FLAKY, OTHER_PRS, PASSED_LATER
+        MASTER_FLAKY, MASTER_FAILING, MASTER_FAILURE, BRANCH_FLAKY, OTHER_PRS, PASSED_LATER, CLASS_RECOVERED
     }
 
     /**

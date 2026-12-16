@@ -81,7 +81,9 @@ class RussianPageTest {
                 filtered: [flaky('A.b', 'pre-existing: fails 1/4 on master on JDK 17', 'occ-4'),
                     flaky('A.c', 'flaky on branch: failed only the latest of 2 runs on commit 3fdf446 (an earlier run '
                         + 'on the same code passed)', 'occ-5'),
-                    flaky('A.d', 'not failing in the last finished run (passed on re-run)', 'occ-6')],
+                    flaky('A.d', 'not failing in the last finished run (passed on re-run)', 'occ-6'),
+                    { ...blocker('QueryTest.executionError', 'occ-8'), testId: '8', blocker: false, branchRuns: 'F',
+                        codeRuns: 1, filterReason: 'CLASS_RECOVERED', reason: 'Class passed on re-run' }],
                 unverified: [flaky('A.e', 'could not verify (TeamCity error: 502 Bad Gateway)', 'occ-7')],
                 shrunkSuites: [{ suite: 'IgniteTests24Java8_Basic', suiteBuildId: 9100, suiteName: 'Basic 1',
                     tests: 30, baseline: 60, dropPct: 50 }] }) });
@@ -116,7 +118,7 @@ class RussianPageTest {
         JsonNode texts = out.get("texts");
         assertThat(untranslated(texts, out.get("html").asText())).isEmpty();
         assertThat(texts.get("verdictText").asText()).isEqualTo("2 блокера в 2 сьютах, из них 1 на 1 прогоне");
-        assertThat(texts.get("filteredCount").asText()).isEqualTo("(1 сьюта, 3 теста)");
+        assertThat(texts.get("filteredCount").asText()).isEqualTo("(1 сьюта, 4 теста)");
         assertThat(out.get("verdict").asText()).isEqualTo("<p>Прогон проверил PR лишь частично.</p>"
             + "<ul class=\"verdict-reasons\"><li>у 64 сьют нет надёжного результата (60× сбой ci2: артефакты недоступны; "
             + "2× ненулевой код выхода; таймаут выполнения; …)</li>"
@@ -126,7 +128,8 @@ class RussianPageTest {
         assertThat(texts.get("steps").asText())
             .contains("Автоповтор", "волна 1 из 2 · выполняется — 1, в очереди — 1 · осталось ~20\u00a0мин");
         assertThat(texts.get("stepPanel").asText()).startsWith("Автоповтор в TeamCity:").contains("запустил bob");
-        assertThat(texts.get("filtered").asText()).contains("было и раньше: падает 1/4 на master на JDK 17",
+        assertThat(texts.get("filtered").asText()).contains("Класс прошёл при повторе",
+            "было и раньше: падает 1/4 на master на JDK 17",
             "флаки на ветке: упал только в последнем из 2 прогонов на коммите 3fdf446 (более ранний прогон на том же "
                 + "коде прошёл)");
         assertThat(out.get("lang").asText()).isEqualTo("ru");
