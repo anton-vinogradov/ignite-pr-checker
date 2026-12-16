@@ -111,6 +111,29 @@ class GithubLinkTest {
     private final GithubLinkController links = new GithubLinkController(github, standing,
         new AuthInterceptor(codec, warmer, mock(UserDirectory.class), logins, standing), PROJECTS, tc, warmer, now::get);
 
+    @Test
+    void theStarBelongsOnlyToTheAccountProvedByThisSession() {
+        GithubClient stats = mock(GithubClient.class);
+        var guest = new GithubClient.Star(6, null, false);
+        var starred = new GithubClient.Star(6, true, false);
+        when(stats.star(0)).thenReturn(guest);
+        when(stats.star(4242)).thenReturn(starred);
+        var controller = new GithubLinkController(stats, standing,
+            new AuthInterceptor(codec, warmer, mock(UserDirectory.class), logins, standing), PROJECTS);
+        var alice = browserOf("alice", "tc-alice");
+        assertThat(standing.linkGhLogin("alice", "tc-alice", new GithubClient.GhUser("Alice-V", 4242)))
+            .isEqualTo("ok");
+
+        var anonymous = new MockHttpServletRequest();
+        anonymous.addParameter("id", "4242");
+        assertThat(controller.star(anonymous)).isEqualTo(guest);
+        assertThat(controller.star(browserOf("bob", "tc-bob"))).isEqualTo(guest);
+        assertThat(controller.star(alice)).isEqualTo(starred);
+
+        standing.unlinkGhLogin("alice");
+        assertThat(controller.star(alice)).isEqualTo(guest);
+    }
+
     /**
      * Given settings opened from a project's home or PR, when its Link GitHub request reaches the real controller
      * and GitHub returns, then settings retain the same project and PR.

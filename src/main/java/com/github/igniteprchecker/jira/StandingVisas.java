@@ -2743,6 +2743,13 @@ public class StandingVisas implements SnapshotCache {
         return e != null && e.ghLoginProven() ? e.ghLogin() : null;
     }
 
+    /** Only a verified numeric ID can identify the account after a GitHub login is renamed or reused. */
+    public long provenGhId(String username) {
+        Enrollment e = enrolled.get(username);
+
+        return e != null && e.ghLoginProven() && e.ghAccount().id() != null ? e.ghAccount().id() : 0;
+    }
+
     /**
      * Posts the visa of a run of a thin client's suite, {@code buildId}, that {@code username} started with
      * a {@code /run-all} in PR {@code pr} of {@code repo}, or on the checker's page of the PR: their "Visa my runs in

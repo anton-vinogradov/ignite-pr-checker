@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -1396,6 +1397,15 @@ public class GithubClient implements SnapshotCache {
 
     private volatile int starCount = -1;
 
+    private final Map<Long, ProfileStar> profileStars = new HashMap<>();
+
+    /** A slow profile must not delay the check of the bot's token or the shared project stats. */
+    private final ExecutorService profileFetch = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "github-profile-star");
+        t.setDaemon(true);
+        return t;
+    });
+
     private volatile String releaseTag;
 
     private volatile long releaseTs;
@@ -1842,6 +1852,88 @@ public class GithubClient implements SnapshotCache {
         return starCount;
     }
 
+    /** Null means we cannot tell. Only a confirmed false invites the user to star the checker. */
+    public record Star(int starCount, Boolean starred, boolean pending) {
+    }
+
+    private record ProfileStar(Boolean starred, long expires) {
+        static final ProfileStar PENDING = new ProfileStar(null, Long.MAX_VALUE);
+    }
+
+    /** The caller supplies only the verified account ID of the current session, or zero for a guest. */
+    public Star star(long userId) {
+        refreshOwnStats();
+        ProfileStar profile = userId > 0 && props.token() != null ? profileStar(userId) : null;
+
+        boolean pending = profile == ProfileStar.PENDING || ownStatsFetching.get();
+
+        return new Star(starCount, profile == null ? null : profile.starred(), pending);
+    }
+
+    private ProfileStar profileStar(long userId) {
+        synchronized (profileStars) {
+            long now = System.currentTimeMillis();
+            profileStars.values().removeIf(p -> p.expires() <= now);
+            ProfileStar known = profileStars.get(userId);
+            if (known != null || profileStars.size() >= 256)
+                return known;
+
+            profileStars.put(userId, ProfileStar.PENDING);
+            profileFetch.execute(() -> {
+                Boolean starred = null;
+                try {
+                    starred = checkStar(userId);
+                }
+                catch (RuntimeException ignored) {
+                    // A private or unavailable profile leaves the link neutral for this minute.
+                }
+                finally {
+                    synchronized (profileStars) {
+                        profileStars.put(userId, new ProfileStar(starred, System.currentTimeMillis() + 60_000));
+                    }
+                }
+            });
+            return ProfileStar.PENDING;
+        }
+    }
+
+    /**
+     * Read the profile by immutable ID. Listing this repo's stargazers would require giving the bot
+     * write access to the project that publishes the checker. Never follow URLs from a Link header.
+     */
+    Boolean checkStar(long userId) {
+        // Look at the newest stars first. Stop after 300 projects even on very large profiles.
+        for (int page = 1; page <= 3; page++) {
+            Quota q = appQuota();
+            if (appAccount.refused() || q != null && !q.spare(System.currentTimeMillis()))
+                return null;
+
+            String url = props.apiUrl() + "/user/" + userId + "/starred?sort=created&direction=desc&per_page=100&page="
+                + page;
+            ResponseEntity<StarredRepo[]> result = recorded("profileStar", () ->
+                appGet(url).toEntity(StarredRepo[].class));
+            StarredRepo[] repos = result.getBody();
+            if (result.getStatusCode().value() != 200 || repos == null)
+                return null;
+
+            for (StarredRepo repo : repos) {
+                if (repo == null || repo.fullName() == null || repo.fullName().isBlank())
+                    return null;
+                if (SELF_REPO.equalsIgnoreCase(repo.fullName()))
+                    return true;
+            }
+
+            if (result.getHeaders().getOrEmpty(HttpHeaders.LINK).stream().noneMatch(h -> h.contains("rel=\"next\"")))
+                return false;
+        }
+
+        return null;
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record StarredRepo(@JsonProperty("full_name") String fullName) {
+    }
+
     /** GitHub API core rate limit for our IP/token: {@code {remaining, limit, reset}}, the same way as the stars;
      *  empty until the first fetch. */
     public Map<String, Object> rateLimit() {
@@ -1861,6 +1953,10 @@ public class GithubClient implements SnapshotCache {
 
     /** The app token's hourly calls: {@code remaining} of {@code limit} are left until {@code resetEpochSec}. */
     public record Quota(int remaining, int limit, long resetEpochSec) {
+        /** Reserve the last fifth of the token's hourly calls for PR commands, comments and visas. */
+        public boolean spare(long nowMs) {
+            return nowMs / 1000 >= resetEpochSec || remaining >= limit / 5;
+        }
     }
 
     /** Notes what GitHub's answer to a call under the app token says of its hourly calls. */
@@ -1926,6 +2022,7 @@ public class GithubClient implements SnapshotCache {
     @PreDestroy
     void stopOwnStatsFetch() {
         ownStatsFetch.shutdown();
+        profileFetch.shutdown();
     }
 
     private void fetchStars() {

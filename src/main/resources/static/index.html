@@ -444,12 +444,12 @@
                 title="Release notes: what changes for users">what's new</a>
             <button id="reloadPill" class="update-btn hidden" type="button"
                 title="This page's code was updated by a deploy — reload to get the new UI">UI updated — reload</button>
-            <a class="star-btn" href="https://github.com/anton-vinogradov/ignite-pr-checker"
-               target="_self" rel="noopener" title="Star this project on GitHub">
-                <svg class="star-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                    <path d="M8 12.472l-4.702 2.833 1.248-5.351L.42 6.354l5.472-.464L8 .833l2.108 5.057 5.472.464-4.126 3.6 1.248 5.351z"/>
+            <a id="starLink" class="star-btn" href="https://github.com/anton-vinogradov/ignite-pr-checker"
+               target="_blank" rel="noopener" title="Ignite PR Checker on GitHub" aria-label="Ignite PR Checker on GitHub">
+                <svg class="star-ico" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+                    <path d="M12 2.2l3.05 6.28 6.95 1-5.03 4.9 1.18 6.91L12 18.04l-6.15 3.25 1.18-6.91L2 9.48l6.95-1z"/>
                 </svg>
-                <span>Star</span>
+                <span id="starLabel"></span>
                 <span id="starCount" class="star-count"></span>
             </a>
             <select id="theme-toggle" class="theme-sel" title="Theme" aria-label="Theme">

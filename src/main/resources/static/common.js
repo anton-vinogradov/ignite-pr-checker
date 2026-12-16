@@ -454,6 +454,63 @@ async function copyDetails(btn, idle = 'copy') {
     await copyText(pre.dataset.raw || pre.textContent, btn, idle, 1500);
 }
 
+// The count is public. Only a confirmed answer for this account can fill the star or invite a click.
+function wireProjectStar() {
+    const link = $('starLink'), count = $('starCount');
+    if (!link) return () => {}; // the HTML may predate a deploy
+    let round = 0, afterVisit;
+
+    function paint(starred) {
+        link.classList.toggle('starred', starred === true);
+        $('starLabel').textContent = starred === false ? T('Star on GitHub') : '';
+        link.title = starred === true ? T('Thanks for starring Ignite PR Checker on GitHub!')
+            : starred === false ? T('Open the project on GitHub and click Star') : T('Ignite PR Checker on GitHub');
+        link.setAttribute('aria-label', ($('starLabel').textContent || link.title)
+            + (count.textContent ? ' · ' + count.textContent : ''));
+    }
+
+    const delays = [2000, 5000, 20000];
+    async function read(attempt = 0) {
+        const request = ++round;
+        let data;
+        try {
+            const r = await fetch('/api/github/star', { cache: 'no-store' });
+            if (r.ok) data = await r.json();
+        } catch { /* keep the count and fall back to the neutral link */ }
+        await languageReady;
+        if (request !== round) return;
+        if (Number.isSafeInteger(data?.starCount) && data.starCount >= 0) count.textContent = num(data.starCount);
+        // The last answer may still predate the visit to GitHub. Avoid asking twice.
+        paint(afterVisit && data?.starred === false ? null : data?.starred);
+        if (data?.pending && attempt < delays.length) setTimeout(() => {
+            if (request === round && !document.hidden) read(attempt + 1);
+        }, delays[attempt]);
+    }
+
+    // The checker caches GitHub's answer for a minute. A quick visit may end before the cache expires.
+    function checkAfterVisit() {
+        clearTimeout(afterVisit);
+        afterVisit = setTimeout(() => {
+            if (document.hidden) return;
+            afterVisit = null;
+            read();
+        }, 65000);
+    }
+    link.onclick = checkAfterVisit;
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) return;
+        if (afterVisit) checkAfterVisit();
+        read();
+    });
+    read();
+    return () => {
+        clearTimeout(afterVisit);
+        afterVisit = null;
+        paint(null);
+        read();
+    };
+}
+
 // A long-lived tab can't hot-swap its own code: when a deploy changes this page, offer a reload.
 function watchForDeploy() {
     let baseline = null;
