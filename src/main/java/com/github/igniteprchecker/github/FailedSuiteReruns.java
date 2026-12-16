@@ -216,8 +216,15 @@ class FailedSuiteReruns {
             new Batch(pr, result.buildId(), targetSha, List.copyOf(queued), suites));
     }
 
+    /** Only a current verdict can replace the RunAll comment. Other outcomes go to the command author alone. */
+    record Outcome(String text, AnalysisResult verdict, String starter) {
+        static Outcome notice(String text) {
+            return new Outcome(text, null, null);
+        }
+    }
+
     /** Empty until every accepted build has ended and a computation started after the last finish. */
-    Optional<String> finish(String token, Batch batch, boolean showSettingsHint) {
+    Optional<Outcome> finish(String token, Batch batch, boolean showSettingsHint) {
         if (tracker.active().stream().anyMatch(b -> batch.builds().contains(b.buildId())))
             return Optional.empty();
 
@@ -246,10 +253,11 @@ class FailedSuiteReruns {
 
         String label = "`/rerun-failed` for RunAll " + batch.run() + " on `" + batch.sha().substring(0, 7) + "`";
         if (missing > 0)
-            return Optional.of(label + " ended. I couldn’t verify " + missing + " of " + batch.builds().size()
-                + " results on this commit. A build may have been cancelled or removed.");
+            return Optional.of(Outcome.notice(label + " ended. I couldn’t verify " + missing + " of " + batch.builds().size()
+                + " results on this commit. A build may have been cancelled or removed."));
         GithubClient.PullState pull = github.pullState(pr).orElseThrow();
-        String superseded = label + " finished. The PR or its RunAll changed, so these results are no longer current.";
+        Outcome superseded = Outcome.notice(label
+            + " finished. The PR or its RunAll changed, so these results are no longer current.");
         Set<String> active = active(token, pr);
         if (!pull.open() || !batch.sha().equalsIgnoreCase(pull.head()) || !latest(token, pr, batch.run())
             || active.contains(runAll))
@@ -280,13 +288,16 @@ class FailedSuiteReruns {
         }
         incompleteTries.remove(batch.run());
         Set<String> now = active(token, pr);
-        if (!latest(token, pr, batch.run()) || now.contains(runAll)
+        TcModel.Build chain = tc.findRunAllBuildForPr(token, pr).orElse(null);
+        if (chain == null || chain.id() != batch.run() || now.contains(runAll)
             || !matchesForReply(result, pr, batch.run(), batch.sha(), github.pullState(pr).orElseThrow()))
             return Optional.of(superseded);
         if (batch.suites().stream().anyMatch(now::contains))
             return Optional.empty();
 
-        return Optional.of(visas.composeMarkdown(pr, result, null, result.revision(), showSettingsHint)
-            + "\n\n_Updated after `/rerun-failed`._");
+        String text = visas.composeMarkdown(pr, result, null, result.revision(), showSettingsHint)
+            + "\n\n_Updated after `/rerun-failed`._";
+
+        return Optional.of(new Outcome(text, result, TcClient.starter(chain)));
     }
 }

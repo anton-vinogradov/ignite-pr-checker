@@ -738,8 +738,9 @@ For an Ignite PR, the checker reads the target branch from GitHub and shows it b
   compile can be retried. If more than 30 suites qualify, `/rerun-failed` queues none. It skips suites already queued
   or running.
 - Like `/run-all`, `/rerun-failed` uses your TeamCity account. It queues suites at the top if your permissions allow
-  it. The checker replies with the number queued. After the re-runs, it mentions you in a new comment with the
-  updated verdict. If a re-run was cancelled or the results are out of date, the comment says so.
+  it. The checker replies with the number queued. When the re-runs finish, it updates the RunAll verdict in place
+  and mentions you in a new comment with a link to it. If there is no verdict comment yet, it posts the verdict
+  and mentions you there. If a re-run was cancelled or the results are out of date, the comment says so.
 - For `/run-all`, 🚀 means accepted, 😕 refused. Then a comment of the app account, which mentions you, tells the
   story of the run. It shows the queued build, then an estimate like `⏱ Queued — expected to finish ≈ 21:05 MSK`.
   Each change in ⚙ sends your browser's time zone. Until then, the checker uses UTC. It updates the comment when
