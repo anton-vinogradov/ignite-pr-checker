@@ -1,4 +1,5 @@
 watchForDeploy();
+if (typeof wireProjectStar === 'function') wireProjectStar();
 const languageLearned = learnLanguage();
 
 function fmtDur(s) {

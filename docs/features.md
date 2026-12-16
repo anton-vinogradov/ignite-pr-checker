@@ -5,6 +5,16 @@
 What Ignite PR Checker can do, screen by screen. The screenshots use the Dark theme; the selector in the top bar
 has four themes: Light, Dark, JetBrains and Terminal.
 
+The number beside the star in the top bar is the project's total. If you linked GitHub, a yellow star means
+you already starred the checker. To give it a star, choose **Star on GitHub**, then click **Star** in the new tab.
+It can take about a minute for the change to appear.
+
+The checker looks at up to 300 projects you most recently starred. It keeps only the answer for this project.
+Guests and users without a linked account see an outline and the total. The same neutral link appears if GitHub
+is unavailable or the checker cannot find the project in an incomplete list.
+
+![The checker invites you to star the project, shows a yellow star once you have, or shows just the total when it cannot tell](img/project-star.png)
+
 ## Verdict glossary
 
 Every label the checker puts on a PR, a suite or a test: what it means and what to do. The **?** buttons in verdict

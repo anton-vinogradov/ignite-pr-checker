@@ -34,6 +34,115 @@ class TopBarPageTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"index.html", "master.html", "status.html"})
+    void onlyAConfirmedMissingStarInvitesTheUserToStarTheProject(String pageName) throws Exception {
+        JsonNode out = PageScript.run(pageName, PageScript.SIGNED_IN + """
+            const link = page.el('starLink');
+            const state = () => [link.classList.contains('starred'), page.text('starLabel'), page.text('starCount')];
+            page.route('/api/github/star', { body: { starred: false, starCount: 0 } });
+            await page.load();
+            report({ invite: state(), href: link.getAttribute('href'), target: link.getAttribute('target') });
+            await page.setHidden(true);
+            page.route('/api/github/star', { body: { starred: true, starCount: 1 } });
+            await page.setHidden(false);
+            report({ thanked: state(), tooltip: link.title });
+            await page.setHidden(true);
+            page.route('/api/github/star', { status: 503 });
+            await page.setHidden(false);
+            report({ unavailable: state(), neutral: link.title });
+            """);
+
+        assertThat(out.get("href").asText()).isEqualTo("https://github.com/anton-vinogradov/ignite-pr-checker");
+        assertThat(out.get("target").asText()).isEqualTo("_blank");
+        assertThat(out.get("invite").toString()).isEqualTo("[false,\"Star on GitHub\",\"0\"]");
+        assertThat(out.get("thanked").toString()).isEqualTo("[true,\"\",\"1\"]");
+        assertThat(out.get("tooltip").asText()).contains("Thanks for starring");
+        assertThat(out.get("unavailable").toString()).isEqualTo("[false,\"\",\"1\"]");
+        assertThat(out.get("neutral").asText()).isEqualTo("Ignite PR Checker on GitHub");
+    }
+
+    @Test
+    void aQuickVisitToGithubPicksUpTheNewStarAfterTheCacheRefreshes() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN
+            + "page.route('/ru.json', { body: " + read("ru.json") + " });\n" + """
+            page.route('/api/me', { body: { username: 'alice', lang: 'ru', githubLinked: true } });
+            page.route('/api/github/star', { body: { starred: false, starCount: 6 } });
+            await page.load();
+            const link = page.el('starLink');
+            report({ offer: page.text('starLabel') });
+            link.onclick();
+            await page.setHidden(true);
+            await page.setHidden(false);
+            report({ afterVisit: page.text('starLabel') });
+            page.route('/api/github/star', { body: { pending: true, starred: null, starCount: 6 } });
+            await page.tick(65000);
+            report({ waiting: page.text('starLabel') });
+            await page.tick(7000);
+            page.route('/api/github/star', { body: { starred: true, starCount: 7, pending: true } });
+            await page.tick(20000);
+            const reads = page.fetches('/api/github/star').length;
+            await page.tick(60000);
+            report({ thanks: link.title, count: page.text('starCount'),
+                stopped: reads === page.fetches('/api/github/star').length });
+            """);
+
+        assertThat(out.get("offer").asText()).isEqualTo("Оценить на GitHub");
+        assertThat(out.get("afterVisit").asText()).isEmpty();
+        assertThat(out.get("waiting").asText()).isEmpty();
+        assertThat(out.get("thanks").asText()).isEqualTo("Ты уже поставил звезду на GitHub. Спасибо!");
+        assertThat(out.get("count").asText()).isEqualTo("7");
+        assertThat(out.get("stopped").asBoolean()).isTrue();
+    }
+
+    @Test
+    void loggingInAndOutChangesTheStarWithoutReloadingThePage() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/me', { status: 401 });
+            page.route('/api/github/star', { body: { starred: null, starCount: 6 } });
+            await page.load();
+            const filled = () => page.el('starLink').classList.contains('starred');
+            report({ guest: page.text('starLabel') });
+            page.route('/api/login', { body: { username: 'alice', githubLinked: true } }, 'POST');
+            page.route('/api/github/star', { body: { starred: true, starCount: 6 } });
+            page.el('token').value = 'login';
+            await page.el('loginBtn').onclick();
+            await page.settle();
+            report({ signedIn: filled() });
+            page.route('/api/github/star', { body: { starred: null, starCount: 6 } });
+            await page.el('logout').onclick();
+            await page.settle();
+            report({ signedOut: filled(), count: page.text('starCount') });
+            """);
+
+        assertThat(out.get("guest").asText()).isEmpty();
+        assertThat(out.get("signedIn").asBoolean()).isTrue();
+        assertThat(out.get("signedOut").asBoolean()).isFalse();
+        assertThat(out.get("count").asText()).isEqualTo("6");
+    }
+
+    @Test
+    void aLateAnswerCannotRestoreTheOldAccountsStarAfterUnlink() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            let finish;
+            page.route('/api/auto-visa-all', { body: { login: 'alice-gh', githubLinkable: true } });
+            page.route('/api/github/star', () => new Promise(resolve => { finish = resolve; }));
+            await page.load('/settings');
+            page.route('/api/github/unlink', { body: { githubLinkable: true } }, 'POST');
+            page.route('/api/github/star', { body: { starred: null, starCount: 7 } });
+            await page.el('ghUnlink').onclick();
+            await page.settle();
+            finish({ body: { starred: true, starCount: 6 } });
+            await page.settle();
+            report({ filled: page.el('starLink').classList.contains('starred'),
+                label: page.text('starLabel'), count: page.text('starCount') });
+            """);
+
+        assertThat(out.get("filled").asBoolean()).isFalse();
+        assertThat(out.get("label").asText()).isEmpty();
+        assertThat(out.get("count").asText()).isEqualTo("7");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"index.html", "master.html", "status.html"})
     void everyPageHasTheSameMenuWithItsOwnItemMarked(String page) throws IOException {
         String html = read(page);
         Matcher menu = MENU.matcher(html);

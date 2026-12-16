@@ -24,9 +24,6 @@ public class PrHeads {
     /** How many PRs' heads are kept at most. */
     static final int KEPT = 1_000;
 
-    /** The page asks GitHub while at least 1 / RESERVE_SHARE of the token's hourly calls are left: 1000 of 5000. */
-    static final int RESERVE_SHARE = 5;
-
     private final GithubClient github;
 
     private final LongSupplier nowMs;
@@ -97,8 +94,7 @@ public class PrHeads {
     public boolean spare() {
         GithubClient.Quota q = github.appQuota();
 
-        return q == null || nowMs.getAsLong() / 1000 >= q.resetEpochSec()
-            || q.remaining() >= q.limit() / RESERVE_SHARE;
+        return q == null || q.spare(nowMs.getAsLong());
     }
 
     /** A head GitHub named at {@code at}, epoch milliseconds. */

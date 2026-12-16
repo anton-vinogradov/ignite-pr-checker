@@ -54,7 +54,8 @@ class PublicVerdictPageTest {
                 reads: page.fetches('/api/').map(f => f.url).sort() });
             """);
 
-        assertThat(out.get("reads").toString()).isEqualTo("[\"/api/config\",\"/api/me\",\"/api/prs\","
+        assertThat(out.get("reads").toString()).isEqualTo("[\"/api/config\",\"/api/github/star\",\"/api/github/star\","
+            + "\"/api/me\",\"/api/prs\","
             + "\"/api/public/verdict?project=ignite&pr=13575\",\"/api/version\"]");
         assertThat(out.get("login").asBoolean()).isTrue();
         assertThat(out.get("controls").asBoolean()).isFalse();

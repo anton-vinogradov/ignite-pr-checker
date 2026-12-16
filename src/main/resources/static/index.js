@@ -1,4 +1,6 @@
 watchForDeploy();
+// A tab opened during a deploy may still have the previous common.js.
+const refreshProjectStar = typeof wireProjectStar === 'function' ? wireProjectStar() : () => {};
 prefetchLanguage();
 
 let githubRepo = 'apache/ignite';
@@ -197,6 +199,7 @@ function loginMsg(text, isError) {
 // Nothing of the ended session may keep polling, or offer what only a signed-in user may do. The next opening of the
 // page is English, as for anyone not signed in; this one keeps its language.
 function signedOut() {
+    if (!$('session').classList.contains('hidden')) refreshProjectStar();
     closePostDialog();
     brokenMaster = null;
     useLanguage(null);
@@ -742,8 +745,8 @@ async function loadConfig() {
             $('registerLink').href = base;
         }
         if (!$('loginView').classList.contains('hidden')) paintLoginPr();
-        if (typeof cfg.starCount === 'number' && cfg.starCount >= 0)
-            $('starCount').textContent = cfg.starCount; // always show the project's star count, incl. 0
+        if (!$('starCount').textContent && Number.isSafeInteger(cfg.starCount) && cfg.starCount >= 0)
+            $('starCount').textContent = num(cfg.starCount);
     } catch { /* ignore */ }
 }
 
@@ -985,6 +988,7 @@ async function loadYourPrs() {
 function takeYourPrs(answer) {
     const shown = prTab;
     if (answer && !answer.login) {
+        if (githubLinked) refreshProjectStar();
         githubLinked = false;
         prTab = 'all';
     } else if (answer && !answer.problem) {
@@ -2258,6 +2262,7 @@ async function login() {
             canAdmin = !!admin;
             jiraInCookieUnused = !!jiraInCookie;
             await useLanguage(lang);
+            refreshProjectStar();
             checkUpdate();
             await enterApp(username, linked);
         } else {
@@ -5657,6 +5662,7 @@ async function loadSettings() {
 }
 
 function renderSettings(st) {
+    if (standingSettings && standingSettings.login !== st.login) refreshProjectStar();
     standingSettings = st;
     if (st.visa) jiraInCookieUnused = false;
     for (const [name, id] of Object.entries(OPTION_TOGGLES)) {

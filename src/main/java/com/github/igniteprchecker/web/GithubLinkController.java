@@ -94,6 +94,14 @@ public class GithubLinkController {
         this.clock = clock;
     }
 
+    /** Guests and users without a verified GitHub identity see only the project total. */
+    @GetMapping("/api/github/star")
+    public GithubClient.Star star(HttpServletRequest req) {
+        long id = auth.signedIn(req).map(s -> standing.provenGhId(s.username())).orElse(0L);
+
+        return github.star(id);
+    }
+
     /**
      * Starts a link: answers with the GitHub address the page sends the browser to. {@code tz}, the browser's time
      * zone, project key {@code repo}, and {@code pr}, the PR the page shows, come back with the user. A 409 when
