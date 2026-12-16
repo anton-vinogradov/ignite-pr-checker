@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -90,6 +91,10 @@ class RerunFailedCommandTest {
     void commandOnAnotherUsersRun() {
         standing.linkGhLogin("alice", TOKEN, GhUsers.of("Alice"));
         standing.firstCommand("alice");
+        when(github.appComment(eq(42), eq("alice"), anyString()))
+            .thenReturn(new GithubClient.PostedComment(500L, URL + 500));
+        when(github.appComment(eq(42), eq("alice"), contains("Updated after")))
+            .thenReturn(new GithubClient.PostedComment(502L, URL + 502));
         when(github.pullState(42)).thenReturn(Optional.of(OPEN));
         when(tc.findRunAllBuildForPr(TOKEN, 42)).thenReturn(Optional.of(chain(100)));
         when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("Cache"))));
@@ -312,6 +317,7 @@ class RerunFailedCommandTest {
 
     @Test
     void afterRestartOnlyTheLastFinishPromptsANewVerdictForTheCommander(@TempDir Path dir) throws Exception {
+        standing.linkGhLogin("starter", "other-token", GhUsers.of("Starter"));
         when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("SQL"), broken("Cache"))),
             verdict(List.of()));
         when(tc.queuePinned(eq(TOKEN), eq(pin("SQL")), eq(true), anyString())).thenReturn(build(202, "SQL", "queued"));
@@ -336,6 +342,8 @@ class RerunFailedCommandTest {
         verify(github, times(2)).appComment(eq(42), eq("alice"), message.capture());
         assertThat(message.getValue()).startsWith("@Alice").contains("No blockers", "RunAll [100]", "aaaaaaa",
             "[personal settings]", "https://checker.example/ignite?pr=42");
+        assertThat(standing.verdictCommentId("starter", 42, 100)).hasValue(502);
+        assertThat(standing.verdictCommentId("alice", 42, 100)).isEmpty();
     }
 
     @Test
@@ -474,19 +482,72 @@ class RerunFailedCommandTest {
     }
 
     @Test
-    void rerunFailedUpdatesExistingVerdictCommentInPlace() {
-        when(github.appComment(eq(42), eq("alice"), anyString()))
-            .thenReturn(new GithubClient.PostedComment(501L, URL + 501));
-        when(github.appEdit(eq(42), eq("alice"), eq(501L), anyString())).thenReturn(true);
-        standing.rememberVerdictComment("alice", 42, 100, 501L);
-        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("Cache"))), verdict(List.of()));
+    void theCommanderGetsANewMentionLinkingToTheUpdatedVerdictOnSomeoneElsesRun() {
+        standing.linkGhLogin("starter", "other-token", GhUsers.of("Starter"));
+        existingVerdict("starter");
         when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
 
         commands.poll();
         commands.updateEtas();
+        commands.updateEtas();
 
-        verify(github).appComment(eq(42), eq("alice"), contains("1 of 1 queued"));
-        verify(github).appEdit(eq(42), eq("alice"), eq(501L), contains("Updated after `/rerun-failed`"));
+        ArgumentCaptor<String> edit = ArgumentCaptor.forClass(String.class);
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), edit.capture());
+        assertThat(edit.getValue()).contains("Updated after `/rerun-failed`").doesNotContain("@Alice");
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(github, times(2)).appComment(eq(42), eq("alice"), messages.capture());
+        assertThat(messages.getAllValues().get(0)).contains("1 of 1 queued");
+        assertThat(messages.getValue()).startsWith("@Alice ").contains("`/rerun-failed`", "RunAll 100", URL + 501)
+            .doesNotContain("Updated after");
+        assertThat(standing.verdictCommentId("starter", 42, 100)).hasValue(501);
+        assertThat(standing.verdictCommentId("alice", 42, 100)).isEmpty();
+    }
+
+    @Test
+    void aDeferredMentionSurvivesRestartWithoutRewritingTheVerdict(@TempDir Path dir) throws Exception {
+        existingVerdict("alice");
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+        when(github.appComment(eq(42), eq("alice"), contains(URL + 501)))
+            .thenThrow(new GithubClient.WriteDeferred("rate limit"))
+            .thenReturn(new GithubClient.PostedComment(502L, URL + 502));
+
+        commands.poll();
+        commands.updateEtas();
+        verify(github).appComment(eq(42), eq("alice"), contains(URL + 501));
+        Path file = dir.resolve("commands.json");
+        commands.saveTo(file);
+        PrCommands restarted = commands();
+        restarted.loadFrom(file);
+        when(github.writes()).thenReturn(false);
+        restarted.poll();
+        verify(github).appComment(eq(42), eq("alice"), contains(URL + 501));
+        when(github.writes()).thenReturn(true);
+        restarted.poll();
+        restarted.updateEtas();
+        restarted.poll();
+
+        verify(github, times(2)).appComment(eq(42), eq("alice"), contains(URL + 501));
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), anyString());
+        assertThat(standing.verdictCommentId("alice", 42, 100)).hasValue(501);
+        verify(tc).queuePinned(eq(TOKEN), any(), eq(true), anyString());
+    }
+
+    @Test
+    void aDeletedVerdictGetsOneReplacementWithTheMention() {
+        existingVerdict("alice");
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+        when(github.appEdit(eq(42), eq("alice"), eq(501L), anyString()))
+            .thenThrow(HttpClientErrorException.create(HttpStatus.NOT_FOUND, "gone", null, null, null));
+
+        commands.poll();
+        commands.updateEtas();
+        commands.updateEtas();
+
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), anyString());
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(github, times(2)).appComment(eq(42), eq("alice"), messages.capture());
+        assertThat(messages.getValue()).startsWith("@Alice ").contains("Updated after `/rerun-failed`");
+        assertThat(standing.verdictCommentId("alice", 42, 100)).hasValue(502);
     }
 
     @Test
@@ -500,6 +561,14 @@ class RerunFailedCommandTest {
 
         verify(tc).queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), contains("RunAll 100"));
         assertThat(visas.composeMarkdown(42, watchOnly)).contains("`/rerun-failed`", "retry 1 failed suite");
+    }
+
+    private void existingVerdict(String owner) {
+        when(github.commentUrl(42, 501L)).thenReturn(URL + 501);
+        when(github.appComment(eq(42), eq(owner), contains("original verdict")))
+            .thenReturn(new GithubClient.PostedComment(501L, URL + 501));
+        standing.postRerunVerdict(owner, owner, owner, verdict(List.of()), "original verdict");
+        clearInvocations(github);
     }
 
     private void nothingQueued(String reason) {

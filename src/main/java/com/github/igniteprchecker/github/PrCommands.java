@@ -488,15 +488,15 @@ public class PrCommands implements SnapshotCache {
 
     private void checkManualWave(long commentId, ManualWave wave) {
         int pr = wave.batch().pr();
-        String outcome;
+        FailedSuiteReruns.Outcome outcome;
         try {
             if (clock.getAsLong() - wave.queuedAt() >= OPTION_WAIT_MS)
-                outcome = "I couldn’t confirm the outcome of `/rerun-failed` within a week.";
+                outcome = FailedSuiteReruns.Outcome.notice("I couldn’t confirm the outcome of `/rerun-failed` within a week.");
             else {
                 StandingVisas.GhActor actor = standing.actor(wave.user()).orElse(null);
                 if (actor == null || actor.tcToken() == null)
                     return;
-                Optional<String> result = standing.asUser(wave.user(),
+                Optional<FailedSuiteReruns.Outcome> result = standing.asUser(wave.user(),
                     () -> failedSuites.finish(actor.tcToken(), wave.batch(), standing.showSettingsHint(wave.user())));
                 if (result.isEmpty())
                     return;
@@ -514,30 +514,26 @@ public class PrCommands implements SnapshotCache {
             manualWaves.remove(commentId, wave);
     }
 
-    private boolean deliverManualWave(long commentId, ManualWave wave, String outcome) {
+    private boolean deliverManualWave(long commentId, ManualWave wave, FailedSuiteReruns.Outcome outcome) {
         int pr = wave.batch().pr();
-        String body = "@" + wave.login() + " " + outcome;
-        if (!outcome.endsWith("_Updated after `/rerun-failed`._"))
-            return sent(new Reply("rerun-result:" + commentId, pr, wave.user(), 0, null, body, wave.queuedAt(), null));
+        String key = "rerun-result:" + commentId;
+        if (outcome.verdict() == null)
+            return sent(new Reply(key, pr, wave.user(), 0, null, "@" + wave.login() + " " + outcome.text(),
+                wave.queuedAt(), null));
 
         try {
-            java.util.OptionalLong existing = standing.sharedVerdictCommentId(wave.user(), pr, wave.batch().run());
-            if (existing.isPresent()) {
-                try {
-                    if (github.appEdit(pr, wave.user(), existing.getAsLong(), body)) {
-                        standing.rememberVerdictComment(wave.user(), pr, wave.batch().run(), existing.getAsLong());
-                        return true;
-                    }
-                }
-                catch (org.springframework.web.client.HttpClientErrorException.NotFound ignored) {
-                    // The earlier verdict comment was deleted on GitHub; post a fresh one below.
-                }
-            }
-            GithubClient.PostedComment posted = comment(new PrRef(null, pr), wave.user(), body);
-            if (posted != null && posted.id() > 0)
-                standing.rememberVerdictComment(wave.user(), pr, wave.batch().run(), posted.id());
+            long run = wave.batch().run();
+            StandingVisas.CommentPost result = standing.postRerunVerdict(wave.user(), wave.login(), outcome.starter(),
+                outcome.verdict(), outcome.text());
+            if (StandingVisas.CommentPost.EDITED.equals(result.outcome())) {
+                // Editing a verdict that already mentions the user may leave them without a new notification.
+                reply(new PrRef(null, pr), wave.user(), key, "@" + wave.login() + " Your `/rerun-failed` finished. "
+                    + "[Updated verdict for RunAll " + run + "](" + result.url() + ")");
 
-            return true;
+                return true;
+            }
+
+            return StandingVisas.CommentPost.POSTED.equals(result.outcome());
         }
         catch (GithubClient.WriteDeferred e) {
             log.info("rerun-result:{} on PR {} waits: {}", commentId, pr, e.getMessage());
@@ -1110,7 +1106,7 @@ public class PrCommands implements SnapshotCache {
                 outbox.remove(r.key(), r);
                 log.warn("{} on PR {} dropped: GitHub did not take it for a day", r.key(), r.pr());
             }
-            else if (sent(r))
+            else if (github.writes() && sent(r))
                 outbox.remove(r.key(), r);
         }
     }

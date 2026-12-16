@@ -1632,29 +1632,41 @@ public class StandingVisas implements SnapshotCache {
             : java.util.OptionalLong.empty();
     }
 
-    /** Records the PR comment that carries the updated verdict of the user's build after a manual suite wave. */
-    public void rememberVerdictComment(String username, int pr, long buildId, long commentId) {
-        if (commentId <= 0)
-            return;
-        Enrollment e = enrolled.get(username);
-        if (e == null)
-            return;
+    /**
+     * Shares the RunAll verdict with Post to PR and automatic comments. Only a new comment mentions the
+     * command author. After an edit the caller sends the mention separately.
+     */
+    public CommentPost postRerunVerdict(String user, String login, String starter, AnalysisResult result, String body) {
+        int pr = result.prNumber();
+        long buildId = result.buildId();
+        String key = verdictKey(result);
         synchronized (commentPosts) {
-            GhThread prev = e.handled().ghThreads().get(pr);
-            List<Long> unmarked = prev != null && prev.buildId() == buildId ? prev.unmarked() : List.of();
-            e.handled().ghThreads().put(pr, GhThread.posted(buildId, commentId, unmarked));
-            keepRunComment(buildId, new RunComment(null, pr, commentId, github.commentUrl(pr, commentId), null, null));
+            FoundComment found = foundComment(null, pr, buildId, 0);
+            if (found != null) {
+                try {
+                    if (!github.appEdit(pr, user, found.commentId(), body))
+                        return CommentPost.of(CommentPost.NO_BOT);
+
+                    String url = github.commentUrl(pr, found.commentId());
+                    keepRunComment(buildId, new RunComment(null, pr, found.commentId(), url, found.fromPage(), key));
+
+                    return new CommentPost(CommentPost.EDITED, url, 0);
+                }
+                catch (RestClientResponseException e) {
+                    if (e.getStatusCode().value() != 404)
+                        throw e;
+                }
+            }
+
+            GithubClient.PostedComment posted = github.appComment(pr, user, "@" + login + " " + body);
+            if (posted == null)
+                return CommentPost.of(CommentPost.NO_BOT);
+
+            keepRunComment(buildId, new RunComment(null, pr, posted.id(), posted.htmlUrl(), null, key));
+            keptAsVerdictOf(found != null && found.owner() != null ? found.owner() : starter, pr, buildId, posted.id());
+
+            return new CommentPost(CommentPost.POSTED, posted.htmlUrl(), 0);
         }
-    }
-
-    /** The PR comment carrying the verdict of {@code buildId}, whether posted by {@code username} or on the page. */
-    public java.util.OptionalLong sharedVerdictCommentId(String username, int pr, long buildId) {
-        java.util.OptionalLong own = verdictCommentId(username, pr, buildId);
-        if (own.isPresent())
-            return own;
-        RunComment shared = runComment(null, pr, buildId);
-
-        return shared != null ? java.util.OptionalLong.of(shared.commentId()) : java.util.OptionalLong.empty();
     }
 
     /**
