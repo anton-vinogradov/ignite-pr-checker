@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.github.igniteprchecker.Jackson2Defaults;
@@ -18,6 +19,7 @@ import com.github.igniteprchecker.analysis.model.FailedSuites;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
+import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcDates;
@@ -261,6 +263,111 @@ class MixedRunTest {
         assertThat(Caveats.standing(r, null)).isEqualTo(Standing.BLOCKERS);
     }
 
+    private static final String CLASS = "Suite: org.apache.ignite.QueryTest";
+    private static final String SETUP = "at org.apache.ignite.QueryTest.beforeTestsStarted(QueryTest.java:158)\n"
+        + "at org.apache.ignite.testframework.junits.GridAbstractTest.beforeFirstTest(GridAbstractTest.java:716)";
+
+    @Test
+    void aFullRerunOfTheClassClearsItsSetupErrorWithoutInventingAPassForTheError() {
+        withExecutionError(SETUP, passedRun(RUN_ALL_COMMIT));
+        classResults(method(CLASS, "testExecute", "SUCCESS", false));
+
+        AnalysisResult result = analyzer.analyze(TOK, PR).orElseThrow();
+
+        assertThat(result.blockers()).isEmpty();
+        assertThat(result.filtered()).singleElement().satisfies(v -> {
+            assertThat(v.filterReason()).isEqualTo(FilterReason.CLASS_RECOVERED);
+            assertThat(v.branchRuns()).isEqualTo("F");
+            assertThat(v.suiteBuildId()).isEqualTo(CHAIN_CU5);
+        });
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"at org.apache.ignite.QueryTest.executionError(QueryTest.java:42)",
+        "at org.apache.ignite.QueryTest.afterTestsStopped(QueryTest.java:158)", "beforeTestsStarted failed"})
+    void anExecutionErrorWithoutEvidenceOfASetupFailureStillNeedsItsOwnPass(String details) {
+        withExecutionError(details, passedRun(RUN_ALL_COMMIT));
+        classResults(method(CLASS, "testExecute", "SUCCESS", false));
+
+        assertThat(analyzer.analyze(TOK, PR).orElseThrow().blockers()).hasSize(1);
+    }
+
+    @Test
+    void missingClassResultsLeaveTheBlockerEligibleForRerun() {
+        withExecutionError(SETUP, passedRun(RUN_ALL_COMMIT));
+        when(tc.testRunsOfClasses(TOK, RERUN, List.of("QueryTest"))).thenThrow(new IllegalStateException("unavailable"));
+
+        AnalysisResult result = analyzer.analyze(TOK, PR).orElseThrow();
+
+        verify(tc).testRunsOfClasses(TOK, RERUN, List.of("QueryTest"));
+        assertThat(result.blockers()).hasSize(1);
+        assertThat(result.incompleteSince()).isZero();
+        assertThat(FailedSuites.of(result, RUN_ALL_COMMIT)).contains(CU5);
+    }
+
+    @Test
+    void theClassSummaryAndOtherClassesCannotProveThatAnyTestRan() {
+        withExecutionError(SETUP, passedRun(RUN_ALL_COMMIT));
+        classResults(method("Suite: org.apache.ignite", "QueryTest", "SUCCESS", false),
+            method("Suite: other.QueryTest", "testExecute", "SUCCESS", false),
+            method("OtherSuite: org.apache.ignite.QueryTest", "testExecute", "SUCCESS", false),
+            method(CLASS + "$Nested", "testExecute", "SUCCESS", false));
+
+        assertThat(analyzer.analyze(TOK, PR).orElseThrow().blockers()).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"testMissing, UNKNOWN, false", "testMuted, FAILURE, true", "executionError, FAILURE, false"})
+    void anUnconfirmedMethodOrAnotherErrorKeepsTheSetupBlocker(String name, String status, boolean muted) {
+        withExecutionError(SETUP, passedRun(RUN_ALL_COMMIT));
+        classResults(method(CLASS, "testExecute", "SUCCESS", false), method(CLASS, name, status, muted));
+
+        assertThat(analyzer.analyze(TOK, PR).orElseThrow().blockers()).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, " + RUN_ALL_COMMIT, "200, " + HEAD})
+    void aShortRerunOrAnotherCommitDoesNotClearASetupError(int tests, String revision) {
+        withExecutionError(SETUP, suite(RERUN, "SUCCESS", revision, tests));
+        classResults(method(CLASS, "testExecute", "SUCCESS", false));
+
+        assertThat(analyzer.analyze(TOK, PR).orElseThrow().blockers()).hasSize(1);
+    }
+
+    @Test
+    void matchingASmallerBaselineIsNotEnoughIfTheOriginalRunHadMoreTests() {
+        withExecutionError(SETUP, passedRun(RUN_ALL_COMMIT));
+        withSuite(250, 200, CLASS + ".executionError");
+        classResults(method(CLASS, "testExecute", "SUCCESS", false));
+
+        assertThat(analyzer.analyze(TOK, PR).orElseThrow().blockers()).hasSize(1);
+    }
+
+    @Test
+    void aNewerBrokenRunSupersedesTheClassPass() {
+        withExecutionError(SETUP, passedRun(RUN_ALL_COMMIT), suite(RERUN + 1, "FAILURE", RUN_ALL_COMMIT, 10));
+        classResults(method(CLASS, "testExecute", "SUCCESS", false));
+
+        assertThat(analyzer.analyze(TOK, PR).orElseThrow().blockers()).hasSize(1);
+    }
+
+    private void withExecutionError(String details, TcModel.Build... reruns) {
+        withSuite(180, 200, CLASS + ".executionError");
+        when(tc.prBranchRuns(TOK, PR, 1001L, CU5)).thenReturn(List.of(run(CHAIN_CU5, "FAILURE", RUN_ALL_COMMIT)));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(reruns));
+        when(tc.testDetails(TOK, "build:(id:" + CHAIN_CU5 + "),id:1")).thenReturn(details);
+    }
+
+    private void classResults(TcModel.TestOccurrence... results) {
+        when(tc.testRunsOfClasses(TOK, RERUN, List.of("QueryTest"))).thenReturn(Optional.of(List.of(results)));
+    }
+
+    private static TcModel.TestOccurrence method(String cls, String method, String status, boolean muted) {
+        return new TcModel.TestOccurrence("id:2", cls + "." + method, status, null,
+            run(RERUN, "SUCCESS", RUN_ALL_COMMIT).build(), null, 10L, muted);
+    }
+
     @Test
     void aSecondFailureWhileReadingTestHistoryKeepsTheBlocker() {
         withSuite(100, 100, true);
@@ -467,9 +574,13 @@ class MixedRunTest {
     }
 
     private void withSuite(int tests, int baseline, boolean failed) {
+        withSuite(tests, baseline, failed ? "GridCommandHandlerTest.testCacheIdle" : null);
+    }
+
+    private void withSuite(int tests, int baseline, String failure) {
         long queuedAt = TcDates.epochSeconds(QUEUED);
-        List<FailedTest> failures = failed ? List.of(new FailedTest(1001L, "GridCommandHandlerTest.testCacheIdle",
-            CU5, CHAIN_CU5, "Control Utility 5", "build:(id:" + CHAIN_CU5 + "),id:1")) : List.of();
+        List<FailedTest> failures = failure == null ? List.of() : List.of(new FailedTest(1001L, failure,
+            CU5, CHAIN_CU5, "Control Utility 5", "build:(id:" + CHAIN_CU5 + "),id:1"));
         var wave = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(), Map.of(CU5, tests));
         List<ShrunkSuite> shrunk = tests < baseline
             ? List.of(ChainCollector.shrunk(CU5, "Control Utility 5", CHAIN_CU5, tests, baseline)) : List.of();

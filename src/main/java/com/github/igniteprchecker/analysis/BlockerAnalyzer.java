@@ -4,6 +4,7 @@ import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
+import com.github.igniteprchecker.analysis.model.FailedSuites;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
@@ -925,6 +926,12 @@ public class BlockerAnalyzer {
                 unverified.add(new TestVerdict(v.testId(), v.name(), v.suite(), v.suiteBuildId(), v.suiteName(),
                     v.occurrenceId(), false, false, TestVerdict.NO_CONFIRMED_PASS, v.branchRuns(), 0));
             }
+            else if ((v.blocker() || v.watch()) && newestFinished != null && v.suite() != null
+                && classSetupRecovered(token, v, newestFinished.get(v.suite()), chain, subject.read())) {
+                verdicts.add(new TestVerdict(v.testId(), v.name(), v.suite(), v.suiteBuildId(), v.suiteName(),
+                    v.occurrenceId(), false, false, "Class passed on re-run", v.branchRuns(), v.codeRuns(),
+                    List.of(), FilterReason.CLASS_RECOVERED));
+            }
             else
                 verdicts.add(v);
         }
@@ -960,6 +967,70 @@ public class BlockerAnalyzer {
 
         return new Judged(blockers, watch, filtered, unverified, broken, stillUnstable, cancelled, shrunk,
             subject.read(), failedLookups);
+    }
+
+    private static final Pattern SETUP_FAILURE = Pattern.compile(
+        "(?m)^\\h*at org\\.apache\\.ignite\\.[\\w.$]+\\.beforeTestsStarted\\([^\\r\\n]*\\)\\R"
+            + "\\h*at org\\.apache\\.ignite\\.testframework\\.junits\\.GridAbstractTest\\.beforeFirstTest\\(");
+
+    /**
+     * TeamCity reports a failure in Ignite's class setup as Class.executionError. That ID disappears when
+     * setup succeeds. The class summary can be green even when setup failed, so look for actual test methods.
+     */
+    private boolean classSetupRecovered(String token, TestVerdict v, TcModel.Build latest, ChainCollector.Chain chain,
+        RunsRead read) {
+        String suffix = ".executionError";
+        Long initial = chain.wave0().buildIds().get(v.suite());
+        if (initial == null || latest == null || v.name() == null || !v.name().endsWith(suffix)
+            || v.occurrenceId() == null || !v.occurrenceId().startsWith("build:(id:" + v.suiteBuildId() + "),id:")
+            || !"SUCCESS".equals(latest.status()) || latest.id() <= Math.max(initial, v.suiteBuildId()))
+            return false;
+
+        int baseline = chain.baselineCounts().getOrDefault(v.suite(), 0);
+        int original = initial == v.suiteBuildId()
+            ? chain.wave0().testCounts().getOrDefault(v.suite(), 0) : 0;
+        String sha = ChainCollector.revisionOf(latest);
+        if (baseline <= 0 || latest.testOccurrences() == null
+            || latest.testOccurrences().count() < Math.max(baseline, original)
+            || !FailedSuites.isCommit(sha) || !read.sameCodeRerun(v, latest.id(), sha))
+            return false;
+
+        String cls = v.name().substring(0, v.name().length() - suffix.length());
+        String simple = cls.substring(cls.lastIndexOf('.') + 1);
+        if (!simple.matches("[A-Za-z_][A-Za-z0-9_]*"))
+            return false;
+
+        try {
+            String details = tc.testDetails(token, v.occurrenceId());
+            if (details == null || !SETUP_FAILURE.matcher(details).find() || details.contains(".executionError("))
+                return false;
+
+            List<TcModel.TestOccurrence> runs = tc.testRunsOfClasses(token, latest.id(), List.of(simple))
+                .orElse(List.of());
+            if (runs.size() >= TcClient.CLASS_RUNS_MAX)
+                return false;
+
+            boolean passed = false;
+            for (TcModel.TestOccurrence run : runs) {
+                if (run.name() == null || !run.name().startsWith(cls + "."))
+                    continue;
+                if (run.build() == null || run.build().id() != latest.id()
+                    || !v.suite().equals(run.build().buildTypeId()) || !"SUCCESS".equals(run.status())
+                    || !Boolean.FALSE.equals(run.muted()) || v.name().equals(run.name()))
+                    return false;
+                if (run.name().substring(cls.length() + 1).matches("test[A-Za-z0-9_]+"))
+                    passed = true;
+            }
+
+            return passed;
+        }
+        catch (RuntimeException e) {
+            // Missing evidence leaves the blocker in place. It must not prevent a manual retry.
+            log.warn("Could not verify class setup for {} in build {} ({})", simple, latest.id(),
+                e.getClass().getSimpleName());
+
+            return false;
+        }
     }
 
     /**
@@ -1938,6 +2009,13 @@ public class BlockerAnalyzer {
                 .anyMatch(run -> broken.stream().noneMatch(s -> s.suiteBuildId() == run.buildId()
                     && run.suite().equals(s.suite()) && s.tests() == 0
                     && s.problemTypes().equals(List.of("CHECKING_FOR_CHANGES_ERROR"))));
+        }
+
+        boolean sameCodeRerun(TestVerdict v, long buildId, String sha) {
+            RunRef latest = newest.get(v.suite());
+
+            return latest != null && latest.buildId() == buildId && seen.stream().anyMatch(r ->
+                r.buildId() == v.suiteBuildId() && v.suite().equals(r.suite()) && sha.equalsIgnoreCase(r.revision()));
         }
 
         /** A pass on B cannot clear a failure on A when the latest suite ran on A and skipped the test. */

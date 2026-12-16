@@ -535,7 +535,8 @@ function publicFiltered(rows, base, target) {
         ['MASTER_FAILURE', branch ? T('Also failed on {0}', branch) : T('Also failed on master')],
         ['BRANCH_FLAKY', T('Flaky on this PR branch')],
         ['OTHER_PRS', T('Also failed in other PRs')],
-        ['PASSED_LATER', T('Passed on a later run')]
+        ['PASSED_LATER', T('Passed on a later run')],
+        ['CLASS_RECOVERED', T('Class passed on re-run')]
     ]);
     const groups = reasonGroups(rows.map(t => ({ ...t, reason: reasons.get(t.reason) || '' })), false);
     let html;
