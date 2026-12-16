@@ -955,7 +955,7 @@ public class BlockerAnalyzer {
                 && b.suiteBuildId() >= s.suiteBuildId()))
             .toList();
 
-        if (subject.read().missingRevision() && (chain.revision() != null || !chain.wave0().testCounts().isEmpty()))
+        if (subject.read().missingRevision(broken) && (chain.revision() != null || !chain.wave0().testCounts().isEmpty()))
             failedLookups.add("suite revision", new IllegalStateException("TeamCity did not identify the tested commit"));
 
         return new Judged(blockers, watch, filtered, unverified, broken, stillUnstable, cancelled, shrunk,
@@ -1932,8 +1932,12 @@ public class BlockerAnalyzer {
 
         private final Set<Passed> passes = ConcurrentHashMap.newKeySet();
 
-        boolean missingRevision() {
-            return newest.values().stream().anyMatch(run -> run.revision() == null);
+        boolean missingRevision(List<BrokenSuite> broken) {
+            // A failed change collection has no tested commit. Keep the broken run visible and retryable.
+            return newest.values().stream().filter(run -> run.revision() == null)
+                .anyMatch(run -> broken.stream().noneMatch(s -> s.suiteBuildId() == run.buildId()
+                    && run.suite().equals(s.suite()) && s.tests() == 0
+                    && s.problemTypes().equals(List.of("CHECKING_FOR_CHANGES_ERROR"))));
         }
 
         /** A pass on B cannot clear a failure on A when the latest suite ran on A and skipped the test. */

@@ -14,6 +14,7 @@ import com.github.igniteprchecker.analysis.Caveats.Standing;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
+import com.github.igniteprchecker.analysis.model.FailedSuites;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
@@ -29,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -345,6 +347,43 @@ class MixedRunTest {
 
         assertThat(r.otherCodeRuns()).isEmpty();
         assertThat(Caveats.standing(r, 0)).isEqualTo(Standing.UNPROVEN);
+    }
+
+    @Test
+    void aFailedChangeCollectionDoesNotBlockAnotherRerun() {
+        AnalysisResult r = brokenRerunWithoutRevision("CHECKING_FOR_CHANGES_ERROR", 0);
+
+        assertThat(r.incompleteSince()).isZero();
+        assertThat(r.brokenSuites()).extracting(BrokenSuite::suiteBuildId).containsExactly(RERUN);
+        assertThat(r.latestSuiteBuilds()).containsEntry(CU5, RERUN);
+        assertThat(r.otherCodeRuns()).isEmpty();
+        assertThat(Caveats.standing(r, 0)).isEqualTo(Standing.UNPROVEN);
+        assertThat(FailedSuites.ready(r)).isTrue();
+        assertThat(FailedSuites.of(r, HEAD)).containsExactly(CU5);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CHECKING_FOR_CHANGES_ERROR, 1", "TC_EXECUTION_TIMEOUT, 0"})
+    void aBrokenRerunStillNeedsARevisionIfItCouldHaveTestedCode(String problem, int tests) {
+        AnalysisResult r = brokenRerunWithoutRevision(problem, tests);
+
+        assertThat(r.incompleteSince()).isPositive();
+        assertThat(FailedSuites.ready(r)).isFalse();
+    }
+
+    private AnalysisResult brokenRerunWithoutRevision(String problem, int tests) {
+        long queued = TcDates.epochSeconds(QUEUED);
+        var rerun = suite(RERUN, "FAILURE", "N/A", tests);
+        var broken = new BrokenSuite(CU5, RERUN, "Control Utility 5", List.of(problem), tests, 200,
+            List.of(problem), null);
+        var wave = new ChainCollector.Wave0Suites(Map.of(CU5, CHAIN_CU5), Set.of(CU5), Map.of());
+        when(chains.collectForBuild(eq(TOK), eq(PR), eq(CHAIN), any())).thenReturn(new ChainCollector.Chain(CHAIN,
+            "pull/13709/head", List.of(), List.of(broken), List.of(), 1, 0, false, 0, false, 0, queued,
+            queued + 10, queued + 600, List.of(), List.of(), RUN_ALL_COMMIT, List.of(ChainCollector.runRef(rerun)),
+            List.of(), 0, 0, Map.of(CU5, 200), wave));
+        when(tc.finishedBuildsSince(TOK, PR, QUEUED)).thenReturn(List.of(rerun));
+
+        return analyzer.analyzeAfterNow(TOK, PR, CHAIN);
     }
 
     @Test
