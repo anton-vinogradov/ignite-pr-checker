@@ -51,10 +51,9 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Slash commands in PR comments: an enrolled user (PR commands on) comments {@code /run-all} on a pull request and
  * the whole RunAll chain is queued under their own TeamCity token. The checker answers from its own GitHub account,
- * the app account, whatever token the user saved: a 🚀 on the command, and a comment of its own that tells the run
- * until its verdict is in. The poll is ONE repo-wide comments request a minute (more pages only after a gap), so
- * working from the PR costs nothing extra per PR. In a PR of a thin client the same commands run the client's
- * one suite instead (see {@link ClientRuns}): each client repository costs one more request a minute.
+ * the app account. A {@code /verdict} request observes an existing Ignite RunAll. In a thin client PR,
+ * {@code /run-all} runs the client's suite (see {@link ClientRuns}). The poll reads one page of recent comments
+ * per repository each minute and additional pages after a gap.
  */
 @Component
 public class PrCommands implements SnapshotCache {
@@ -84,14 +83,15 @@ public class PrCommands implements SnapshotCache {
     private static final long HANDLED_MEMORY_MS = 30 * 24 * 3600_000L;
 
     /** A command named in the first line, including common separator typos. */
-    private static final Pattern NEAR_MISS = Pattern.compile("(?<![\\w/-])/(run[-_ ]?all|rerun[-_ ]?failed|top)(?![\\w-])");
+    private static final Pattern NEAR_MISS = Pattern.compile(
+        "(?<![\\w/-])/(run[-_ ]?all|rerun[-_ ]?failed|top|verdict)(?![\\w-])");
 
     /** A longer first line mentions a command rather than tries one. */
     private static final int NEAR_MISS_MAX_WORDS = 4;
 
     /** What a participant is told when a comment tries a command without opening with it. */
     private static final String NEAR_MISS_HINT = "💡 _Nothing was run: a command has to be the very first word of"
-        + " the comment, as is — `/run-all`, `/run-all top`, `/top` or `/rerun-failed`."
+        + " the comment, as is — `/run-all`, `/run-all top`, `/top`, `/rerun-failed` or `/verdict`."
         + " Post it that way in a new comment._";
 
     /** The forms of the word that queues a run on a PR with merge conflicts; others close to it are typos. */
@@ -146,6 +146,7 @@ public class PrCommands implements SnapshotCache {
     private final ConcurrentMap<Long, CommandRun> watching = new ConcurrentHashMap<>();
 
     private final ConcurrentMap<Long, ManualWave> manualWaves = new ConcurrentHashMap<>();
+    private final ConcurrentMap<Long, VerdictRequest> verdictRequests = new ConcurrentHashMap<>();
     private final ConcurrentMap<Long, Integer> etaFailures = new ConcurrentHashMap<>();
     /**
      * The replies on what a commander lacks, by "login#pr#case", and when they went: one per person, PR and case.
@@ -344,6 +345,11 @@ public class PrCommands implements SnapshotCache {
         }
         if (standing.firstCommand(actor.get().username()))
             firstCommand(pr, c, actor.get().username());
+        if (cmd.name().equals("/verdict")) {
+            requestVerdict(c, actor.get(), pr, cmd);
+
+            return;
+        }
         if (cmd.name().equals("/top")) {
             top(c, actor.get(), pr);
 
@@ -448,6 +454,142 @@ public class PrCommands implements SnapshotCache {
             () -> github.prTarget(pr), checkedBranch));
     }
 
+    /** Keep the linked account and build IDs across restarts. Look up the token again for each poll. */
+    private record VerdictRequest(int pr, String user, long githubId, long run, long requestedAt) {
+    }
+
+    private void requestVerdict(GithubClient.IssueComment c, StandingVisas.GhActor actor, PrRef pr, Cmd cmd) {
+        String user = actor.username();
+        if (!pr.ignite()) {
+            explain(pr, user, c, "`/verdict` is for Ignite RunAll. [View this PR in the checker]("
+                + publicUrl + "/" + client(pr.repo()).key() + "?pr=" + pr.number() + ").");
+
+            return;
+        }
+
+        TcModel.Build chain;
+        try {
+            chain = standing.asUser(user, () -> tc.latestRunAll(actor.tcToken(), pr.number())).orElse(null);
+        }
+        catch (RuntimeException e) {
+            log.warn("/verdict could not read RunAll for PR {} ({})", pr, e.getClass().getSimpleName());
+            if (standing.tcTokenRejected(user))
+                tcTokenRefused(pr, c, actor, cmd);
+            else
+                explain(pr, user, c, "I couldn’t read the runs in TeamCity. Try `/verdict` again in a few minutes.");
+
+            return;
+        }
+
+        if (chain == null) {
+            explain(pr, user, c, "I found no RunAll for this PR. Comment `/run-all` to start one.");
+
+            return;
+        }
+
+        react(pr, user, c.id(), "eyes");
+        long now = clock.getAsLong();
+        if (!"finished".equalsIgnoreCase(chain.state())) {
+            // A delayed progress message could arrive after the verdict.
+            sent(new Reply("verdict-wait:" + c.id(), pr.number(), user, 0, null,
+                "@" + c.user().login() + " RunAll " + chain.id() + " is still in progress."
+                    + " I’ll mention you here with the verdict.", now, null));
+        }
+        verdictRequests.put(c.id(), new VerdictRequest(pr.number(), user, c.user().id(), chain.id(), now));
+        handledTotal.incrementAndGet();
+        log.info("/verdict by {} on PR {} follows RunAll {}", user, pr, chain.id());
+    }
+
+    private boolean stillLinked(VerdictRequest request) {
+        return request.githubId() > 0 && standing.provenGhId(request.user()) == request.githubId()
+            && standing.commandsOn(request.user());
+    }
+
+    private void checkVerdict(long commentId, VerdictRequest request) {
+        String user = request.user();
+        String key = "verdict:" + commentId;
+        try {
+            if (!stillLinked(request)) {
+                verdictRequests.remove(commentId);
+                return;
+            }
+
+            StandingVisas.GhActor actor = standing.actor(user).orElse(null);
+            if (clock.getAsLong() - request.requestedAt() >= OPTION_WAIT_MS)
+                verdictNotice(key, request, "I couldn’t confirm the verdict within a week. Try `/verdict` again.");
+            else if (actor == null || actor.tcToken() == null)
+                verdictNotice(key, request, "Sign in to the checker with a fresh TeamCity token and post `/verdict` again.");
+            else if (!standing.asUser(user, () -> reportVerdict(commentId, key, request, actor.tcToken())))
+                return;
+
+            verdictRequests.remove(commentId);
+        }
+        catch (RuntimeException e) {
+            log.warn("/verdict for PR {} will retry ({})", request.pr(), e.getClass().getSimpleName());
+        }
+    }
+
+    private void verdictNotice(String key, VerdictRequest request, String notice) {
+        String login = standing.provenGhLogin(request.user());
+        if (login != null && stillLinked(request))
+            reply(new PrRef(null, request.pr()), request.user(), key, "@" + login + " " + notice);
+    }
+
+    /** Return false while a later poll may have a better answer. Never fall back to an older run. */
+    private boolean reportVerdict(long commentId, String key, VerdictRequest request, String token) {
+        int pr = request.pr();
+        TcModel.Build chain = tc.latestRunAll(token, pr).orElse(null);
+        if (chain == null || chain.id() < request.run()) {
+            verdictNotice(key, request, "RunAll " + request.run() + " is no longer available in TeamCity.");
+            return true;
+        }
+        followLatest(commentId, request, chain);
+        if (!"finished".equalsIgnoreCase(chain.state()))
+            return false;
+        GithubClient.PullState pull = github.pullState(pr).orElseThrow();
+        if (!pull.open() || pull.merged()) {
+            verdictNotice(key, request, "This PR is closed.");
+            return true;
+        }
+        if (chain.canceledInfo() != null || "UNKNOWN".equals(chain.status())) {
+            verdictNotice(key, request, "RunAll " + chain.id() + " was cancelled. Comment `/run-all` to start another run.");
+            return true;
+        }
+
+        Optional<AnalysisResult> result = standing.observedVerdict(token, pr, chain);
+        if (!stillLinked(request))
+            return true;
+        if (result.isEmpty())
+            return false;
+
+        AnalysisResult verdict = result.get();
+        GithubClient.PullState current = github.pullState(pr).orElseThrow();
+        if (!current.open() || current.merged() || !Objects.equals(current.targetBranch(), verdict.targetBranch()))
+            return false;
+
+        String text = standing.requestedVerdictText(request.user(), verdict, current.head());
+        TcModel.Build latest = tc.latestRunAll(token, pr).orElse(null);
+        if (latest == null || latest.id() < chain.id())
+            return false;
+        if (latest.id() != chain.id()) {
+            followLatest(commentId, request, latest);
+            return false;
+        }
+
+        String login = standing.provenGhLogin(request.user());
+        if (login == null || !stillLinked(request))
+            return true;
+
+        return deliverVerdict(key, request.user(), login, TcClient.starter(chain), verdict, text,
+            "[Current report](" + publicUrl + "/ignite?pr=" + pr + ") · ");
+    }
+
+    private void followLatest(long commentId, VerdictRequest request, TcModel.Build chain) {
+        if (chain.id() > request.run())
+            verdictRequests.put(commentId, new VerdictRequest(request.pr(), request.user(), request.githubId(),
+                chain.id(), request.requestedAt()));
+    }
+
     /** A suite command never passes through the RunAll replacement or checkstyle paths. */
     private void rerunFailed(GithubClient.IssueComment c, StandingVisas.GhActor actor, PrRef pr, Cmd cmd) {
         String user = actor.username();
@@ -521,14 +663,19 @@ public class PrCommands implements SnapshotCache {
             return sent(new Reply(key, pr, wave.user(), 0, null, "@" + wave.login() + " " + outcome.text(),
                 wave.queuedAt(), null));
 
+        return deliverVerdict(key, wave.user(), wave.login(), outcome.starter(), outcome.verdict(), outcome.text(),
+            "Your `/rerun-failed` finished. ");
+    }
+
+    private boolean deliverVerdict(String key, String user, String login, String starter, AnalysisResult verdict,
+        String body, String notice) {
+        int pr = verdict.prNumber();
         try {
-            long run = wave.batch().run();
-            StandingVisas.CommentPost result = standing.postRerunVerdict(wave.user(), wave.login(), outcome.starter(),
-                outcome.verdict(), outcome.text());
+            StandingVisas.CommentPost result = standing.postRequestedVerdict(user, login, starter, verdict, body);
             if (StandingVisas.CommentPost.EDITED.equals(result.outcome())) {
                 // Editing a verdict that already mentions the user may leave them without a new notification.
-                reply(new PrRef(null, pr), wave.user(), key, "@" + wave.login() + " Your `/rerun-failed` finished. "
-                    + "[Updated verdict for RunAll " + run + "](" + result.url() + ")");
+                reply(new PrRef(null, pr), user, key, "@" + login + " " + notice
+                    + "[Updated verdict for RunAll " + verdict.buildId() + "](" + result.url() + ")");
 
                 return true;
             }
@@ -536,17 +683,17 @@ public class PrCommands implements SnapshotCache {
             return StandingVisas.CommentPost.POSTED.equals(result.outcome());
         }
         catch (GithubClient.WriteDeferred e) {
-            log.info("rerun-result:{} on PR {} waits: {}", commentId, pr, e.getMessage());
+            log.info("{} on PR {} waits: {}", key, pr, e.getMessage());
 
             return false;
         }
         catch (org.springframework.web.client.HttpClientErrorException e) {
-            log.warn("rerun-result:{} on PR {} dropped: GitHub answered {}", commentId, pr, e.getStatusCode().value());
+            log.warn("{} on PR {} dropped: GitHub answered {}", key, pr, e.getStatusCode().value());
 
             return true;
         }
         catch (RuntimeException e) {
-            log.warn("rerun-result:{} on PR {} failed, tried again at the next poll: {}", commentId, pr, e.toString());
+            log.warn("{} on PR {} failed, tried again at the next poll: {}", key, pr, e.toString());
 
             return false;
         }
@@ -866,6 +1013,8 @@ public class PrCommands implements SnapshotCache {
 
     /** How a command that did nothing begins its reply. */
     private static String lead(Cmd cmd) {
+        if (cmd.name().equals("/verdict"))
+            return "I couldn’t get the verdict";
         return cmd.name().equals("/top") ? "nothing moved" : "nothing was queued";
     }
 
@@ -888,6 +1037,8 @@ public class PrCommands implements SnapshotCache {
 
     private static Cmd command(String body) {
         String[] words = firstLine(body).toLowerCase(Locale.ROOT).split("\\s+");
+        if (words[0].equals("/verdict"))
+            return new Cmd("/verdict", false, false);
         if (words[0].equals("/rerun-failed"))
             return new Cmd("/rerun-failed", true, false);
         if (words[0].equals("/top"))
@@ -1061,7 +1212,8 @@ public class PrCommands implements SnapshotCache {
     }
 
     private String retryAfterLink(PrRef pr, Cmd cmd) {
-        if (cmd.name().equals("/top") || pr.ignite() && cmd.name().equals("/rerun-failed"))
+        if (cmd.name().equals("/top") || cmd.name().equals("/verdict")
+            || pr.ignite() && cmd.name().equals("/rerun-failed"))
             return "Post your original command in a new comment.";
 
         String command = cmd.name().equals("/run-all") ? "your original command" : "`/run-all`";
@@ -1305,6 +1457,8 @@ public class PrCommands implements SnapshotCache {
         watching.values().forEach(this::look);
         if (automation && !manualWaves.isEmpty() && github.canWrite())
             manualWaves.forEach(this::checkManualWave);
+        if (automation && !verdictRequests.isEmpty() && github.canWrite())
+            verdictRequests.forEach(this::checkVerdict);
     }
 
     /** One look at a narrated run; every story ends with a last line or the verdict, whatever ends it. */
@@ -2214,7 +2368,8 @@ public class PrCommands implements SnapshotCache {
             new HashMap<>(clientSinceMs), watching.values().stream()
                 .filter(r -> r.repo() != null && !pythonRepo.equals(r.repo())).toList(),
             outbox.values().stream()
-                .filter(r -> r.repo() != null && !pythonRepo.equals(r.repo())).toList(), new HashMap<>(manualWaves)));
+                .filter(r -> r.repo() != null && !pythonRepo.equals(r.repo())).toList(), new HashMap<>(manualWaves),
+            new HashMap<>(verdictRequests)));
     }
 
     /**
@@ -2233,6 +2388,8 @@ public class PrCommands implements SnapshotCache {
         handledTotal.set(p.handledTotal());
         if (p.manualWaves() != null)
             manualWaves.putAll(p.manualWaves());
+        if (p.verdictRequests() != null)
+            verdictRequests.putAll(p.verdictRequests());
         if (p.narrations() != null)
             p.narrations().forEach(r -> watching.put(r.commentId(), r));
         if (p.watching() != null)
@@ -2305,7 +2462,7 @@ public class PrCommands implements SnapshotCache {
         List<CommandRun> narrations, List<Reply> outbox, Map<String, Long> explained, long clientSinceMs,
         List<CommandRun> clientRuns, List<Reply> clientOutbox, List<CommandRun> pageRuns,
         Map<String, Long> clientSinceByRepo, List<CommandRun> otherClientRuns, List<Reply> otherClientOutbox,
-        Map<Long, ManualWave> manualWaves) {
+        Map<Long, ManualWave> manualWaves, Map<Long, VerdictRequest> verdictRequests) {
     }
 
     /**

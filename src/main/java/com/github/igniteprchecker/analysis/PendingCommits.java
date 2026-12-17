@@ -55,7 +55,7 @@ public class PendingCommits {
         if (head == null)
             throw new IllegalStateException("GitHub gave no head of PR " + pr);
 
-        return between(built, head, () -> true);
+        return between(built, head);
     }
 
     /**
@@ -72,6 +72,11 @@ public class PendingCommits {
             throw new IllegalStateException("no head of PR " + pr);
 
         return between(built, head, spare);
+    }
+
+    /** Compare the verified revisions already read from the RunAll and the PR. */
+    public Ahead between(String built, String head) {
+        return between(built, head, () -> true);
     }
 
     private Ahead between(String built, String head, BooleanSupplier spare) {

@@ -192,6 +192,17 @@ public class TcClient {
         return findRunAllBuild(token, prNumber, true);
     }
 
+    /** A verdict request follows the newest chain, even if an older one already has a result. */
+    public Optional<TcModel.Build> latestRunAll(String token, int prNumber) {
+        Optional<TcModel.Build> latest = newest(latestChains(token, prNumber), b -> true);
+        latest.ifPresent(b -> {
+            if (b.id() <= 0 || !prBranch(prNumber).equals(b.branchName()) || b.state() == null)
+                throw new IllegalStateException("TeamCity did not identify the RunAll for PR " + prNumber);
+        });
+
+        return latest;
+    }
+
     /**
      * The RunAll build to <em>show</em> for a PR: the clean run if there is one, else — only then —
      * the latest finished <em>cancelled</em> run, so a chain that got through most of its suites

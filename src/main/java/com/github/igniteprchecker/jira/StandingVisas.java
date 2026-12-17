@@ -9,6 +9,7 @@ import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.CancelledSuite;
+import com.github.igniteprchecker.analysis.model.FailedSuites;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.Secrets;
 import com.github.igniteprchecker.github.CommitTokens;
@@ -1548,12 +1549,8 @@ public class StandingVisas implements SnapshotCache {
             commandIncomplete.remove(buildId);
             return Optional.empty();
         }
-        AnalysisResult prev = commandIncomplete.get(buildId);
-        if (prev != null && analyzer.stillRetrying(prev) && !BlockerAnalyzer.retryDue(prev))
-            return Optional.empty();
-
-        AnalysisResult res = analyzer.analyzeAfterNow(token, pr, buildId);
-        if (res.prNumber() != pr || res.buildId() != buildId || res.finishedAt() <= 0 || res.mergedAt() != 0)
+        AnalysisResult res = analyzeCommandRun(token, pr, buildId, commandIncomplete.get(buildId));
+        if (res == null)
             return Optional.empty();
 
         // A new RunAll may have started or finished while the checker was reading this chain's suites.
@@ -1571,6 +1568,47 @@ public class StandingVisas implements SnapshotCache {
         commandIncomplete.remove(buildId);
 
         return Optional.of(res);
+    }
+
+    private AnalysisResult analyzeCommandRun(String token, int pr, long buildId, AnalysisResult previous) {
+        if (previous != null && analyzer.stillRetrying(previous) && !BlockerAnalyzer.retryDue(previous))
+            return null;
+
+        AnalysisResult res = analyzer.analyzeAfterNow(token, pr, buildId);
+        return res.prNumber() == pr && res.buildId() == buildId && res.finishedAt() > 0 && res.mergedAt() == 0
+            ? res : null;
+    }
+
+    /** Observe the starter's existing retries without requesting settlement, which could queue another wave. */
+    public Optional<AnalysisResult> observedVerdict(String token, int pr, TcModel.Build chain) {
+        if (waitingForSuites(token, pr, chain))
+            return Optional.empty();
+
+        long start = System.currentTimeMillis() / 1000;
+        AnalysisResult result = analyzeCommandRun(token, pr, chain.id(), analyzer.held(chain.id()).orElse(null));
+        if (result == null || result.live() || analyzer.stillRetrying(result))
+            return Optional.empty();
+
+        // A suite can start and finish while the checker is reading the rest of the chain.
+        if (waitingForSuites(token, pr, chain) || tc.branchFinishedAfter(token, pr, start - 1))
+            return Optional.empty();
+        return Optional.of(result);
+    }
+
+    private boolean waitingForSuites(String token, int pr, TcModel.Build chain) {
+        if (!Phase.FINAL.equals(phase(pr, chain.id()).phase()) || hasActiveReruns(pr))
+            return true;
+
+        // A run can finish before the first sweep that sees it. After a queue reorder the sweep may
+        // select a different chain, so only wait for a decision it can make for this one.
+        String starter = TcClient.starter(chain);
+        Enrollment owner = starter == null ? null : enrolled.get(starter);
+        if (owner != null && !owner.tc().waits() && !handledBuild(owner, pr, chain.id())
+            && rerunActsOn(starter, TcDates.epochSeconds(chain.finishDate()) * 1000)
+            && tc.findRunAllBuildForPr(token, pr).filter(b -> b.id() == chain.id()).isPresent())
+            return true;
+
+        return !tc.activeBuildTypesForPr(token, pr).isEmpty();
     }
 
     private boolean latestChain(String token, int pr, long buildId) {
@@ -1632,11 +1670,20 @@ public class StandingVisas implements SnapshotCache {
             : java.util.OptionalLong.empty();
     }
 
+    /** The requester may have no connection to the run's starter or their JIRA settings. */
+    public String requestedVerdictText(String user, AnalysisResult result, String head) {
+        String sha = result.revision();
+        PendingCommits.Ahead ahead = FailedSuites.isCommit(sha) && FailedSuites.isCommit(head)
+            ? pending.between(sha, head) : PendingCommits.Ahead.unknowable();
+
+        return commentText(result.prNumber(), result, ahead, sha, showSettingsHint(user));
+    }
+
     /**
      * Shares the RunAll verdict with Post to PR and automatic comments. Only a new comment mentions the
      * command author. After an edit the caller sends the mention separately.
      */
-    public CommentPost postRerunVerdict(String user, String login, String starter, AnalysisResult result, String body) {
+    public CommentPost postRequestedVerdict(String user, String login, String starter, AnalysisResult result, String body) {
         int pr = result.prNumber();
         long buildId = result.buildId();
         String key = verdictKey(result);

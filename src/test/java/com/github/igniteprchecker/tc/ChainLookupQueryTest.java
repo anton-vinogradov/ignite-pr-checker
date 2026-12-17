@@ -100,6 +100,15 @@ class ChainLookupQueryTest {
     }
 
     @Test
+    void verdictFollowsTheNewestRunEvenWhenAnotherFinishedFirst() {
+        chains = List.of(clean(100), running(102), new Chain(103, "queued", "UNKNOWN", false));
+
+        assertThat(client().latestRunAll(TOK, PR)).map(TcModel.Build::id).contains(103L);
+        assertThat(locators).singleElement().asString().contains("branch:(name:pull/13654/head)",
+            "defaultFilter:false", "personal:false");
+    }
+
+    @Test
     void movingTheNewRunToTheFrontOfTheQueueDoesNotRestoreThePreviousReport() {
         chains = List.of(clean(9391879L), clean(9392100L));
 

@@ -290,6 +290,15 @@ class ClientCommandTest {
     }
 
     @Test
+    void verdictInAClientPrLinksToThatClientWithoutQueuingAnything() {
+        clientComment(1L, "/verdict", "Author");
+
+        verify(github).appComment(eq(CLIENT_REPO), eq(PR), eq("author"), contains(PAGE));
+        verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
+        verify(tc, never()).latestRunAll(anyString(), anyInt());
+    }
+
+    @Test
     void aStrangerRequestingFailedSuitesInAClientPrIsDirectedToRunAll() {
         clientComment(1L, "/rerun-failed", "Someone");
 

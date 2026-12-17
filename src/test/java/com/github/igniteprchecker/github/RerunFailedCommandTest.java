@@ -567,7 +567,7 @@ class RerunFailedCommandTest {
         when(github.commentUrl(42, 501L)).thenReturn(URL + 501);
         when(github.appComment(eq(42), eq(owner), contains("original verdict")))
             .thenReturn(new GithubClient.PostedComment(501L, URL + 501));
-        standing.postRerunVerdict(owner, owner, owner, verdict(List.of()), "original verdict");
+        standing.postRequestedVerdict(owner, owner, owner, verdict(List.of()), "original verdict");
         clearInvocations(github);
     }
 
