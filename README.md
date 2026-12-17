@@ -49,8 +49,11 @@ each label means and what to do about it.
   comment on an Ignite PR queues RunAll under your TeamCity account. The checker's GitHub account answers: a
   comment of its own tells how the run goes, and a new one mentions you when the verdict is ready. After automatic
   re-runs finish, `/run-all` posts the full verdict even if **Post my runs' verdicts in the PR** is off.
-  On a PR with merge conflicts, `/run-all` queues RunAll only with `force`, as in `/run-all force`. In Apache Ignite PRs,
-  `/rerun-failed` re-runs failed suites once on the PR's current head. See
+  On a PR with merge conflicts, `/run-all` queues RunAll only with `force`, as in `/run-all force`.
+  In Apache Ignite PRs, `/rerun-failed` re-runs failed suites once on the PR's current head.
+  To get the full verdict for the latest RunAll without starting builds or re-runs, post `/verdict`.
+  This works even if someone started the run directly in TeamCity. The checker waits for the result if needed
+  and mentions you in the PR. See
   [Working from the PR](docs/features.md#working-from-the-pr-commands). In Python, PHP and Node.js thin client PRs,
   `/run-all` runs the client's suite against Ignite master. There, too, `/run-all` on a PR with merge conflicts
   needs `force`. The auto re-run and the JIRA visa work there as well. Each project has its own PR list and pages,
@@ -147,9 +150,9 @@ has every reason and threshold.
   So ⚙ names an expiry only when all the user's working tokens expire at the same time. Otherwise it says the expiry
   is unknown. GitHub names the expiry of the token itself. The checker accepts a token without an expiry too. The
   checker asks each service about a token at most once an hour, when the user opens ⚙ or saves a token.
-- **The app account** is the GitHub account of `GITHUB_TOKEN`. The checker reads GitHub under it, and everything it
-  writes in a PR comes from it, for every user alike: verdict comments, which mention the run's starter, the stories of
-  `/run-all`, reactions, replies and the reports of tests added to suites. It edits and deletes only its own comments.
+- **The app account** is the GitHub account of `GITHUB_TOKEN`. The checker uses it to read GitHub and post verdicts,
+  `/run-all` progress updates, reactions, replies and reports of tests added to suites in PRs.
+  It edits and deletes only its own comments.
   Use a separate account with no rights in `apache/*` and a classic token with the `public_repo` scope: a leaked token
   then cannot push to Apache Ignite. Give the token an expiry, say 90 days: a copy of a token without one works until
   someone revokes it. When GitHub makes its writes wait (a secondary rate limit) they go out later, and

@@ -189,7 +189,7 @@ On the master board the row of a problem suite names the same causes with tags: 
 | `Visa: unknown, TeamCity does not say who started this run` | Only the starter's option posts an automatic visa, and TeamCity named no starter. | To post it yourself, press **Post to JIRA**. |
 | `The PR title names no IGNITE ticket` | What the **?** of the first group says next to a grey **Post**. A visa goes to the IGNITE ticket the PR title names. The key may be in any case. | Put the key in the PR title. |
 | **Post to JIRA** | The button of the `Verdict to JIRA:` group: **Post**, or **Update** once the verdict changed after your visa of the run went into the ticket. It posts the visa of the run on the page now, to the IGNITE ticket the PR title names, as your comment in JIRA. It uses the JIRA token you saved in ⚙ for Visa my runs in JIRA; the checker keeps your JIRA token nowhere else. It asks first, in a dialog: the question names the run and the ticket, a line says whose comment the visa is, and under it stands the visa as it will be posted. **Cancel**, Esc and a click outside the dialog post nothing. The visa has the text of the run's automatic visa for the verdict as it is now, without the line about auto re-run waves. Its last line names you by your ci2 user name, and by your GitHub login when it is proven. Pressed again for the same run, it updates your comment instead of adding one. The button is grey until the verdict is final, the PR title names a ticket and you have a JIRA token saved. When TeamCity errors left part of the verdict unchecked, the button also waits up to 20 minutes while the checker checks that part again. A click on the grey button says why in the line under the groups, and the **?** of the group says it too. | — |
-| **Post to PR** | The button of the `to PR:` group: **Post**, or **Update** once the verdict changed after the checker's verdict comment of the run went into the PR. It posts the verdict of the run on the page to the PR now, as a comment of the checker's GitHub account. It asks first, in a dialog: the question names the run and the PR, a line says whose comment it is, and under it stands the comment as it will be posted. **Cancel**, Esc and a click outside the dialog post nothing. The comment has the text of the run's automatic verdict comment, with the verdict as it is now. It leaves out the lines about the starter's visa and auto re-run waves. It mentions whoever started the run when their GitHub login is proven. Its last line names you by your ci2 user name, and by your GitHub login when it is proven. A run has one verdict comment. The checker's verdict comment of a run comes from **Post my runs' verdicts in the PR**, a `/run-all` or an earlier press. When the PR already has this comment for this run, the press updates it, and its last line says who updated it. Otherwise the press posts a new one. The button is grey until the verdict is final. It is also grey while the checker cannot write to GitHub: the checker has no `GITHUB_TOKEN`, GitHub refuses that token, or GitHub asked the checker to wait. When TeamCity errors left part of the verdict unchecked, the button also waits up to 20 minutes while the checker checks that part again. A click on the grey button says why in the line under the groups, and the **?** of the group says it too. | — |
+| **Post to PR** | The button of the `to PR:` group: **Post**, or **Update** once the verdict changed after the checker's verdict comment of the run went into the PR. It posts the verdict of the run on the page to the PR now, as a comment of the checker's GitHub account. It asks first, in a dialog: the question names the run and the PR, a line says whose comment it is, and under it stands the comment as it will be posted. **Cancel**, Esc and a click outside the dialog post nothing. The comment has the text of the run's automatic verdict comment, with the verdict as it is now. It leaves out the lines about the starter's visa and auto re-run waves. It mentions whoever started the run when their GitHub login is proven. Its last line names you by your ci2 user name, and by your GitHub login when it is proven. A run has one verdict comment. The checker uses the same comment for **Post my runs' verdicts in the PR**, `/run-all`, `/rerun-failed`, `/verdict` and this button. When the PR already has this comment for this run, the press updates it, and its last line says who updated it. Otherwise the press posts a new one. The button is grey until the verdict is final. It is also grey while the checker cannot write to GitHub: the checker has no `GITHUB_TOKEN`, GitHub refuses that token, or GitHub asked the checker to wait. When TeamCity errors left part of the verdict unchecked, the button also waits up to 20 minutes while the checker checks that part again. A click on the grey button says why in the line under the groups, and the **?** of the group says it too. | — |
 | **Visa my runs in JIRA** (⚙) | When a RunAll you started finishes, its verdict goes to the IGNITE ticket the PR title names, once per run; with auto re-run on too, once the re-runs settle. The title needs an IGNITE-NNNN key: no key, no visa. No visa while a newer RunAll of the PR is going, and none that repeats the last one for the same commit. | — |
 
 ### Thresholds
@@ -448,7 +448,7 @@ your runs. You can read public verdicts without setting up an account.
 | Re-run failed suites automatically | **Re-run failed suites of my runs** | [TeamCity login](#teamcity-login) |
 | Post verdicts for runs you start on the page or in TeamCity | **Post my runs' verdicts in the PR** | [TeamCity login](#teamcity-login). A `/run-all` command already includes the verdict. |
 | Post the verdict to the IGNITE ticket named in the PR title | **Visa my runs in JIRA** | [JIRA token](#jira-token) |
-| Start runs from [PR comments](#working-from-the-pr-commands) | **PR commands** | [Link GitHub](#github-account) |
+| Start a run or request a verdict in a [PR comment](#working-from-the-pr-commands) | **PR commands** | [Link GitHub](#github-account) |
 | Fix checkstyle before `/run-all` on your own Ignite PR | **Fix checkstyle before my commanded runs** | **PR commands** and a [GitHub token for commits](#github-token-for-commits) |
 | Include new tests missing from suites in your own Ignite PR | **Add my PR's tests that no suite runs** | [GitHub token for commits](#github-token-for-commits) |
 
@@ -548,7 +548,8 @@ knows it.
   The checker's own account cannot be linked.
 - **Unlink** forgets the account: **PR commands** go off, and so do the options that commit, with your GitHub token.
   Switching off your last option forgets the account too, and the journal says so.
-- **PR commands** lets you start RunAll or re-run failed suites from a [PR comment](#working-from-the-pr-commands).
+- **PR commands** lets you start RunAll, re-run failed suites or request a verdict in a
+  [PR comment](#working-from-the-pr-commands).
   This option stores only your GitHub login, your GitHub account's id and your TeamCity token. If you enable only
   this option, the checker keeps your token out of the pool for background work. It checks the account id, so
   someone who takes your old login cannot issue commands as you.
@@ -710,20 +711,21 @@ page to switch to Russian, or share a link such as `/ignite?pr=42&lang=ru`.
   enabled by default and the journal shows no manual changes to options, language or saved tokens.
 - In a RunAll visa the glossary link is on the line that names the run. When the checker adds more details,
   the lines about the tested commit and the automatic re-runs come after it.
-- The PR comment comes from the checker's account and opens with a mention of the run's starter when their GitHub
-  login is proven, so GitHub tells them. When the PR title names no IGNITE ticket and the visa option is on, it says
+- The checker posts automatic verdicts from its own account. It mentions whoever started the run if they linked
+  their GitHub account. When the PR title names no IGNITE ticket and the visa option is on, the comment says
   why no visa came.
 - Once a newer RunAll of the PR has finished, each older verdict comment in the PR gets a last line saying it is
   superseded and where the newer verdict is.
 
 ## Working from the PR (commands)
 
-The whole cycle, from the start to the verdict, can happen in the pull request. In ⚙, press **Link GitHub** under
-GitHub account: that switches on **PR commands**, and no GitHub token of yours is kept for them. The checker answers
-from its own GitHub account, the app account.
+Sign in to the checker with a valid TeamCity token. In ⚙, press **Link GitHub** under **GitHub account**.
+This enables **PR commands**. The checker replies from its own GitHub account.
+It does not store your GitHub token for commands.
 
 | Command | What it does |
 |---|---|
+| `/verdict` | Posts the full verdict for the latest RunAll and links to the PR page in the checker. Works only in Apache Ignite PRs. Never starts builds or re-runs. |
 | `/run-all` (also `/runall`) | Queues the whole RunAll chain under your own TeamCity account. |
 | `/run-all top` (also `--top`) | The same, at the top of the ci2 queue; if ci2 does not let your account reorder the queue, at its end, and the ack says so. |
 | `/top` | Moves the RunAll your `/run-all` started on this PR to the top of the queue, while it still waits; the run's story says so. |
@@ -741,6 +743,14 @@ For an Ignite PR, the checker reads the target branch from GitHub and shows it b
   sees a link nobody expected. One line per link: after you press **Link GitHub** again for the account already linked,
   its next command does not get the line again. After a change of the server key the first command of each linked
   account gets the line again: whoever had the old key could link an account to any user.
+- Post `/verdict` without arguments in a new comment. The checker uses the latest RunAll for this PR, even if
+  someone else started it directly in TeamCity. If there is no RunAll, the checker suggests `/run-all`.
+  If the run is still in progress, the checker waits for it to finish. If the run is cancelled, the checker
+  does not post an older result in its place.
+- The checker mentions you when it posts the verdict. If the run already has a verdict comment, the checker
+  updates it and mentions you in a separate reply linking to the verdict. The verdict warns you if RunAll tested an
+  older commit or if the results come from different commits (a mixed run). In either case, use `/run-all` to
+  check the PR's current head.
 - Before posting `/rerun-failed`, wait for the latest RunAll and its re-runs to finish. It pins the suites to the PR's
   current head: if RunAll tested an earlier commit, the verdict becomes a mixed run, and `/run-all` is still needed to
   prove the PR clean. Resolve any merge conflicts first.
