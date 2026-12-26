@@ -64,10 +64,22 @@ class FailedSuiteReruns {
     record Batch(int pr, long run, String sha, List<Long> builds, List<String> suites) {
     }
 
-    record Answer(String text, Batch batch) {
+    sealed interface Answer {
+        String text();
+
         static Answer skip(String reason) {
-            return new Answer("Nothing was queued. " + reason, null);
+            return new Skipped("Nothing was queued. " + reason);
         }
+    }
+
+    record Skipped(String text) implements Answer {
+    }
+
+    record Queued(String text, Batch batch) implements Answer {
+    }
+
+    /** No new builds. A result is reusable only when the suites stayed settled through analysis. */
+    record Report(long run, String text, AnalysisResult ready) implements Answer {
     }
 
     Answer start(int pr, StandingVisas.GhActor actor, Set<Long> followed) {
@@ -87,34 +99,48 @@ class FailedSuiteReruns {
         if (blocked.isPresent())
             return Answer.skip(blocked.get());
 
-        AnalysisResult result = analyzer.analyzeAfterNow(token, pr, chain.id());
-        if (result.live() || result.finishedAt() == 0 || result.incompleteSince() > 0)
-            return Answer.skip("The verdict is still incomplete. Wait for the next update and try again.");
-        if (!ready(result, pr, chain.id(), pull))
-            return Answer.skip(STALE);
+        // A retry can finish after we read its failure but before we see the queue. Read the failures
+        // once more in that case. If results keep changing, follow the verdict without guessing what to queue.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long analysisStartSec = System.currentTimeMillis() / 1000;
+            AnalysisResult result = analyzer.analyzeAfterNow(token, pr, chain.id());
+            if (result.live() || result.finishedAt() == 0 || result.incompleteSince() > 0)
+                return Answer.skip("The verdict is still incomplete. Wait for the next update and try again.");
+            if (!ready(result, pr, chain.id(), pull))
+                return Answer.skip(STALE);
 
-        List<String> suites = FailedSuites.of(result, pull.head());
-        if (suites.isEmpty())
-            return Answer.skip("RunAll " + chain.id() + " has no failed suites eligible for a re-run.");
-        if (suites.size() > StandingVisas.MAX_SUITES_PER_RERUN)
-            return Answer.skip(suites.size() + " suites exceed the limit of " + StandingVisas.MAX_SUITES_PER_RERUN
-                + ". Check for a shared cause first.");
+            List<String> suites = FailedSuites.of(result, pull.head());
+            if (suites.isEmpty()) {
+                if (standing.suitesSettledSince(token, pr, chain, analysisStartSec))
+                    return new Report(chain.id(), null, result);
+                return new Report(chain.id(), "I’m waiting for the latest suite results.", null);
+            }
+            if (suites.size() > StandingVisas.MAX_SUITES_PER_RERUN)
+                return Answer.skip(suites.size() + " suites exceed the limit of " + StandingVisas.MAX_SUITES_PER_RERUN
+                    + ". Check for a shared cause first.");
+            if (suites.contains(runAll))
+                return Answer.skip("The failed list includes RunAll itself. Check the build chain in TeamCity.");
 
-        // Analysis can take minutes. Recheck the chain, queue and head before the first write.
-        Set<String> active = active(token, pr);
-        if (suites.contains(runAll))
-            return Answer.skip("The failed list includes RunAll itself. Check the build chain in TeamCity.");
-        if (active.contains(runAll))
-            return Answer.skip(WAIT);
-        Optional<String> blockedNow = notSettledReason(pr, chain);
-        if (blockedNow.isPresent())
-            return Answer.skip(blockedNow.get());
-        GithubClient.PullState nowPull = github.pullState(pr).orElseThrow();
-        if (!latest(token, pr, chain.id()) || !ready(result, pr, chain.id(), nowPull)
-            || !pull.head().equalsIgnoreCase(nowPull.head()))
-            return Answer.skip("The PR or its latest RunAll changed. Check the current verdict first.");
+            Optional<String> blockedNow = notSettledReason(pr, chain);
+            if (blockedNow.isPresent())
+                return Answer.skip(blockedNow.get());
+            GithubClient.PullState nowPull = github.pullState(pr).orElseThrow();
+            if (!latest(token, pr, chain.id()) || !ready(result, pr, chain.id(), nowPull)
+                || !pull.head().equalsIgnoreCase(nowPull.head()))
+                return Answer.skip("The PR or its latest RunAll changed. Check the current verdict first.");
 
-        return queue(actor, result, pull.head(), suites, active);
+            Set<String> active = active(token, pr);
+            if (active.contains(runAll))
+                return Answer.skip(WAIT);
+            if (active.containsAll(suites)) {
+                String what = suites.size() == 1 ? "The failed suite is" : "All " + suites.size() + " retries are";
+                return new Report(chain.id(), what + " already queued or running for RunAll " + chain.id() + ".", null);
+            }
+            if (!tc.branchFinishedAfter(token, pr, analysisStartSec - 1))
+                return queue(actor, result, pull.head(), suites, active);
+        }
+
+        return new Report(chain.id(), "Suite results keep changing, so I didn’t queue any retries.", null);
     }
 
     private Set<String> active(String token, int pr) {
@@ -210,9 +236,9 @@ class FailedSuiteReruns {
             + (refused ? " Log in to the checker with a fresh TeamCity token to resume tracking." : "")
             + (failed.isEmpty() ? "" : " Could not confirm " + failed.size() + " (" + String.join(", ", failed) + ").");
         if (queued.isEmpty())
-            return new Answer(text, null);
+            return new Skipped(text);
 
-        return new Answer(text + " I’ll mention you here with the updated verdict.",
+        return new Queued(text + " I’ll mention you here with the updated verdict.",
             new Batch(pr, result.buildId(), targetSha, List.copyOf(queued), suites));
     }
 

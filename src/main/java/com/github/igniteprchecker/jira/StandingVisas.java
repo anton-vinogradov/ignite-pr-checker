@@ -1589,10 +1589,12 @@ public class StandingVisas implements SnapshotCache {
         if (result == null || result.live() || analyzer.stillRetrying(result))
             return Optional.empty();
 
-        // A suite can start and finish while the checker is reading the rest of the chain.
-        if (waitingForSuites(token, pr, chain) || tc.branchFinishedAfter(token, pr, start - 1))
-            return Optional.empty();
-        return Optional.of(result);
+        return suitesSettledSince(token, pr, chain, start) ? Optional.of(result) : Optional.empty();
+    }
+
+    /** A suite can start and finish while the checker is reading the rest of the chain. */
+    public boolean suitesSettledSince(String token, int pr, TcModel.Build chain, long analysisStartSec) {
+        return !waitingForSuites(token, pr, chain) && !tc.branchFinishedAfter(token, pr, analysisStartSec - 1);
     }
 
     private boolean waitingForSuites(String token, int pr, TcModel.Build chain) {

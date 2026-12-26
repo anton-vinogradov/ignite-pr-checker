@@ -456,6 +456,9 @@ public class PrCommands implements SnapshotCache {
 
     /** Keep the linked account and build IDs across restarts. Look up the token again for each poll. */
     private record VerdictRequest(int pr, String user, long githubId, long run, long requestedAt) {
+        boolean matches(int number, String username, long author, long build) {
+            return pr == number && user.equals(username) && githubId == author && run == build;
+        }
     }
 
     private void requestVerdict(GithubClient.IssueComment c, StandingVisas.GhActor actor, PrRef pr, Cmd cmd) {
@@ -487,17 +490,39 @@ public class PrCommands implements SnapshotCache {
             return;
         }
 
-        react(pr, user, c.id(), "eyes");
+        String progress = "finished".equalsIgnoreCase(chain.state()) ? null
+            : "RunAll " + chain.id() + " is still in progress.";
+        followVerdict(c, actor, pr, cmd, chain.id(), progress, null);
+    }
+
+    private void followVerdict(GithubClient.IssueComment c, StandingVisas.GhActor actor, PrRef pr, Cmd cmd,
+        long run, String progress, AnalysisResult ready) {
+        String user = actor.username();
         long now = clock.getAsLong();
-        if (!"finished".equalsIgnoreCase(chain.state())) {
+        VerdictRequest request = new VerdictRequest(pr.number(), user, c.user().id(), run, now);
+        if (!stillLinked(request))
+            return;
+        react(pr, user, c.id(), "eyes");
+        if (verdictRequests.values().stream().anyMatch(r -> r.matches(pr.number(), user, c.user().id(), run)))
+            return;
+
+        handledTotal.incrementAndGet();
+        log.info("{} by {} on PR {} follows RunAll {}", cmd.name(), user, pr, run);
+        if (ready != null) {
+            try {
+                if (standing.asUser(user, () -> publishVerdict(c.id(), request, actor.tcToken(), ready)))
+                    return;
+            }
+            catch (RuntimeException e) {
+                log.warn("Will retry the verdict for PR {} RunAll {} ({})", pr, run, e.getClass().getSimpleName());
+            }
+        }
+        if (progress != null) {
             // A delayed progress message could arrive after the verdict.
             sent(new Reply("verdict-wait:" + c.id(), pr.number(), user, 0, null,
-                "@" + c.user().login() + " RunAll " + chain.id() + " is still in progress."
-                    + " I’ll mention you here with the verdict.", now, null));
+                "@" + c.user().login() + " " + progress + " I’ll mention you here with the verdict.", now, null));
         }
-        verdictRequests.put(c.id(), new VerdictRequest(pr.number(), user, c.user().id(), chain.id(), now));
-        handledTotal.incrementAndGet();
-        log.info("/verdict by {} on PR {} follows RunAll {}", user, pr, chain.id());
+        verdictRequests.putIfAbsent(c.id(), request);
     }
 
     private boolean stillLinked(VerdictRequest request) {
@@ -525,7 +550,8 @@ public class PrCommands implements SnapshotCache {
             verdictRequests.remove(commentId);
         }
         catch (RuntimeException e) {
-            log.warn("/verdict for PR {} will retry ({})", request.pr(), e.getClass().getSimpleName());
+            log.warn("Will retry the verdict for PR {} RunAll {} ({})", request.pr(), request.run(),
+                e.getClass().getSimpleName());
         }
     }
 
@@ -562,25 +588,32 @@ public class PrCommands implements SnapshotCache {
         if (result.isEmpty())
             return false;
 
-        AnalysisResult verdict = result.get();
+        return publishVerdict(commentId, request, token, result.get());
+    }
+
+    private boolean publishVerdict(long commentId, VerdictRequest request, String token, AnalysisResult verdict) {
+        int pr = request.pr();
         GithubClient.PullState current = github.pullState(pr).orElseThrow();
         if (!current.open() || current.merged() || !Objects.equals(current.targetBranch(), verdict.targetBranch()))
             return false;
 
         String text = standing.requestedVerdictText(request.user(), verdict, current.head());
         TcModel.Build latest = tc.latestRunAll(token, pr).orElse(null);
-        if (latest == null || latest.id() < chain.id())
+        if (latest == null || latest.id() < verdict.buildId())
             return false;
-        if (latest.id() != chain.id()) {
+        if (latest.id() != verdict.buildId()) {
             followLatest(commentId, request, latest);
             return false;
         }
+        if (!"finished".equalsIgnoreCase(latest.state()) || latest.canceledInfo() != null
+            || "UNKNOWN".equals(latest.status()))
+            return false;
 
         String login = standing.provenGhLogin(request.user());
         if (login == null || !stillLinked(request))
             return true;
 
-        return deliverVerdict(key, request.user(), login, TcClient.starter(chain), verdict, text,
+        return deliverVerdict("verdict:" + commentId, request.user(), login, TcClient.starter(latest), verdict, text,
             "[Current report](" + publicUrl + "/ignite?pr=" + pr + ") · ");
     }
 
@@ -614,13 +647,21 @@ public class PrCommands implements SnapshotCache {
             answer = FailedSuiteReruns.Answer.skip("I couldn’t verify the run. " + queueFailure(e) + ".");
         }
 
-        if (answer.batch() != null) {
-            manualWaves.put(c.id(), new ManualWave(user, c.user().login(), answer.batch(), clock.getAsLong()));
-            handledTotal.incrementAndGet();
-            log.info("/rerun-failed by {} on PR {} queued {} for RunAll {}", user, pr, answer.batch().builds(),
-                answer.batch().run());
+        if (answer instanceof FailedSuiteReruns.Report report) {
+            followVerdict(c, actor, pr, cmd, report.run(), report.text(), report.ready());
+            return;
         }
-        react(pr, user, c.id(), answer.batch() == null ? "confused" : "rocket");
+        if (answer instanceof FailedSuiteReruns.Queued queued) {
+            manualWaves.put(c.id(), new ManualWave(user, c.user().login(), queued.batch(), clock.getAsLong()));
+            // This wave will notify the same author when the new builds finish.
+            verdictRequests.values().removeIf(r -> r.matches(pr.number(), user, c.user().id(), queued.batch().run()));
+            handledTotal.incrementAndGet();
+            log.info("/rerun-failed by {} on PR {} queued {} for RunAll {}", user, pr, queued.batch().builds(),
+                queued.batch().run());
+            react(pr, user, c.id(), "rocket");
+        }
+        else
+            react(pr, user, c.id(), "confused");
         explain(pr, user, c, answer.text() + " · " + VisaService.COMMANDS_LINK);
     }
 
