@@ -1,6 +1,8 @@
 package com.github.igniteprchecker.analysis;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.github.igniteprchecker.analysis.model.AbandonedTests;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
@@ -143,7 +145,8 @@ public class PublicVerdicts implements SnapshotCache {
             "ignite".equals(project) ? r.targetBranch() : null, r.missingBaselineSuites(),
             r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash(), r.mergedAt(), failedBuild, List.copyOf(skipped),
             unstable, revision(igniteSha), rerunId != null && rerunId > 0 ? rerunId : null, recoveredBuild,
-            otherCodeRuns, r.outdatedRules() ? null : TestVerdict.RULES, r.live() ? r.liveBuildId() : null);
+            otherCodeRuns, r.outdatedRules() ? null : TestVerdict.RULES, r.live() ? r.liveBuildId() : null,
+            SuiteCheck.of(project, revision(sha), r.abandonedTests()));
     }
 
     private static String failedRootOnly(AnalysisResult r, List<BrokenGroup> groups, List<Item> cancelled,
@@ -171,6 +174,7 @@ public class PublicVerdicts implements SnapshotCache {
                 || current.baselineAt() > next.baselineAt()
                 || current.baselineAt() == next.baselineAt() && current.baselineBuildId() >= next.baselineBuildId())
                 return false;
+            next = preserveSuiteCheck(current, next);
 
             if (snapshot != null) {
                 List<Report> copy = new ArrayList<>(reports.values());
@@ -201,6 +205,7 @@ public class PublicVerdicts implements SnapshotCache {
                 return;
             if (previous.revision() != null && report.revision() == null)
                 report = report.withRevision(previous.revision());
+            report = preserveSuiteCheck(previous, report);
             if (previous.mergedAt() != null && previous.mergedAt() > 0
                 && (report.mergedAt() == null || report.mergedAt() <= 0))
                 return;
@@ -247,6 +252,32 @@ public class PublicVerdicts implements SnapshotCache {
 
         return reports.values().stream().filter(r -> r.matches(project, pr, sha))
             .max(Comparator.comparingLong(Report::buildId));
+    }
+
+    public synchronized Optional<AbandonedTests> decidedAbandonedTests(String project, int pr, long build, String sha) {
+        if (revision(sha) == null)
+            return Optional.empty();
+        return find(project, pr, build, sha).map(Report::suiteCheck).filter(SuiteCheck::decided)
+            .map(sc -> new AbandonedTests(sc.state(), sc.sha() != null ? sc.sha() : sha, sc.url(), sc.classes(), true,
+                null));
+    }
+
+    public synchronized Optional<Report> applySuiteCheck(String project, int pr, long build, String sha,
+        AbandonedTests check) {
+        if (!supports(project) || check == null || revision(sha) == null)
+            return Optional.empty();
+        Report current = reports.get(build);
+        if (current == null || !current.matches(project, pr, sha))
+            return Optional.empty();
+        SuiteCheck nextCheck = SuiteCheck.of(project, revision(sha), check);
+        if (current.suiteCheck() != null && current.suiteCheck().decided()
+            && (nextCheck == null || !nextCheck.decided()))
+            return Optional.of(current);
+        if (Objects.equals(current.suiteCheck(), nextCheck))
+            return Optional.of(current);
+        Report updated = current.withSuiteCheck(nextCheck);
+        reports.put(build, updated);
+        return Optional.of(updated);
     }
 
     public static String revision(String sha) {
@@ -374,7 +405,52 @@ public class PublicVerdicts implements SnapshotCache {
         }
     }
 
+    private static Report preserveSuiteCheck(Report previous, Report next) {
+        if (previous == null || previous.suiteCheck() == null || !previous.suiteCheck().decided())
+            return next;
+        if (next.suiteCheck() != null && next.suiteCheck().decided())
+            return next;
+        if (previous.revision() != null && next.revision() != null
+            && !previous.revision().equalsIgnoreCase(next.revision()))
+            return next;
+
+        return next.withSuiteCheck(previous.suiteCheck());
+    }
+
     public record Item(String suiteName, long suiteBuildId, String name, String reason) {
+    }
+
+    public record SuiteCheck(AbandonedTests.State state, String sha, String url, List<String> classes,
+        @JsonInclude(JsonInclude.Include.NON_NULL) AbandonedTests.Reason reason) {
+        static final SuiteCheck NOT_APPLICABLE =
+            new SuiteCheck(AbandonedTests.State.NOT_APPLICABLE, null, null, List.of(), null);
+
+        public SuiteCheck(AbandonedTests.State state, String sha, String url, List<String> classes) {
+            this(state, sha, url, classes, null);
+        }
+
+        public SuiteCheck {
+            AbandonedTests clean = new AbandonedTests(state, sha, url, classes, true, reason);
+            state = clean.state();
+            sha = clean.sha();
+            url = clean.url();
+            classes = clean.classes();
+            reason = clean.reason();
+        }
+
+        static SuiteCheck of(String project, String revision, AbandonedTests check) {
+            if (!"ignite".equals(project))
+                return NOT_APPLICABLE;
+            if (check == null)
+                return null;
+            return new SuiteCheck(check.state(), check.sha() != null ? check.sha() : revision, check.url(),
+                check.classes(), check.reason());
+        }
+
+        boolean decided() {
+            return state == AbandonedTests.State.CLASSES_FOUND || state == AbandonedTests.State.NONE_FOUND
+                || state == AbandonedTests.State.NOT_APPLICABLE;
+        }
     }
 
     public record Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
@@ -384,7 +460,23 @@ public class PublicVerdicts implements SnapshotCache {
         String targetBranch, List<String> missingBaselineSuites, long baselineBuildId, long baselineAt,
         String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites, List<Item> unstableSuites,
         String igniteSha, Long rerunId, String recoveredBuild, List<RunRef> otherCodeRuns, Integer rules,
-        Long liveBuildId) {
+        Long liveBuildId, SuiteCheck suiteCheck) {
+        public Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
+            Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
+            boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch,
+            List<Item> unverified, List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites,
+            List<Item> filtered, String tcBase, String targetBranch, List<String> missingBaselineSuites,
+            long baselineBuildId, long baselineAt, String prEvidenceHash, Long mergedAt, String failedBuild,
+            List<Item> skippedSuites, List<Item> unstableSuites, String igniteSha, Long rerunId, String recoveredBuild,
+            List<RunRef> otherCodeRuns, Integer rules, Long liveBuildId) {
+            this(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused, mixed,
+                interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites, shrunkSuites,
+                cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId, baselineAt,
+                prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
+                recoveredBuild, otherCodeRuns, rules, liveBuildId,
+                "ignite".equals(project) ? null : SuiteCheck.NOT_APPLICABLE);
+        }
+
         public Report {
             // Older versions could clear a failed test when its suite passed without running it.
             if ("ignite".equals(project) && (rules == null || rules != TestVerdict.RULES)) {
@@ -394,6 +486,13 @@ public class PublicVerdicts implements SnapshotCache {
                 // Older reports could count an unknown revision as a different commit.
                 if (otherCodeRuns == null || otherCodeRuns.isEmpty())
                     mixed = false;
+            }
+            if (!"ignite".equals(project) && suiteCheck == null)
+                suiteCheck = SuiteCheck.NOT_APPLICABLE;
+            if (suiteCheck != null && suiteCheck.state() == AbandonedTests.State.CLASSES_FOUND) {
+                if (standing == Caveats.Standing.CLEAN)
+                    standing = Caveats.Standing.UNPROVEN;
+                onlyMasterFailures = false;
             }
             // Ignite archives written before release-branch comparisons always used master.
             if (targetBranch == null && "ignite".equals(project))
@@ -414,7 +513,15 @@ public class PublicVerdicts implements SnapshotCache {
                 mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
                 shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
                 baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
-                recoveredBuild, otherCodeRuns, rules, liveBuildId);
+                recoveredBuild, otherCodeRuns, rules, liveBuildId, suiteCheck);
+        }
+
+        private Report withSuiteCheck(SuiteCheck check) {
+            return new Report(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused,
+                mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
+                shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
+                baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
+                recoveredBuild, otherCodeRuns, rules, liveBuildId, check);
         }
 
         boolean selectedBase() {

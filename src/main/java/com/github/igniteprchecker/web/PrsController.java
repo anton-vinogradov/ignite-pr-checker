@@ -3,6 +3,7 @@ package com.github.igniteprchecker.web;
 import com.github.igniteprchecker.analysis.BlockerAnalyzer;
 import com.github.igniteprchecker.analysis.Caveats;
 import com.github.igniteprchecker.analysis.PublicVerdicts;
+import com.github.igniteprchecker.analysis.model.AbandonedTests;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrSummary;
 import com.github.igniteprchecker.jira.StandingVisas;
@@ -78,8 +79,13 @@ public class PrsController {
     private PrSummary listed(PrSummary p, boolean signedIn) {
         String triggeredBy = signedIn ? analyzer.triggeredBy(p.number()) : null;
         Caveats.Glance g = onTarget(p, analyzer.glance(p.number()));
-        if (!signedIn && g == null)
-            g = onTarget(p, publishedGlance(published, "ignite", p.number()));
+        Caveats.Glance pub = published != null && published.supports("ignite")
+            ? onTarget(p, publishedGlance(published, "ignite", p.number())) : null;
+        if (g == null)
+            g = pub;
+        else if (pub != null && !pub.covered() && g.covered()
+            && g.revision() != null && g.revision().equalsIgnoreCase(pub.revision()))
+            g = new Caveats.Glance(g.blockers(), g.watch(), false, g.revision(), g.targetBranch());
 
         return badge(p, triggeredBy, g, visas.runStep(p.number()).orElse(null));
     }
@@ -98,7 +104,10 @@ public class PrsController {
     /** The public report can outlive the analysis cache. Compare its tested revision with the listed head, too. */
     static Caveats.Glance publishedGlance(PublicVerdicts published, String project, int pr) {
         return published.find(project, pr, null, null).map(r -> new Caveats.Glance(r.blockers().size(),
-            r.watch().size(), !r.incomplete() && r.standing() == Caveats.Standing.CLEAN, r.revision(), r.targetBranch())).orElse(null);
+            r.watch().size(),
+            !r.incomplete() && r.standing() == Caveats.Standing.CLEAN
+                && (r.suiteCheck() == null || r.suiteCheck().state() != AbandonedTests.State.CLASSES_FOUND),
+            r.revision(), r.targetBranch())).orElse(null);
     }
 
     static PrSummary badge(PrSummary p, String triggeredBy, Caveats.Glance g, PrSummary.RunStep run) {

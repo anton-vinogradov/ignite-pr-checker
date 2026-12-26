@@ -13,8 +13,8 @@ import java.util.List;
 public record PrTests(long buildId, List<TestClass> classes, String note, SuiteCheck suiteCheck, boolean runsKnown) {
     /**
      * One test class the PR adds ({@code added}) or changes, as its file names it, with its tests' runs in the
-     * RunAll; none when no suite of the RunAll ran it. {@code notInSuite}: Ignite's check finds it in no test suite,
-     * so CI never runs it. {@code atRun}: what the RunAll's revision tells of a class with no runs; null when not
+     * RunAll; none when no suite of the RunAll ran it. {@code notInSuite}: Ignite's check finds it in no test suite.
+     * {@code atRun}: what the RunAll's revision tells of a class with no runs; null when not
      * asked or not known.
      */
     public record TestClass(String name, String path, boolean added, List<Run> runs, boolean notInSuite,
@@ -62,7 +62,7 @@ public record PrTests(long buildId, List<TestClass> classes, String note, SuiteC
     public record SuiteCheck(State state, String sha, String url, String reason, List<String> elsewhere) {
         /** FAILED names classes in no suite; RUNNING, SKIPPED and UNKNOWN tell nothing of any class. */
         public enum State {
-            PASSED, FAILED, RUNNING, SKIPPED, UNKNOWN
+            PASSED, FAILED, RUNNING, SKIPPED, UNKNOWN, NOT_APPLICABLE
         }
     }
 }

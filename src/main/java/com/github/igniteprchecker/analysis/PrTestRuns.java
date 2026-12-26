@@ -1,5 +1,6 @@
 package com.github.igniteprchecker.analysis;
 
+import com.github.igniteprchecker.analysis.model.AbandonedTests;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.PrTests;
 import com.github.igniteprchecker.github.GithubClient;
@@ -155,12 +156,9 @@ public class PrTestRuns {
         catch (RuntimeException e) {
             return new PrTests(buildId, List.of(), "GitHub could not list the PR's files", null, false);
         }
-        if (classes.isEmpty())
-            return new PrTests(buildId, List.of(), null, null, true);
-
         CompletableFuture<Head> checked = CompletableFuture.supplyAsync(
             () -> headOf(verdict.isPresent() ? filesAt.head() : head(pr, null)), lookups);
-        Ran ran = known.orElseGet(() -> {
+        Ran ran = classes.isEmpty() ? new Ran(List.of(), Map.of(), null, true) : known.orElseGet(() -> {
             Ran now = lookUp(token, buildId, classes, running, targetBranch, finishedBy, verdict.orElse(null));
             if (now.keep())
                 kept.put(asked, now);
@@ -168,15 +166,28 @@ public class PrTestRuns {
             return now;
         });
         Head head = checked.join();
-        Map<ClassFile, PrTests.AtRun> atRun = running || ran.byClass() == null ? Map.of()
+        rememberHeadCheck(pr, buildId, head);
+        Map<ClassFile, PrTests.AtRun> atRun = classes.isEmpty() || running || ran.byClass() == null ? Map.of()
             : atRun(token, buildId, head.sha(), unexplained(ran, head.check()));
 
         return answer(buildId, ran, head.check(), atRun);
     }
 
+    private void rememberHeadCheck(int pr, long buildId, Head head) {
+        if (head == null || head.check() == null || !head.check().settled())
+            return;
+        recordSuiteCheck(pr, buildId, head.sha(), head.check());
+    }
+
+    public void recordSuiteCheck(int pr, long buildId, String sha, AbandonedTestsCheck.Outcome check) {
+        if (cache == null || check == null || !check.settled() || PublicVerdicts.revision(sha) == null)
+            return;
+        cache.applyAbandonedTests(pr, buildId, sha, AbandonedTests.of(check));
+    }
+
     /**
      * What Ignite's abandoned-tests check of the PR's head says when it finds classes in no test suite; empty when it
-     * finds none, says nothing yet, or the PR adds and changes no test class.
+     * finds none or says nothing yet.
      */
     public Optional<AbandonedTestsCheck.Outcome> notInAnySuite(int pr) {
         return notInAnySuite(pr, "master", null);
@@ -188,9 +199,6 @@ public class PrTestRuns {
 
     public Optional<AbandonedTestsCheck.Outcome> notInAnySuite(int pr, String targetBranch, String sha) {
         try {
-            if (files.get(new FileKey(pr, targetBranch, sha, null), () -> github.prTestFiles(pr)).isEmpty())
-                return Optional.empty();
-
             String commit = sha != null && !sha.isBlank() ? sha : head(pr, null);
             AbandonedTestsCheck.Outcome check = commit == null ? null : suites.of(commit);
 

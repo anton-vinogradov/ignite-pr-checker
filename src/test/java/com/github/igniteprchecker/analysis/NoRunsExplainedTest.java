@@ -207,13 +207,20 @@ class NoRunsExplainedTest {
     }
 
     @Test
-    void aPrThatChangesNoTestAsksNothingOfIgnitesCheck() {
+    void aPrThatOnlyEditsATestSuiteStillReadsIgnitesCheck() {
         when(github.prTestFiles(PR)).thenReturn(List.of());
+        when(github.prOutcome(PR)).thenReturn(new GithubClient.PrOutcome(false, false, 0, null, HEAD,
+            "IGNITE-28867 Drop SSL test from suite"));
+        check(HEAD, JOB, "failure", "org.apache.ignite.internal.ssl.SslRenewalTest");
 
-        assertThat(prTests.of(TOK, PR, CHAIN, false).suiteCheck()).isNull();
-        assertThat(prTests.notInAnySuite(PR)).isEmpty();
-        verify(github, never()).prOutcome(PR);
-        verify(github, never()).checkRuns(anyString());
+        PrTests answer = prTests.of(TOK, PR, CHAIN, false);
+
+        assertThat(answer.classes()).isEmpty();
+        assertThat(answer.suiteCheck().state()).isEqualTo(State.FAILED);
+        assertThat(answer.suiteCheck().elsewhere()).containsExactly("org.apache.ignite.internal.ssl.SslRenewalTest");
+        assertThat(prTests.notInAnySuite(PR)).hasValueSatisfying(c -> assertThat(c.classes())
+            .containsExactly("org.apache.ignite.internal.ssl.SslRenewalTest"));
+        verify(tc, never()).testRunsOfClasses(anyString(), anyLong(), any());
     }
 
     @Test

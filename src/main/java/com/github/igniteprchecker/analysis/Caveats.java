@@ -222,14 +222,14 @@ public final class Caveats {
 
     /** Whether the run covers enough for an empty blocker list to mean something. */
     public static boolean proven(AnalysisResult r) {
-        return of(r, null).isEmpty();
+        return of(r, null).isEmpty() && r.nonSuitedClasses().isEmpty();
     }
 
     /** The run's only gaps are broken suites with the same problem kind last read on master. */
     public static boolean onlyMasterFailures(AnalysisResult r, MasterSuites masters) {
         Gaps gaps = Gaps.of(r);
         return !r.outdatedRules() && r.incompleteSince() == 0 && r.missingBaselineSuites().isEmpty()
-            && r.blockers().isEmpty()
+            && r.nonSuitedClasses().isEmpty() && r.blockers().isEmpty()
             && r.watch().isEmpty() && gaps.broken() > 0 && gaps.upstream().isEmpty() && gaps.neverRan() == 0
             && gaps.shrunk() == 0 && gaps.unchecked() == 0 && !gaps.live() && r.otherCodeRuns().isEmpty()
             && gaps.causes().stream().allMatch(g -> g.suites().stream().allMatch(s -> MasterSuites.brokenLikeTarget(r, masters, g, s)));

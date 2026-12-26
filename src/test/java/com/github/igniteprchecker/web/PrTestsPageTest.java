@@ -287,7 +287,7 @@ class PrTestsPageTest {
         assertThat(running.get("check").asText()).isEqualTo("Ignite's abandoned-tests check is still running on 9a8b7c6.");
     }
 
-    /** CI never runs a class Ignite's check finds in no suite: the card says so, and what to do. */
+    /** A class Ignite's check finds in no suite is flagged in the card with what to check next. */
     @Test
     void aClassInNoSuiteIsFlaggedWithWhatToDo() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + SSL_TESTS + """
@@ -302,10 +302,10 @@ class PrTestsPageTest {
 
         assertThat(out.get("list").asText())
             .contains("SslRenewalTestnewnot in any suiteno runs in this RunAll"
-                + "CI never runs it: add it to a test suite or mark it @Ignore.")
-            .contains("SslSessionTestnot in any suiteCI never runs it: add it to a test suite or mark it @Ignore.");
+                + "Add it to a test suite or check whether it was excluded on purpose.")
+            .contains("SslSessionTestnot in any suiteAdd it to a test suite or check whether it was excluded on purpose.");
         assertThat(out.get("warnHidden").asBoolean()).isFalse();
-        assertThat(out.get("warn").asText()).isEqualTo("⚠ 2 test classes are in no test suite, so CI never runs them "
+        assertThat(out.get("warn").asText()).isEqualTo("⚠ 2 test classes are in no test suite "
             + "(Ignite's abandoned-tests check on 9a8b7c6).");
         assertThat(out.get("warnHtml").asText())
             .contains("href=\"https://github.com/apache/ignite/actions/runs/18001/job/51234567890\"");
@@ -429,7 +429,8 @@ class PrTestsPageTest {
         assertThat(out.get("verdictText").asText()).isEqualTo("No blockers found — not proven clean");
         assertThat(out.get("verdictUnproven").asBoolean()).isTrue();
         assertThat(out.get("verdictLines").asText())
-            .contains("1 new or changed test class is in no test suite, so CI never ran it");
+            .contains("1 test class is in no test suite: SslRenewalTest")
+            .doesNotContain("new or changed", "so CI never runs it");
         assertThat(out.get("verdictHelp").asText())
             .contains("Add the missing test classes to a test suite or mark them @Ignore");
         assertThat(out.get("listRow").asText()).contains("pr-badge unproven").doesNotContain("pr-badge ok");

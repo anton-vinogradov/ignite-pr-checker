@@ -441,22 +441,38 @@ function publicVerdictHtml(response, info, repo, pr) {
     const unbased = v.missingBaselineSuites || [];
     if (unbased.length)
         html += '<p class="notice">' + esc(T('No comparable suite runs on {0}: {1}.', v.targetBranch, unbased.join(', '))) + '</p>';
+    const suiteCheck = repo ? { state: 'NOT_APPLICABLE', classes: [] } : v.suiteCheck || null;
+    const abandoned = suiteCheck?.state === 'CLASSES_FOUND' ? (suiteCheck.classes || []) : [];
     const confirmed = known && !outdated && !newerRun && !v.outdatedRules && !v.mixed && (repo || info.targetBranch === compared)
-        && !unbased.length && !info.run && v.incomplete !== true;
+        && !unbased.length && !abandoned.length && !info.run && v.incomplete !== true;
     const master = repo === null && confirmed && v.onlyMasterFailures === true;
+    const abandonedOnly = abandoned.length > 0 && v.standing !== 'BLOCKERS' && v.standing !== 'WATCH' && !v.failedBuild
+        && !outdated && !v.mixed && !v.interrupted && v.incomplete !== true && !retargeted && !unbased.length
+        && !(v.brokenSuites?.length) && !(v.shrunkSuites?.length) && !(v.cancelledSuites?.length) && !(v.unverified?.length);
+    const abandonedNotice = abandoned.length
+        ? '<p class="notice">⚠ ' + abandonedTestsHtml(suiteCheck) + '</p>' : '';
+    const blockersFirst = (v.blockers || []).length > 0;
     if (newerRun && !v.outdatedRules) {
         const run = publicBuildLink(v.tcBase, v.liveBuildId, 'RunAll #' + v.liveBuildId);
         html += '<h2 class="rev-stale">' + T('Preliminary verdict') + '</h2><p>'
             + T('{0} was still running when the checker saved this report.', run) + ' '
             + T('For each suite, the report shows its latest finished run.')
             + (v.mergedAt > 0 ? '' : ' ' + T('Reload the page to check for updates.')) + '</p>';
+        if (!blockersFirst) html += abandonedNotice;
     } else {
-        html += publicHeading(v, confirmed, master);
-        const nextLine = publicNextLine(v, info, confirmed, master, outdated, retargeted);
+        html += publicHeading(v, confirmed, master, abandoned.length, abandonedOnly);
+        const nextLine = publicNextLine(v, info, confirmed, master, outdated, retargeted, abandoned.length);
         if (nextLine) html += '<p class="muted">' + esc(nextLine) + '</p>';
+        if (!blockersFirst) html += abandonedNotice;
     }
     if (!repo || compositeProject(repo))
         html += '<p>' + T('Suites run: {0} · Reused: {1}', esc(v.suitesRan), esc(v.suitesReused)) + '</p>';
+    if (!repo && !v.outdatedRules && (!suiteCheck || suiteCheck.state === 'NO_DATA')) {
+        const limit = !suiteCheck
+            ? T('Ignite\'s check for test classes outside suites was not saved with this report.')
+            : noDataLimitText(suiteCheck);
+        html += '<p class="muted">' + esc(limit) + '</p>';
+    }
     const broken = master ? matchingSuiteHeading(v.targetBranch) : T('Broken suites');
     for (const [key, label, open] of [['blockers', T('Blockers'), true], ['brokenSuites', broken, true],
         ['watch', T('Tests to watch'), true], ['unverified', T('Unverified failures'), true],
@@ -469,12 +485,13 @@ function publicVerdictHtml(response, info, repo, pr) {
             : key === 'skippedSuites' ? publicSkippedSuites(rows, v.tcBase)
             : publicSuites(rows, v.tcBase, false, v.targetBranch);
         html += publicGroup(label, rows.length, body, open);
+        if (key === 'blockers' && blockersFirst) html += abandonedNotice;
     }
     if (v.filtered?.length) html += publicFiltered(v.filtered, v.tcBase, v.targetBranch);
     return html;
 }
 
-function publicNextLine(v, info, confirmed, master, outdated, retargeted) {
+function publicNextLine(v, info, confirmed, master, outdated, retargeted, abandonedCount = 0) {
     if (v.outdatedRules)
         return T('This report may be missing the latest suite re-runs.')
             + (v.mergedAt > 0 ? '' : ' ' + T('If the PR is still open, the next analysis will update the report.'));
@@ -503,15 +520,25 @@ function publicNextLine(v, info, confirmed, master, outdated, retargeted) {
         return T('Check whether the latest suite runs included the failed tests.');
     if (v.incomplete === true || (v.unverified || []).length)
         return T('Next: recheck the verdict later after TeamCity recovers.');
+    if (abandonedCount > 0) {
+        return abandonedCount === 1
+            ? T('Next: add the test class to a suite or mark it @Ignore.')
+            : T('Next: add the test classes to a suite or mark them @Ignore.');
+    }
     return '';
 }
 
-function publicHeading(v, confirmed, master) {
+function publicHeading(v, confirmed, master, abandonedCount = 0, abandonedOnly = false) {
     if (v.outdatedRules)
         return '<h2 class="rev-stale">' + T('An earlier version of the checker saved this verdict') + '</h2>';
     if (master)
         return '<h2 class="rev-ok">' + T('No blockers found') + '</h2>' + masterFailureDetails(v.brokenSuites.length, v.targetBranch);
-    if (v.standing === 'CLEAN')
+    if (abandonedOnly) {
+        return '<h2 class="rev-stale">' + esc(abandonedCount === 1
+            ? T('No blockers found, 1 test class is in no test suite')
+            : T('No blockers found, {0} test classes are in no test suite', abandonedCount)) + '</h2>';
+    }
+    if (v.standing === 'CLEAN' && !abandonedCount)
         return confirmed ? '<h2 class="rev-ok">' + T('✓ No blockers') + '</h2>'
             : '<h2 class="rev-stale">' + T('No blockers found in this run') + '</h2>';
     if (v.standing === 'BLOCKERS') return '<h2 class="delta-new">' + T('Blockers found') + '</h2>';
@@ -2794,6 +2821,14 @@ function sameInputs(a, b) {
         && a.prEvidenceHash === b.prEvidenceHash && pushedHead(a.pushed) === pushedHead(b.pushed);
 }
 
+function sameAbandonedTests(a, b) {
+    if (a === b || !a && !b) return true;
+    if (!a || !b) return false;
+    return a.state === b.state && a.reason === b.reason && a.sha === b.sha
+        && Boolean(a.settled) === Boolean(b.settled)
+        && (a.classes || []).join(',') === (b.classes || []).join(',');
+}
+
 function pushedHead(p) {
     return p?.headRevision || p?.headSha;
 }
@@ -3126,8 +3161,13 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     lastResult = res;
     // The PR's tests take the server seconds, and drawing the verdict takes the page milliseconds: they go first.
     const asksTests = !sameInputs(prev, res) || force;
-    if (asksTests && res.repo) noPrTests(res);
-    else if (asksTests) loadPrTests(res);
+    const suiteCheckChanged = !res.repo && (!sameAbandonedTests(prev?.abandonedTests, res.abandonedTests)
+        || lastPrTests && lastPrTests.pr === res.prNumber && lastPrTests.buildId === res.buildId
+            && res.abandonedTests?.state && res.abandonedTests.state !== 'NO_DATA'
+            && !checkTold(lastPrTests.body?.suiteCheck));
+    const asksPrTests = asksTests || suiteCheckChanged;
+    if (asksPrTests && res.repo) noPrTests(res);
+    else if (asksPrTests) loadPrTests(res);
     noRunNote = '';
     if (!quiet || !prev) sayStatus(''); // a first verdict replaces "no run yet"
     renderFreshness(res);
@@ -3219,7 +3259,7 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     if (!res.repo) loadDelta(res);
     paintPrimary();
     if (asksTests && !res.repo) loadPending(res);
-    if (!asksTests) repaintPrTests(res);
+    if (!asksPrTests) repaintPrTests(res);
     paintRunActivity();
     if (!prev || prev.buildId !== res.buildId || force) loadSettling(res.prNumber);
 }
@@ -3244,14 +3284,62 @@ function listOf(el) {
     return list ? list.id : '';
 }
 
-function abandonedTestsOf(res) {
-    if (!res || res.repo || !lastPrTests || lastPrTests.previous || lastPrTests.pr !== res.prNumber
-        || lastPrTests.buildId !== res.buildId || lastPrTests.targetBranch !== res.targetBranch) return 0;
+function simpleClassName(name) {
+    const s = String(name || '');
+    return s.slice(s.lastIndexOf('.') + 1);
+}
+
+function noDataLimitText(info) {
+    const sha = info?.sha ? shortSha(info.sha) : '';
+    if (info?.reason === 'AWAITS_APPROVAL') {
+        return sha
+            ? T('Ignite\'s check for test classes outside suites on {0} is waiting for a maintainer to approve the GitHub Actions run.', sha)
+            : T('Ignite\'s check for test classes outside suites is waiting for a maintainer to approve the GitHub Actions run.');
+    }
+    if (info?.reason === 'RUNNING') {
+        return sha
+            ? T('Ignite\'s check for test classes outside suites is still running on {0}.', sha)
+            : T('Ignite\'s check for test classes outside suites is still running.');
+    }
+    return sha
+        ? T('Ignite\'s check for test classes outside suites has no result on {0}.', sha)
+        : T('Ignite\'s check for test classes outside suites has no result for this commit.');
+}
+
+function abandonedTestsHtml(info) {
+    const list = info?.classes || [];
+    const names = list.map(c => '<code>' + esc(simpleClassName(c)) + '</code>').join(', ');
+    const lead = list.length === 1
+        ? T('1 test class is in no test suite: {0}', names)
+        : T('{0} test classes are in no test suite: {1}', list.length, names);
+    const link = suiteCheckName({ url: /^https:\/\/github\.com\//.test(info?.url || '') ? info.url : null });
+    const where = info?.sha ? T(' ({0} on {1}).', link, '<code>' + esc(shortSha(info.sha)) + '</code>')
+        : ' (' + link + ').';
+    const todo = list.length === 1
+        ? T('Add it to a test suite or check whether it was excluded on purpose.')
+        : T('Add each to a test suite or check whether it was excluded on purpose.');
+    return lead + where + ' ' + esc(todo);
+}
+
+function abandonedInfoOf(res) {
+    if (!res || res.repo) return null;
+    const saved = res.abandonedTests;
+    if (saved?.state === 'CLASSES_FOUND' && saved.classes?.length)
+        return { classes: saved.classes, sha: saved.sha || res.revision, url: saved.url };
+    if (saved?.state === 'NONE_FOUND' || saved?.state === 'NOT_APPLICABLE')
+        return null;
+    if (!lastPrTests || lastPrTests.previous || lastPrTests.pr !== res.prNumber
+        || lastPrTests.buildId !== res.buildId || lastPrTests.targetBranch !== res.targetBranch) return null;
     const t = lastPrTests.body || {};
-    const classes = t.classes || [];
     const check = t.suiteCheck || null;
-    const elsewhere = check && check.state === 'FAILED' ? check.elsewhere || [] : [];
-    return classes.filter(c => c.notInSuite).length + elsewhere.length;
+    if (!check || check.state !== 'FAILED') return null;
+    if (res.revision && check.sha && res.revision.toLowerCase() !== check.sha.toLowerCase()) return null;
+    const classes = [...(t.classes || []).filter(c => c.notInSuite).map(c => c.name), ...(check.elsewhere || [])];
+    return classes.length ? { classes, sha: check.sha || res.revision, url: check.url } : null;
+}
+
+function abandonedTestsOf(res) {
+    return abandonedInfoOf(res)?.classes.length || 0;
 }
 
 // Why an empty blocker list may not mean the PR is clean, as the server words it in the PR comment and the
@@ -3263,11 +3351,8 @@ function caveatsOf(res, standing) {
         : ahead > 0 ? [T('it tested older code (see the note at the top)')] : [];
     const changed = changedTarget(res);
     if (changed) code.push(T('The PR now targets {0}. This verdict compares with {1}.', changed, res.targetBranch || 'master'));
-    const abandoned = abandonedTestsOf(res);
-    if (abandoned > 0)
-        code.push(abandoned === 1
-            ? T('1 new or changed test class is in no test suite, so CI never ran it (see This PR\'s tests)')
-            : T('{0} new or changed test classes are in no test suite, so CI never ran them (see This PR\'s tests)', abandoned));
+    const abandoned = abandonedInfoOf(res);
+    if (abandoned) code.push({ html: abandonedTestsHtml(abandoned) });
     return (res.caveats || []).map(tr).concat(code)
         .concat(standing === 'UNKNOWN_CODE' ? [T('could not check whether the PR changed since this run')] : []);
 }
@@ -3474,10 +3559,28 @@ function onOneRun(blockers) {
     return k === 0 ? '' : k === blockers.length ? T(', all on 1 run') : T`, ${k} of them on 1 run`;
 }
 
+function noDataSuiteCheckOf(res) {
+    if (!res || res.repo || waitingForRunResult(res) || res.outdatedRules || abandonedTestsOf(res)) return null;
+    const saved = res.abandonedTests;
+    if (saved && saved.state !== 'NO_DATA') return null;
+    const live = lastPrTests && !lastPrTests.previous && lastPrTests.pr === res.prNumber
+        && lastPrTests.buildId === res.buildId && lastPrTests.targetBranch === res.targetBranch
+        ? lastPrTests.body?.suiteCheck : null;
+    if (live && (!res.revision || !live.sha || res.revision.toLowerCase() === live.sha.toLowerCase())) {
+        if (checkTold(live)) return null;
+        const reason = live.state === 'RUNNING' ? 'RUNNING'
+            : /approve/.test(live.reason || '') ? 'AWAITS_APPROVAL' : saved?.reason || null;
+        return { state: 'NO_DATA', sha: live.sha || saved?.sha || res.revision, reason };
+    }
+    return saved?.state === 'NO_DATA' ? saved : null;
+}
+
 function verdictDetails(res, standing) {
     const paragraph = (text, busy = false) => text ? `<p${busy ? ' class="busy"' : ''}>${esc(text)}</p>` : '';
     const reasons = caveatsOf(res, standing);
     const waiting = waitingForRunResult(res);
+    const noData = noDataSuiteCheckOf(res);
+    const limit = noData ? `<p class="muted">${esc(noDataLimitText(noData))}</p>` : '';
     let lead = '', next = '';
     if (waiting)
         lead = T('Wait for the run to finish to get a result.');
@@ -3487,7 +3590,8 @@ function verdictDetails(res, standing) {
     else if (standing === 'CHECKING')
         return paragraph(T('Checking that this run tested the PR\'s latest commit…'), true);
     else if (standing === 'CLEAN')
-        return paragraph(T('Nothing in this run looks caused by your PR. You don\'t need to fix or re-run anything.'));
+        return paragraph(T('Nothing in this run looks caused by your PR. You don\'t need to fix or re-run anything.'))
+            + limit;
     else if (standing === 'WATCH') {
         const n = (res.watch || []).length;
         reasons.unshift(T`${n} test${n === 1 ? '' : 's'} started failing on the code this run tested.`);
@@ -3497,9 +3601,9 @@ function verdictDetails(res, standing) {
             : T('Re-run their suites under “Recently started failing”: the re-run shows whether these tests are '
                 + 'blockers.');
     }
-    const items = reasons.map(reason => `<li>${esc(reason)}</li>`).join('');
+    const items = reasons.map(reason => `<li>${reason && typeof reason === 'object' ? reason.html : esc(reason)}</li>`).join('');
     const list = items ? `<ul class="verdict-reasons">${items}</ul>` : '';
-    return paragraph(lead, waiting) + list + paragraph(next);
+    return paragraph(lead, waiting) + list + paragraph(next) + limit;
 }
 
 // Whether the analysed run tested the PR's head, as /api/pending last said for it, or as the analysis did when the
@@ -3770,7 +3874,7 @@ function renderPrTests(t, res) {
     // When TeamCity did not say how the classes ran, none has runs, and that does not mean they did not run.
     const known = t.runsKnown !== false;
     const elsewhere = check && check.state === 'FAILED' ? check.elsewhere || [] : [];
-    $('prTestsCard').classList.toggle('hidden', !classes.length && !t.note);
+    $('prTestsCard').classList.toggle('hidden', !classes.length && !elsewhere.length && !t.note);
     $('prTestsPrevious').classList.toggle('hidden', !!res);
     const runs = classes.flatMap(c => c.runs);
     $('prTestsCount').textContent = !classes.length ? ''
@@ -3809,13 +3913,13 @@ function renderPrTests(t, res) {
     $('prTestsNote').textContent = t.note ? T`Not complete: ${tr(t.note)}.` : '';
 }
 
-// Ignite's own check (GitHub Actions, "Check java code") fails on a test class no suite holds: CI never runs it.
+// Ignite's own check (GitHub Actions, "Check java code") fails on a test class no suite holds.
 function notInSuiteTag() {
     return `<span class="tag-doubt">${T('not in any suite')}</span>`;
 }
 
 function notInSuiteTodo() {
-    return `<div class="caveat">${T('CI never runs it: add it to a test suite or mark it @Ignore.')}</div>`;
+    return `<div class="caveat">${T('Add it to a test suite or check whether it was excluded on purpose.')}</div>`;
 }
 
 function suiteCheckName(check) {
@@ -3825,8 +3929,8 @@ function suiteCheckName(check) {
 
 function notInSuiteWarn(n, check) {
     if (!n) return '';
-    return esc(n === 1 ? T('⚠ 1 test class is in no test suite, so CI never runs it')
-        : T`⚠ ${n} test classes are in no test suite, so CI never runs them`)
+    return esc(n === 1 ? T('⚠ 1 test class is in no test suite')
+        : T`⚠ ${n} test classes are in no test suite`)
         + T` (${suiteCheckName(check)} on ${esc(shortSha(check.sha))}).`;
 }
 

@@ -1,5 +1,6 @@
 package com.github.igniteprchecker.analysis;
 
+import com.github.igniteprchecker.analysis.model.AbandonedTests;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
@@ -192,6 +193,21 @@ public class BlockerAnalyzer {
         this.cache = cache;
         this.deltas = deltas;
         this.merged = merged;
+        if (cache != null)
+            cache.onUpdate(this::onCachedResultUpdated);
+    }
+
+    private void onCachedResultUpdated(AnalysisResult r) {
+        if (r == null || r.prNumber() <= 0 || r.buildId() <= 0)
+            return;
+        int pr = r.prNumber();
+        analysedBuild.compute(pr, (k, held) -> {
+            if (held == null || held <= r.buildId()) {
+                prGlance.put(pr, Caveats.Glance.of(r));
+                return r.buildId();
+            }
+            return held;
+        });
     }
 
     BlockerAnalyzer(TcClient tc, ChainCollector chains, AnalysisProperties cfg, ExecutorService pool,
@@ -262,16 +278,17 @@ public class BlockerAnalyzer {
         long bid = buildId.get();
         Optional<AnalysisResult> cached = currentResult(prNumber, bid);
         if (cached.isPresent()) {
+            AnalysisResult fresh = refreshSuiteCheck(cached.get());
             cache.touchResult(bid); // an immutable per-build result must never expire while in use
-            rememberVerdict(prNumber, cached.get());
+            rememberVerdict(prNumber, fresh);
             // A view recomputes only what can have changed. A timer used to recompute any verdict older
             // than two minutes: 23 views of long-finished PRs cost ci2 up to 695 calls a minute.
-            if (retryDue(cached.get()))
+            if (retryDue(fresh))
                 refreshAsync(token, prNumber, bid, lookedUpAt, false);
-            else if (isStale(cached.get()) && lookedAt.peek(bid).isEmpty())
+            else if (isStale(fresh) && lookedAt.peek(bid).isEmpty())
                 refreshAsync(token, prNumber, bid, lookedUpAt, true);
 
-            return cached;
+            return Optional.of(fresh);
         }
 
         usersWaiting.incrementAndGet();
@@ -394,8 +411,9 @@ public class BlockerAnalyzer {
         // The warm cycle (10 min) is shorter than the TTL (15 min), but a skip used to leave the
         // old expiry in place — every other cycle the entry died mid-window and a viewer hit a
         // cold compute. Touching on skip keeps the warmed set permanently hot.
-        cache.touchResult(cached.buildId());
-        rememberVerdict(prNumber, cached);
+        AnalysisResult fresh = refreshSuiteCheck(cached);
+        cache.touchResult(fresh.buildId());
+        rememberVerdict(prNumber, fresh);
 
         return true;
     }
@@ -441,10 +459,11 @@ public class BlockerAnalyzer {
         Optional<AnalysisResult> cached = currentResult(prNumber, bid);
         if (cached.isPresent() && cached.get().finishedAt() > 0 && !retryDue(cached.get())
             && !branchMovedSince(token, prNumber, cached.get(), true)) {
+            AnalysisResult fresh = refreshSuiteCheck(cached.get());
             cache.touchResult(bid);
-            rememberVerdict(prNumber, cached.get());
+            rememberVerdict(prNumber, fresh);
 
-            return cached;
+            return Optional.of(fresh);
         }
 
         return Optional.of(computeAfterNow(token, prNumber, bid, lookedUpAt));
@@ -654,8 +673,8 @@ public class BlockerAnalyzer {
             if (target.mergedAt() > 0) {
                 TcModel.Build chain = cache.facts().chain(buildId, () -> tc.getBuildWithDeps(token, buildId));
                 List<TcModel.Build> builds = tc.branchBuilds(token, prNumber, TcDates.epochSeconds(chain.queuedDate()));
-                result = verdictAtMerge(token, prNumber, buildId, target.mergedAt(), builds, List.of(), target.branch());
-                cache.putResult(buildId, result);
+                result = cache.putResult(buildId,
+                    verdictAtMerge(token, prNumber, buildId, target.mergedAt(), builds, List.of(), target.branch()));
                 rememberVerdict(prNumber, result);
             }
             else
@@ -789,39 +808,62 @@ public class BlockerAnalyzer {
         }
 
         String revision = chain.revision() != null ? chain.revision() : chainRevision(token, buildId);
-        return againstTarget(token, withCodeCheckErrors(judged, revision).result(prNumber, chain, now,
-            watermarkAt, incompleteSince, revision, 0, List.of()), targetBranch, chain, judged.read());
+        AbandonedTestsCheck.Outcome suiteCheck = suiteOutcome(revision);
+        AnalysisResult computed = againstTarget(token, withCodeCheckErrors(judged, suiteCheck).result(prNumber, chain,
+            now, watermarkAt, incompleteSince, revision, 0, List.of()), targetBranch, chain, judged.read());
+        return prTests == null ? computed : computed.withAbandonedTests(AbandonedTests.of(suiteCheck));
     }
 
     private AnalysisResult store(AnalysisResult result) {
         int prNumber = result.prNumber();
         long buildId = result.buildId();
-        cache.putResult(buildId, result);
-        rememberVerdict(prNumber, result);
+        AnalysisResult stored = cache.putResult(buildId, result);
+        rememberVerdict(prNumber, stored);
         // A test left unchecked is not "fixed": the run-to-run comparison waits for a complete result.
-        if (result.incompleteSince() == 0)
-            deltas.onResult(prNumber, buildId, result.blockers(), result.brokenSuites().size(), result.targetBranch());
+        if (stored.incompleteSince() == 0)
+            deltas.onResult(prNumber, buildId, stored.blockers(), stored.brokenSuites().size(), stored.targetBranch());
 
-        return result;
+        return stored;
+    }
+
+    private AbandonedTestsCheck.Outcome suiteOutcome(String revision) {
+        if (prTests == null || revision == null)
+            return null;
+        String sha = revision.split("\\+")[0];
+        if (PublicVerdicts.revision(sha) == null)
+            return null;
+        try {
+            return prTests.suiteCheck(sha);
+        }
+        catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private AnalysisResult refreshSuiteCheck(AnalysisResult r) {
+        if (prTests == null || r.mergedAt() > 0 || r.abandonedTests() != null && r.abandonedTests().settled())
+            return r;
+        String sha = r.revision() == null ? "" : r.revision().split("\\+")[0];
+        if (PublicVerdicts.revision(sha) == null)
+            return r;
+        AbandonedTestsCheck.Outcome outcome = suiteOutcome(sha);
+        if (outcome == null)
+            return r;
+        AbandonedTests next = AbandonedTests.of(outcome);
+        if (next.equals(r.abandonedTests()))
+            return r;
+
+        return cache.applyAbandonedTests(r.prNumber(), r.buildId(), sha, next)
+            .orElseGet(() -> cache.peekResult(r.buildId()).orElse(r.withAbandonedTests(next)));
     }
 
     /**
      * Marks a Build step that failed with TC_EXIT_CODE as {@code codeError} when GitHub's Check java code job on the
      * same commit failed a compile, codestyle or license step: re-running the same commit would fail the same way.
      */
-    private Judged withCodeCheckErrors(Judged judged, String revision) {
-        if (prTests == null || revision == null || judged.broken().stream().noneMatch(BlockerAnalyzer::isBuildExitFailure))
-            return judged;
-
-        String sha = revision.split("\\+")[0];
-        boolean codeFailed;
-        try {
-            codeFailed = !sha.isBlank() && prTests.suiteCheck(sha).codeFailed();
-        }
-        catch (RuntimeException e) {
-            return judged;
-        }
-        if (!codeFailed)
+    private Judged withCodeCheckErrors(Judged judged, AbandonedTestsCheck.Outcome suiteCheck) {
+        if (suiteCheck == null || !suiteCheck.codeFailed()
+            || judged.broken().stream().noneMatch(BlockerAnalyzer::isBuildExitFailure))
             return judged;
 
         List<BrokenSuite> marked = judged.broken().stream()
@@ -888,9 +930,10 @@ public class BlockerAnalyzer {
         String revision = chain.revision() != null ? chain.revision() : chainRevision(token, chain.buildId());
         finished.stream().filter(b -> b.buildTypeId() != null).map(ChainCollector::runRef)
             .forEach(judged.read()::noteSeen);
-        return againstTarget(token, judged.result(prNumber, chain, now, watermarkAt,
+        AnalysisResult atMerge = againstTarget(token, judged.result(prNumber, chain, now, watermarkAt,
             judged.failedLookups().count() == 0 ? 0 : now, revision, mergedAt, runsAtMerge),
             targetBranch, chain, judged.read());
+        return prTests == null ? atMerge : atMerge.withAbandonedTests(AbandonedTests.of(suiteOutcome(revision)));
     }
 
     /**
@@ -1194,7 +1237,8 @@ public class BlockerAnalyzer {
         return new AnalysisResult(prNumber, buildId, branch, now, blockers, watch, filtered, broken, suite.shrunk(),
             1, 0, false, 0, false, 0, TcDates.epochSeconds(run.queuedDate()), TcDates.epochSeconds(run.startDate()),
             TcDates.epochSeconds(run.finishDate()), 0, unstable, List.of(), unverified,
-            failedLookups.count() == 0 ? 0 : now, everyRevision(run.revisions()), 0);
+            failedLookups.count() == 0 ? 0 : now, everyRevision(run.revisions()), 0)
+            .withAbandonedTests(AbandonedTests.NOT_APPLICABLE);
     }
 
     /** Judges all suites of the selected project's composite and compares only that project's branch runs. */
@@ -1267,7 +1311,8 @@ public class BlockerAnalyzer {
             chain.shrunkSuites(), chain.suitesRan(), chain.suitesReused(), chain.interrupted(), chain.canceledSuites(),
             false, 0, chain.queuedAt(), chain.startedAt(), chain.finishedAt(), 0, unstable,
             chain.cancelledSuites(), unverified, failedLookups.count() == 0 ? 0 : now, chain.revision(), 0,
-            subject.read().otherThan(chain.revision()), List.of());
+            subject.read().otherThan(chain.revision()), List.of())
+            .withAbandonedTests(AbandonedTests.NOT_APPLICABLE);
     }
 
     private static String compositeIgniteCommit(TcModel.Build composite, String igniteSuite) {
