@@ -1351,37 +1351,89 @@ public class TcClient {
     }
 
     /**
-     * Standalone user-launched builds of the PR branch across running, queued and recently finished states, so the
-     * checker can verify whether an unconfirmed suite re-run was queued, started or already finished before retrying.
+     * Standalone user-launched builds of the PR branch read in lifecycle order ({@code queued -> running -> finished})
+     * so a build moving forward between states cannot slip past adjacent reads. Follows {@code nextHref} pages and
+     * fails with {@link IncompleteBuildListException} when TeamCity returns a partial or truncated answer.
      */
     public List<TcModel.Build> standaloneBuildsForCheck(String token, int prNumber) {
         String branch = prBranch(prNumber);
-        List<TcModel.Build> builds = new ArrayList<>(currentUserBuilds(token, branch));
-        builds.addAll(finishedUserBuilds(token, branch));
+        Map<Long, TcModel.Build> byId = new LinkedHashMap<>();
+        for (String state : List.of("queued", "running", "finished")) {
+            for (TcModel.Build b : readStandaloneBuildsInState(token, branch, state))
+                byId.put(b.id(), b);
+        }
 
-        return builds;
+        return List.copyOf(byId.values());
     }
 
-    private List<TcModel.Build> finishedUserBuilds(String token, String branch) {
-        String locator = "branch:(name:" + branch + "),state:finished,canceled:false,defaultFilter:false,count:50";
+    private static final int CHECK_PAGE_SIZE = 1_000;
 
-        TcModel.BuildList list = get("userBuilds", token, url("app/rest/builds", query(
-            "locator", locator,
-            "fields", "build(id,state,status,webUrl,buildTypeId,queuedDate,startDate,finishDate,buildType(name),"
-                + "triggered(type,user(username)),revisions(revision(version)))")), TcModel.BuildList.class);
+    private static final int MAX_CHECK_PAGES = 20;
 
-        return list == null || list.build() == null ? List.of()
-            : list.build().stream().filter(this::standaloneOrTopChain).toList();
+    private List<TcModel.Build> readStandaloneBuildsInState(String token, String branch, String state) {
+        String locator = "branch:(name:" + branch + "),defaultFilter:false,state:" + state
+            + ("finished".equals(state) ? ",canceled:false" : "")
+            + ",count:" + CHECK_PAGE_SIZE;
+        String fields = "count,nextHref,build(id,state,status,webUrl,buildTypeId,queuedDate,startDate,finishDate,"
+            + "startEstimate,finishEstimate,buildType(name),comment(text),triggered(type,user(username)),"
+            + "revisions(revision(version)),running-info(percentageComplete,elapsedSeconds,estimatedTotalSeconds))";
+
+        URI uri = url("app/rest/builds", query("locator", locator, "fields", fields));
+        Set<String> seenNextHrefs = new HashSet<>();
+        List<TcModel.Build> out = new ArrayList<>();
+
+        for (int pageNum = 0; pageNum < MAX_CHECK_PAGES; pageNum++) {
+            TcModel.BuildPage page = get("userBuilds", token, uri, TcModel.BuildPage.class);
+            if (page == null || page.count() == null || page.build() == null || page.count() != page.build().size())
+                throw new IncompleteBuildListException("TeamCity returned an incomplete " + state + " build list for " + branch);
+
+            for (TcModel.Build b : page.build()) {
+                if (b == null || b.id() <= 0 || b.buildTypeId() == null || b.buildTypeId().isBlank())
+                    throw new IncompleteBuildListException("TeamCity omitted build metadata in " + state + " list for " + branch);
+                if (standaloneOrTopChain(b))
+                    out.add(b);
+            }
+
+            if (page.nextHref() == null) {
+                if (page.build().size() >= CHECK_PAGE_SIZE)
+                    throw new IncompleteBuildListException("TeamCity reached the " + state + " page cap for " + branch);
+                return out;
+            }
+            if (!seenNextHrefs.add(page.nextHref()))
+                throw new IncompleteBuildListException("TeamCity repeated nextHref in " + state + " list for " + branch);
+
+            uri = nextPageUri(page.nextHref());
+        }
+
+        throw new IncompleteBuildListException("TeamCity exceeded pagination limit for " + state + " builds on " + branch);
     }
 
-    /** The first resolved VCS revision attached to {@code build}, or {@code null} when TeamCity omitted it. */
+    private URI nextPageUri(String nextHref) {
+        if (nextHref == null || nextHref.isBlank())
+            throw new IncompleteBuildListException("Empty nextHref from TeamCity");
+        String rel = nextHref.strip();
+        if (rel.startsWith("http://") || rel.startsWith("https://") || rel.startsWith("//"))
+            throw new IncompleteBuildListException("Unexpected external nextHref from TeamCity");
+        if (rel.startsWith("/httpAuth/"))
+            rel = rel.substring("/httpAuth/".length());
+        else if (rel.startsWith("/guestAuth/"))
+            rel = rel.substring("/guestAuth/".length());
+        else if (rel.startsWith("/"))
+            rel = rel.substring(1);
+        if (!rel.startsWith("app/rest/"))
+            throw new IncompleteBuildListException("Unexpected nextHref path from TeamCity");
+
+        return URI.create(baseUrl + rel);
+    }
+
+    /** The first resolved VCS revision attached to {@code build}, excluding TeamCity placeholders like N/A or UNKNOWN. */
     public static String firstRevision(TcModel.Build build) {
         if (build == null || build.revisions() == null || build.revisions().revision() == null)
             return null;
 
         return build.revisions().revision().stream()
-            .map(TcModel.Revision::version)
-            .filter(v -> v != null && !v.isBlank())
+            .map(r -> knownRevision(r.version()))
+            .filter(v -> v != null)
             .findFirst()
             .orElse(null);
     }
@@ -1459,8 +1511,24 @@ public class TcClient {
      */
     public TcModel.Build triggerOwnBuildReplacingQueued(String token, String username, String buildTypeId,
         int prNumber, boolean top) {
-        return triggerReplacingQueued(token, buildTypeId, prNumber, top, "Triggered by Ignite PR Checker",
-            () -> username);
+        return triggerOwnBuildReplacingQueued(token, username, buildTypeId, prNumber, top,
+            "Triggered by Ignite PR Checker");
+    }
+
+    public TcModel.Build triggerOwnBuildReplacingQueued(String token, String username, String buildTypeId,
+        int prNumber, boolean top, String comment) {
+        return triggerReplacingQueued(token, buildTypeId, prNumber, top, comment, () -> username);
+    }
+
+    /**
+     * Queues a standalone suite build without cancelling existing queued builds, used when retrying missing suites of a
+     * partially queued batch so an already-accepted build never loses its place in the queue.
+     */
+    public TcModel.Build triggerSuiteWithoutReplacing(String token, String buildTypeId, int prNumber, boolean top,
+        String comment) {
+        Set<Long> waiting = top ? waitingIds(token, buildTypeId, prNumber) : null;
+
+        return queue(token, buildTypeId, prNumber, top, comment, waiting);
     }
 
     /**

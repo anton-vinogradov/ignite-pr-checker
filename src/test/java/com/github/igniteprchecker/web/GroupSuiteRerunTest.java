@@ -20,6 +20,7 @@ import com.github.igniteprchecker.github.IgnitePrRuns;
 import com.github.igniteprchecker.metrics.Metrics;
 import com.github.igniteprchecker.tc.RerunTracker;
 import com.github.igniteprchecker.tc.TcClient;
+import com.github.igniteprchecker.tc.TcDates;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -28,10 +29,17 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,11 +76,18 @@ class GroupSuiteRerunTest {
     private TcClient tc;
     private MockMvc mvc;
     private volatile String currentUser = "alice";
+    private volatile Runnable onQueuedStateRead;
+    private volatile int simulatedPageCap = 0;
+    private volatile boolean omitCountInBuilds = false;
 
     private record SuiteRule(String mode, int status) {
     }
 
-    private record SimBuild(long id, String suite, String state, String user, String revision) {
+    private record SimBuild(long id, String suite, String state, String user, String revision, String queuedDate,
+        String comment, String triggeredType) {
+        SimBuild(long id, String suite, String state, String user, String revision) {
+            this(id, suite, state, user, revision, TcDates.format(System.currentTimeMillis() / 1000), null, "user");
+        }
     }
 
     @BeforeEach
@@ -510,6 +525,450 @@ class GroupSuiteRerunTest {
             .contains("Готово к досылке на aaaaaaa: Query, Index.", "Дослать оставшиеся 2 сьюты");
     }
 
+    @Test
+    void buildTransitioningFromQueuedToRunningDuringCheckIsNotMissedAndPaginationReadsPastDependencies()
+        throws Exception {
+        long nowSec = System.currentTimeMillis() / 1000;
+        for (int i = 0; i < 160; i++) {
+            builds.add(new SimBuild(500L + i, "Dep" + i, "finished", "alice", HEAD_A,
+                TcDates.format(nowSec), null, "snapshotDependency"));
+        }
+        SimBuild transitioning = new SimBuild(778L, "Query", "queued", "alice", HEAD_A,
+            TcDates.format(nowSec), "Triggered by Ignite PR Checker [attempt:att-move123]", "user");
+        builds.add(transitioning);
+        simulatedPageCap = 45;
+        AtomicBoolean moved = new AtomicBoolean();
+        onQueuedStateRead = () -> {
+            if (moved.compareAndSet(false, true)) {
+                builds.remove(transitioning);
+                builds.add(new SimBuild(778L, "Query", "running", "alice", HEAD_A,
+                    transitioning.queuedDate(), transitioning.comment(), "user"));
+            }
+        };
+
+        String checkJson = mvc.perform(get("/api/rerun-suites/check")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query")
+                .param("attemptId", "att-move123")
+                .param("afterBuildId", "777")
+                .param("baseRevision", HEAD_A)
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+
+        JsonNode checkNode = mapper.readTree(checkJson);
+        assertThat(moved.get()).isTrue();
+        assertThat(checkNode.get("remaining").isEmpty()).isTrue();
+        assertThat(checkNode.at("/suites/0/checkState").asText()).isEqualTo("already_running");
+        assertThat(checkNode.at("/suites/0/buildId").asLong()).isEqualTo(778L);
+    }
+
+    @Test
+    void incompleteTeamCityBuildListFailsClosedWithoutMarkingPendingStateChecked() throws Exception {
+        rules.put("Query", new SuiteRule("drop_without_accept", 200));
+        String firstJson = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Cache,Query")
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+
+        omitCountInBuilds = true;
+        String incompleteJson = mvc.perform(get("/api/rerun-suites/check")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query")
+                .param("afterBuildId", "777")
+                .param("baseRevision", HEAD_A)
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isBadGateway())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        assertThat(mapper.readTree(incompleteJson).path("incomplete").asBoolean()).isTrue();
+
+        JsonNode pageOut = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/rerun-suites', { body: %s }, 'POST');
+            page.route('/api/rerun-suites/check', { status: 502, body: %s });
+            await page.load('?pr=%d');
+            const note = page.el('blockerActsNote');
+            await page.run('rerunSuites')(['Cache', 'Query'], false, page.el('btn'), note);
+            await page.run('checkPendingRerun')('blockerActsNote', page.el('btn'));
+            report({
+                checked: page.run('pendingReruns.get("blockerActsNote").checked'),
+                note: note.textContent
+            });
+            """.formatted(firstJson, incompleteJson, PR));
+
+        assertThat(pageOut.get("checked").asBoolean()).isFalse();
+        assertThat(pageOut.get("note").asText())
+            .contains("TeamCity returned an incomplete build list", "Check TeamCity queue")
+            .doesNotContain("Queue remaining");
+    }
+
+    @Test
+    void olderFinishedBuildsBeforeAttemptOrOnAnotherRevisionOrWithPlaceholderRevisionsAreNotMatched() throws Exception {
+        long nowSec = System.currentTimeMillis() / 1000;
+        String beforeClick = TcDates.format(nowSec - 30);
+        String atClick = TcDates.format(nowSec + 2);
+
+        // Finished before click on HEAD_B with id 760 > RunAll #700: must not match an attempt at nowSec on HEAD_A.
+        builds.add(new SimBuild(760L, "Query", "finished", "alice", HEAD_B, beforeClick, null, "user"));
+        // Placeholder TeamCity revision strings are not valid commit SHAs.
+        builds.add(new SimBuild(761L, "Index", "finished", "alice", "N/A", atClick, null, "user"));
+        builds.add(new SimBuild(762L, "Spi", "finished", "alice", "UNKNOWN", atClick, null, "user"));
+
+        String checkJson = mvc.perform(get("/api/rerun-suites/check")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query,Index,Spi")
+                .param("afterBuildId", "700")
+                .param("sinceSec", String.valueOf(nowSec))
+                .param("baseRevision", HEAD_A)
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+
+        JsonNode checkNode = mapper.readTree(checkJson);
+        assertThat(checkNode.get("remaining").toString()).isEqualTo("[\"Query\",\"Index\",\"Spi\"]");
+    }
+
+    @Test
+    void retryConfirmLeavesLateAppearingQueuedBuildUntouchedAndSerializesRapidDoubleConfirm() throws Exception {
+        rules.put("Query", new SuiteRule("drop_without_accept", 200));
+
+        String firstJson = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Cache,Query,Index")
+                .param("attemptId", "att-late778")
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        JsonNode firstNode = mapper.readTree(firstJson);
+        long sinceSec = firstNode.path("attemptAtSec").asLong();
+
+        // First check runs before TeamCity surfaces #778 in the queue.
+        String emptyCheck = mvc.perform(get("/api/rerun-suites/check")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query,Index")
+                .param("attemptId", "att-late778")
+                .param("afterBuildId", "777")
+                .param("sinceSec", String.valueOf(sinceSec))
+                .param("baseRevision", HEAD_A)
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        assertThat(mapper.readTree(emptyCheck).get("remaining").toString()).isEqualTo("[\"Query\",\"Index\"]");
+
+        // Now Query #778 appears late in TeamCity's queue for alice.
+        rules.remove("Query");
+        nextId.set(778L);
+        builds.add(new SimBuild(778L, "Query", "queued", "alice", HEAD_A,
+            TcDates.format(sinceSec),
+            "Triggered by Ignite PR Checker [attempt:att-late778]", "user"));
+        writes.clear();
+
+        // Fire two rapid retry=true confirm requests concurrently: neither cancels #778, and Index is queued once.
+        Callable<Integer> confirmCall = () -> mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query,Index")
+                .param("retry", "true")
+                .param("attemptId", "att-late778")
+                .param("afterBuildId", "777")
+                .param("sinceSec", String.valueOf(sinceSec))
+                .param("expectedRevision", HEAD_A)
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andReturn().getResponse().getStatus();
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<Integer>> futures = pool.invokeAll(List.of(confirmCall, confirmCall));
+            for (Future<Integer> f : futures)
+                assertThat(f.get()).isEqualTo(200);
+        }
+        finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(writes).noneMatch(w -> w.startsWith("CANCEL "));
+        assertThat(writes).containsExactly("POST /app/rest/buildQueue:Index");
+        assertThat(builds).extracting(SimBuild::id, SimBuild::suite)
+            .containsExactly(
+                org.assertj.core.api.Assertions.tuple(777L, "Cache"),
+                org.assertj.core.api.Assertions.tuple(778L, "Query"),
+                org.assertj.core.api.Assertions.tuple(779L, "Index"));
+    }
+
+    @Test
+    void unpinnedModeChecksFreshHeadWithoutCacheRefusesUnverifiedExpectedHeadAndNeverPromisesPinnedSha()
+        throws Exception {
+        configureController(false);
+        rules.put("Query", new SuiteRule("reject", 403));
+
+        String firstJson = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Cache,Query")
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        assertThat(mapper.readTree(firstJson).has("revision")).isFalse();
+
+        // Check caches HEAD_A in PrHeads, then a rapid push moves GitHub to HEAD_B within the 30s cache window.
+        String checkJson = mvc.perform(get("/api/rerun-suites/check")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query")
+                .param("afterBuildId", "777")
+                .param("baseRevision", HEAD_A)
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        assertThat(mapper.readTree(checkJson).has("revision")).isFalse();
+        assertThat(mapper.readTree(checkJson).path("headRevision").asText()).isEqualTo(HEAD_A);
+
+        rules.remove("Query");
+        when(github.prHeadSha(PR)).thenReturn(HEAD_B);
+        String movedJson = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query")
+                .param("retry", "true")
+                .param("expectedRevision", HEAD_A)
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isConflict())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        assertThat(mapper.readTree(movedJson).path("headChanged").asBoolean()).isTrue();
+        assertThat(mapper.readTree(movedJson).path("headRevision").asText()).isEqualTo(HEAD_B);
+
+        // If GitHub becomes unreachable (null head), expectedRevision is not bypassed — server refuses with 409.
+        when(github.prHeadSha(PR)).thenReturn(null);
+        String unverifiedJson = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query")
+                .param("retry", "true")
+                .param("expectedRevision", HEAD_B)
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isConflict())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        assertThat(mapper.readTree(unverifiedJson).path("headUnverified").asBoolean()).isTrue();
+
+        // Explicit confirmation without expectedRevision queues in branch mode without promising a SHA.
+        String branchQueuedJson = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query")
+                .param("retry", "true")
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+
+        JsonNode pageOut = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            let posts = 0;
+            page.route('/api/rerun-suites/check', { body: %s });
+            page.route('/api/rerun-suites', () => {
+                posts++;
+                if (posts === 1) return { body: %s };
+                if (posts === 2) return { status: 409, body: %s };
+                if (posts === 3) return { status: 409, body: %s };
+                return { body: %s };
+            }, 'POST');
+            await page.load('?pr=%d');
+            const note = page.el('blockerActsNote');
+            await page.run('rerunSuites')(['Cache', 'Query'], false, page.el('btn'), note);
+            await page.run('checkPendingRerun')('blockerActsNote', page.el('btn'));
+            const afterCheck = note.textContent;
+            await page.run('confirmPendingRerun')('blockerActsNote', page.el('btn'));
+            const afterMoved = note.textContent;
+            await page.run('confirmPendingRerun')('blockerActsNote', page.el('btn'));
+            const afterUnverified = note.textContent;
+            await page.run('confirmPendingRerun')('blockerActsNote', page.el('btn'));
+            report({ afterCheck, afterMoved, afterUnverified, finalStatus: page.el('status').textContent });
+            """.formatted(checkJson, firstJson, movedJson, unverifiedJson, branchQueuedJson, PR));
+
+        assertThat(pageOut.get("afterCheck").asText())
+            .contains("Ready to queue: Query.")
+            .doesNotContain("Ready to queue on");
+        assertThat(pageOut.get("afterMoved").asText())
+            .contains("⚠ PR head moved from aaaaaaa to bbbbbbb. Queued builds take the latest commit at start.");
+        assertThat(pageOut.get("afterUnverified").asText())
+            .contains("GitHub could not confirm the PR head");
+        assertThat(pageOut.get("finalStatus").asText())
+            .isEqualTo("Queued #778.")
+            .doesNotContain("on ");
+    }
+
+    @Test
+    void browserDropAndConfirmFailureRevertToUnconfirmedLockSiblingButtonsAndClearOnNewRunAll() throws Exception {
+        JsonNode pageOut = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            let dropPost = true;
+            let failConfirm = true;
+            let holdInFlight = null;
+
+            // Wire real sibling buttons on #blockerActs and dynamic .group-rerun rows for the fake DOM harness.
+            const bRerun = page.el('blockerActs-rerun'), bTop = page.el('blockerActs-top');
+            bRerun.dataset.top = 'false';
+            bTop.dataset.top = 'true';
+            bRerun.parentElement = page.el('blockerActs');
+            bTop.parentElement = page.el('blockerActs');
+            page.el('blockerActs').querySelectorAll = () => [bRerun, bTop];
+
+            let currentGroupRows = [];
+            function wireFakeGroupRows(count) {
+                currentGroupRows = Array.from({ length: count }, (_, idx) => {
+                    const head = page.el('ghead-' + Math.random());
+                    head.nextElementSibling = null;
+                    head.insertAdjacentElement = (_, n) => {
+                        n.classList.add('act-note', 'hidden');
+                        head.nextElementSibling = n;
+                    };
+                    const span = { querySelectorAll: () => [btn, topBtn] };
+                    const btn = page.el('gbtn-' + idx + '-' + Math.random());
+                    const topBtn = page.el('gtop-' + idx + '-' + Math.random());
+                    btn.dataset.g = String(idx);
+                    btn.dataset.top = 'false';
+                    topBtn.dataset.g = String(idx);
+                    topBtn.dataset.top = 'true';
+                    btn.parentElement = span;
+                    topBtn.parentElement = span;
+                    btn.closest = sel => sel === '.suite-head' ? head : null;
+                    topBtn.closest = sel => sel === '.suite-head' ? head : null;
+                    return { head, btn, topBtn };
+                });
+                page.el('brokenSuites').querySelectorAll = sel =>
+                    sel === '.group-rerun' ? currentGroupRows.flatMap(r => [r.btn, r.topBtn]) : [];
+            }
+            wireFakeGroupRows(2);
+
+            page.route('/api/analyze', { body: verdict({
+                brokenGroups: [
+                    { kind: 'ARTIFACTS', title: 'ci2 glitch: artifacts unavailable',
+                        suites: [{ suite: 'S1', suiteName: 'S1' }, { suite: 'S2', suiteName: 'S2' }],
+                        cancelled: [], rerun: ['S1', 'S2'] },
+                    { kind: 'PROBLEM', title: 'execution timeout',
+                        suites: [{ suite: 'S3', suiteName: 'S3' }, { suite: 'S4', suiteName: 'S4' }],
+                        cancelled: [], rerun: ['S3', 'S4'] }
+                ],
+                brokenSuites: [
+                    { suite: 'S1', suiteName: 'S1', problems: ['artifacts unavailable'] },
+                    { suite: 'S2', suiteName: 'S2', problems: ['artifacts unavailable'] },
+                    { suite: 'S3', suiteName: 'S3', problems: ['execution timeout'] },
+                    { suite: 'S4', suiteName: 'S4', problems: ['execution timeout'] }
+                ]
+            }) });
+            page.route('/api/rerun-suites/check', { body: {
+                suites: [
+                    { suite: 'S3', checkState: 'already_queued', buildId: 810, btId: 'S3', state: 'queued', webUrl: 'u' },
+                    { suite: 'S4', checkState: 'needs_queue' }
+                ],
+                remaining: ['S4'],
+                active: [{ buildId: 810, btId: 'S3', state: 'queued', webUrl: 'u' }],
+                pinned: true,
+                headVerified: true,
+                headChanged: false,
+                revision: '%s',
+                headRevision: '%s'
+            } });
+            page.route('/api/rerun-suites', () => {
+                if (holdInFlight) {
+                    return new Promise(res => { holdInFlight = () => res({ body: { triggered: [] } }); });
+                }
+                if (dropPost) {
+                    dropPost = false;
+                    throw new Error('connection reset');
+                }
+                if (failConfirm) {
+                    failConfirm = false;
+                    throw new Error('confirm dropped');
+                }
+                return { body: {
+                    triggered: [{ buildId: 811, btId: 'S4', state: 'queued', webUrl: 'u' }],
+                    results: [{ suite: 'S4', outcome: 'queued', buildId: 811, btId: 'S4', state: 'queued', webUrl: 'u' }],
+                    partial: false,
+                    pinned: true,
+                    revision: '%s'
+                } };
+            }, 'POST');
+            await page.load('?pr=%d');
+
+            // 1) Initial browser-to-checker drop transitions S3,S4 to unconfirmed (checked=false).
+            await currentGroupRows[1].btn.onclick();
+            const keyAfterDrop = [...page.run('pendingReruns').keys()][0];
+            const afterInitialDrop = {
+                key: keyAfterDrop,
+                checked: page.run('pendingReruns').get(keyAfterDrop).checked,
+                checksSoFar: page.fetches('/api/rerun-suites/check').length
+            };
+
+            // 2) Redrawing brokenGroups after group 0 disappears shifts S3,S4 to index 0 alongside S5,S6 at index 1,
+            //    keeping S3,S4's note bound to S3,S4 and never attaching it to S5,S6.
+            wireFakeGroupRows(2);
+            page.run('renderBrokenGroups')(page.el('brokenSuites'), [
+                { kind: 'PROBLEM', title: 'execution timeout',
+                    suites: [{ suite: 'S3', suiteName: 'S3' }, { suite: 'S4', suiteName: 'S4' }],
+                    cancelled: [], rerun: ['S3', 'S4'] },
+                { kind: 'PROBLEM', title: 'JVM crash',
+                    suites: [{ suite: 'S5', suiteName: 'S5' }, { suite: 'S6', suiteName: 'S6' }],
+                    cancelled: [], rerun: ['S5', 'S6'] }
+            ], 9001);
+            const notesAfterShift = currentGroupRows.map(r => r.head.nextElementSibling ? r.head.nextElementSibling.textContent : '');
+
+            // 3) Re-clicking the shifted S3,S4 group Rerun button runs checkPendingRerun (not a duplicate POST).
+            await currentGroupRows[0].btn.onclick();
+            const checkedAfterCheck = page.run('pendingReruns').get(keyAfterDrop).checked;
+
+            // 4) Network drop during confirmPendingRerun resets checked back to false and marks S4 unconfirmed.
+            await page.run('confirmPendingRerun')(keyAfterDrop, currentGroupRows[0].btn);
+            const afterConfirmDrop = {
+                checked: page.run('pendingReruns').get(keyAfterDrop).checked,
+                outcomes: page.run('pendingReruns').get(keyAfterDrop).items.map(x => x.suite + ':' + x.outcome)
+            };
+
+            // 5) Check sibling button disabling while a request is in flight.
+            holdInFlight = true;
+            const pendingPromise = page.run('rerunSuites')(['IgniteTests24Java8_Cache'], false,
+                bRerun, page.el('blockerActsNote'));
+            const bothDisabledInFlight = bRerun.disabled && bTop.disabled;
+            const finish = holdInFlight;
+            holdInFlight = null;
+            finish();
+            await pendingPromise;
+            const enabledAfter = !bRerun.disabled && !bTop.disabled;
+
+            // 6) Moving to a new RunAll buildId clears stale pendingReruns from the previous RunAll.
+            wireFakeGroupRows(0);
+            page.run('renderResult')(verdict({ buildId: 9100 }));
+            const sizeAfterNewRunAll = page.run('pendingReruns').size;
+
+            report({
+                afterInitialDrop,
+                notesAfterShift,
+                checkedAfterCheck,
+                afterConfirmDrop,
+                bothDisabledInFlight,
+                enabledAfter,
+                sizeAfterNewRunAll
+            });
+            """.formatted(HEAD_A, HEAD_A, HEAD_A, PR));
+
+        assertThat(pageOut.at("/afterInitialDrop/checked").asBoolean()).isFalse();
+        assertThat(pageOut.at("/afterInitialDrop/key").asText()).isEqualTo("brokenGroup:PROBLEM:execution timeout:S3,S4");
+        assertThat(pageOut.get("notesAfterShift")).hasSize(2);
+        assertThat(pageOut.get("notesAfterShift").get(0).asText()).contains("S3 not confirmed; S4 not confirmed.");
+        assertThat(pageOut.get("notesAfterShift").get(1).asText()).isEmpty();
+        assertThat(pageOut.get("checkedAfterCheck").asBoolean()).isTrue();
+        assertThat(pageOut.at("/afterConfirmDrop/checked").asBoolean()).isFalse();
+        assertThat(pageOut.at("/afterConfirmDrop/outcomes").toString())
+            .isEqualTo("[\"S3:already_queued\",\"S4:unconfirmed\"]");
+        assertThat(pageOut.get("bothDisabledInFlight").asBoolean()).isTrue();
+        assertThat(pageOut.get("enabledAfter").asBoolean()).isTrue();
+        assertThat(pageOut.get("sizeAfterNewRunAll").asInt()).isZero();
+    }
+
     private void handleTeamCity(HttpExchange ex) throws IOException {
         String method = ex.getRequestMethod();
         String path = ex.getRequestURI().getPath();
@@ -526,6 +985,8 @@ class GroupSuiteRerunTest {
             JsonNode payload = mapper.readTree(ex.getRequestBody().readAllBytes());
             queuePayloads.add(payload);
             String suite = payload.path("buildType").path("id").asText();
+            String comment = payload.path("comment").path("text").asText(null);
+            String nowDate = TcDates.format(System.currentTimeMillis() / 1000);
             String rev = payload.path("revisions").path("revision").isArray()
                 && !payload.path("revisions").path("revision").isEmpty()
                 ? payload.path("revisions").path("revision").get(0).path("version").asText(HEAD_A)
@@ -540,13 +1001,13 @@ class GroupSuiteRerunTest {
                     }
                     case "below_top" -> {
                         long id = nextId.incrementAndGet();
-                        builds.add(new SimBuild(id, suite, "queued", currentUser, rev));
+                        builds.add(new SimBuild(id, suite, "queued", currentUser, rev, nowDate, comment, "user"));
                         respond(ex, rule.status(), "{\"message\":\"Cannot reorder queue\"}");
                         return;
                     }
                     case "drop_after_accept_finished" -> {
                         long id = nextId.incrementAndGet();
-                        builds.add(new SimBuild(id, suite, "finished", currentUser, rev));
+                        builds.add(new SimBuild(id, suite, "finished", currentUser, rev, nowDate, comment, "user"));
                         ex.close();
                         return;
                     }
@@ -557,8 +1018,9 @@ class GroupSuiteRerunTest {
                 }
             }
             long id = nextId.incrementAndGet();
-            builds.add(new SimBuild(id, suite, "queued", currentUser, rev));
-            respond(ex, 200, buildJson(new SimBuild(id, suite, "queued", currentUser, rev)));
+            SimBuild created = new SimBuild(id, suite, "queued", currentUser, rev, nowDate, comment, "user");
+            builds.add(created);
+            respond(ex, 200, buildJson(created));
             return;
         }
         if ("GET".equals(method) && path.equals("/app/rest/users/current")) {
@@ -568,33 +1030,62 @@ class GroupSuiteRerunTest {
         if ("GET".equals(method) && path.equals("/app/rest/buildQueue")) {
             List<String> items = builds.stream().filter(b -> "queued".equals(b.state()))
                 .map(GroupSuiteRerunTest::buildJson).toList();
-            respond(ex, 200, "{\"build\":[" + String.join(",", items) + "]}");
+            respond(ex, 200, "{\"count\":" + items.size() + ",\"build\":[" + String.join(",", items) + "]}");
             return;
         }
         if ("GET".equals(method) && path.equals("/app/rest/builds")) {
+            if (query.contains("state:queued") && onQueuedStateRead != null)
+                onQueuedStateRead.run();
             String wantedState = query.contains("state:running") ? "running"
                 : query.contains("state:queued") ? "queued"
                 : query.contains("state:finished") ? "finished" : "";
-            List<String> items = new ArrayList<>();
-            for (SimBuild b : builds) {
-                if (wantedState.isEmpty() || wantedState.equals(b.state()))
-                    items.add(buildJson(b));
-            }
-            respond(ex, 200, "{\"build\":[" + String.join(",", items) + "]}");
+            List<SimBuild> matching = builds.stream()
+                .filter(b -> wantedState.isEmpty() || wantedState.equals(b.state()))
+                .sorted(Comparator.comparingLong(SimBuild::id).reversed())
+                .toList();
+            int start = extractStart(query);
+            int cap = simulatedPageCap > 0 ? simulatedPageCap : matching.size() + 1;
+            int end = Math.min(matching.size(), start + cap);
+            List<String> items = start >= matching.size() ? List.of()
+                : matching.subList(start, end).stream().map(GroupSuiteRerunTest::buildJson).toList();
+            String nextHref = end < matching.size()
+                ? ",\"nextHref\":\"/app/rest/builds?locator=state:" + wantedState + ",start:" + end + "\""
+                : "";
+            String countField = omitCountInBuilds ? "" : "\"count\":" + items.size() + ",";
+            respond(ex, 200, "{" + countField + "\"build\":[" + String.join(",", items) + "]" + nextHref + "}");
             return;
         }
         respond(ex, 200, "{}");
     }
 
+    private static int extractStart(String query) {
+        int idx = query.indexOf("start:");
+        if (idx < 0)
+            return 0;
+        int from = idx + "start:".length();
+        int to = from;
+        while (to < query.length() && Character.isDigit(query.charAt(to)))
+            to++;
+
+        return to > from ? Integer.parseInt(query.substring(from, to)) : 0;
+    }
+
     private static String buildJson(SimBuild b) {
+        String commentJson = b.comment() == null ? ""
+            : ",\"comment\":{\"text\":\"" + b.comment().replace("\"", "\\\"") + "\"}";
+        String queuedJson = b.queuedDate() == null ? "" : ",\"queuedDate\":\"" + b.queuedDate() + "\"";
+        String trigType = b.triggeredType() == null ? "user" : b.triggeredType();
+
         return "{\"id\":" + b.id()
             + ",\"state\":\"" + b.state() + "\""
             + ",\"status\":\"SUCCESS\""
             + ",\"branchName\":\"pull/" + PR + "/head\""
             + ",\"buildTypeId\":\"" + b.suite() + "\""
             + ",\"webUrl\":\"https://ci2.example/build/" + b.id() + "\""
+            + queuedJson
+            + commentJson
             + ",\"buildType\":{\"name\":\"" + b.suite() + "\"}"
-            + ",\"triggered\":{\"type\":\"user\",\"user\":{\"username\":\"" + b.user() + "\"}}"
+            + ",\"triggered\":{\"type\":\"" + trigType + "\",\"user\":{\"username\":\"" + b.user() + "\"}}"
             + ",\"revisions\":{\"revision\":[{\"version\":\"" + b.revision() + "\"}]}}";
     }
 

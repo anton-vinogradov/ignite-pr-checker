@@ -2,6 +2,7 @@ package com.github.igniteprchecker.web;
 
 import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.config.OutboundHttp;
+import com.github.igniteprchecker.tc.IncompleteBuildListException;
 import com.github.igniteprchecker.tc.QueueUnconfirmedException;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcResponseException;
@@ -42,6 +43,9 @@ public class ApiExceptionHandler {
     static final String UNCONFIRMED_QUEUE =
         "TeamCity did not confirm whether the build was queued — check TeamCity before trying again";
 
+    static final String INCOMPLETE_TC_LIST =
+        "TeamCity returned an incomplete build list — try again in a moment";
+
     static final String BAD_JSON = "bad JSON";
 
     static final String BAD_PARAMETERS = "bad parameters";
@@ -55,6 +59,13 @@ public class ApiExceptionHandler {
     public ApiExceptionHandler(TcClient tc, Warmer warmer) {
         this.tc = tc;
         this.warmer = warmer;
+    }
+
+    @ExceptionHandler(IncompleteBuildListException.class)
+    public ResponseEntity<Map<String, Object>> incompleteBuildList(IncompleteBuildListException e) {
+        log.warn("Incomplete TeamCity build list during suite check: {}", e.getMessage());
+
+        return ResponseEntity.status(502).body(Map.of("error", INCOMPLETE_TC_LIST, "incomplete", true));
     }
 
     @ExceptionHandler(QueueUnconfirmedException.class)

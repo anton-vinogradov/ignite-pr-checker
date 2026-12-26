@@ -88,9 +88,35 @@ public class IgnitePrRuns {
 
     public TcModel.Build queueOwnReplacingQueued(String token, String username, Prepared prepared, String suite,
         boolean top) {
+        return queueOwnReplacingQueued(token, username, prepared, suite, top, COMMENT);
+    }
+
+    public TcModel.Build queueOwnReplacingQueued(String token, String username, Prepared prepared, String suite,
+        boolean top, String comment) {
+        String text = comment == null || comment.isBlank() ? COMMENT : comment;
+        if (prepared.runs().isEmpty()) {
+            if (COMMENT.equals(text))
+                return tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top);
+            TcModel.Build queued = tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top, text);
+
+            return queued != null ? queued
+                : tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top);
+        }
+
+        return tc.queuePinnedOwnReplacingQueued(token, username, prepared.runs().get(suite), top, text);
+    }
+
+    /** Queues {@code suite} without cancelling any already-queued build of the same suite. */
+    public TcModel.Build queueWithoutReplacing(String token, Prepared prepared, String suite, boolean top,
+        String comment) {
+        String text = comment == null || comment.isBlank() ? COMMENT : comment;
         return prepared.runs().isEmpty()
-            ? tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top)
-            : tc.queuePinnedOwnReplacingQueued(token, username, prepared.runs().get(suite), top, COMMENT);
+            ? tc.triggerSuiteWithoutReplacing(token, suite, prepared.pr(), top, text)
+            : tc.queuePinned(token, prepared.runs().get(suite), top, text);
+    }
+
+    public static String commentForAttempt(String attemptId) {
+        return attemptId == null || attemptId.isBlank() ? COMMENT : COMMENT + " [attempt:" + attemptId + "]";
     }
 
     public TcModel.Build queueReplacingQueued(String token, Prepared prepared, String suite, boolean top,

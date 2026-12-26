@@ -77,6 +77,31 @@ public class PrHeads {
     }
 
     /**
+     * Reads the PR's current head commit straight from GitHub without using the 30-second cache, so an explicit retry
+     * check notices a push made seconds earlier; returns {@code null} when GitHub cannot be asked or has no spare quota.
+     */
+    public String freshOf(int pr) {
+        if (github == null || !spare())
+            return null;
+
+        long now = nowMs.getAsLong();
+        String sha;
+        try {
+            sha = github.prHeadSha(pr);
+        }
+        catch (RuntimeException e) {
+            return null;
+        }
+        if (sha == null || !sha.matches("[0-9a-fA-F]{40}"))
+            return null;
+        synchronized (kept) {
+            kept.put(pr, new Kept(sha, now));
+        }
+
+        return sha;
+    }
+
+    /**
      * Whether GitHub reports merge conflicts between the PR and its base branch. Asked anew each time, as a push to
      * either side changes it; while the token has no calls to spare, GitHub is not asked and the answer is no.
      */

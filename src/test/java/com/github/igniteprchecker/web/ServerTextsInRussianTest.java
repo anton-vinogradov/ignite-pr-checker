@@ -178,7 +178,9 @@ class ServerTextsInRussianTest {
         out.add(ApiExceptionHandler.PREVIOUS_RUNALL_CANCELLED + " — try RunAll again");
         out.add(ApiExceptionHandler.PREVIOUS_RUNALL_CANCELLED + ": " + ApiExceptionHandler.FORBIDDEN);
         out.add(ApiExceptionHandler.UNCONFIRMED_QUEUE);
+        out.add(ApiExceptionHandler.INCOMPLETE_TC_LIST);
         out.add(TriggerController.HEAD_CHANGED);
+        out.add(TriggerController.HEAD_UNVERIFIED);
         out.add(ClientPrsController.PREVIOUS_RUN_CANCELLED + " — press Run again");
         out.add(ClientPrsController.PREVIOUS_RUN_CANCELLED + ": " + ApiExceptionHandler.FORBIDDEN);
         out.add(ClientPrsController.PREVIOUS_RUN_CANCELLED
