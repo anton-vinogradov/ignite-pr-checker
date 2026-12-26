@@ -355,7 +355,7 @@ class RerunRulesPageTest {
     @Test
     void theAnswerToARerunStandsUnderItsButtonsAndTheChipAppearsAtOnce() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
-            page.route('/api/rerun-suites', { status: 502, body: { error: 'Bad Gateway' } }, 'POST');
+            page.route('/api/rerun-suites', { status: 502, body: { error: 'Bad Gateway', nothingSent: true } }, 'POST');
             await page.load('?pr=13575');
             const note = page.el('blockerActsNote');
             await page.run('rerunSuites')(['Cache'], false, page.el('btn'), note);

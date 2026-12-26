@@ -1568,7 +1568,6 @@ async function checkPendingRerun(noteKey, btn = null) {
         state.items = [...bySuite.values()];
         state.remaining = remainingSuitesOf(state.items);
         state.others = others;
-        state.checked = true;
         state.pinned = !!check.pinned;
         state.headVerified = check.headVerified !== false && Boolean(check.headRevision || check.revision);
         state.headUnverified = false;
@@ -1578,6 +1577,7 @@ async function checkPendingRerun(noteKey, btn = null) {
         state.previousRevision = check.previousRevision || state.baseRevision || null;
 
         if (!state.remaining.length) {
+            state.checked = true;
             pendingReruns.delete(noteKey);
             const parts = state.items.map(describeSuiteOutcome).join('; ');
             const doneHtml = T('All {0} suites accounted for in TeamCity: {1}.', state.items.length, parts);
@@ -1588,6 +1588,15 @@ async function checkPendingRerun(noteKey, btn = null) {
             return;
         }
 
+        if (state.pinned && (!state.headVerified || !state.revision)) {
+            state.checked = false;
+            renderPendingRerun(state, T('Could not verify the current PR head on GitHub. Check again before queuing remaining suites.'));
+            loadRuns(pr);
+            if (sawFinished) analyze(pr, true);
+            return;
+        }
+
+        state.checked = true;
         renderPendingRerun(state);
         loadRuns(pr);
         if (sawFinished) analyze(pr, true);
@@ -1606,6 +1615,11 @@ async function confirmPendingRerun(noteKey, btn = null) {
     const suites = state.remaining;
     if (!suites.length) {
         dismissPendingRerun(noteKey);
+        return;
+    }
+    if (state.pinned && (!state.headVerified || !state.revision)) {
+        state.checked = false;
+        renderPendingRerun(state, T('Could not verify the current PR head on GitHub. Check again before queuing remaining suites.'));
         return;
     }
     const refocus = btn ? keepFocus(btn) : () => {};
@@ -1732,7 +1746,7 @@ async function rerunSuites(suites, top, btn, note, groupSignature = '') {
             + '&suites=' + encodeURIComponent(suites.join(',')), { method: 'POST' });
         if (r && r.status === 401) return loggedOut(r);
         if (pr !== selectedPr) return;
-        if (netErr || !jsonOk || (r.ok && !Array.isArray(res.triggered))) {
+        if (netErr || !jsonOk || (r.status >= 500 && !res.nothingSent) || (r.ok && !Array.isArray(res.triggered))) {
             const items = suites.map(suite => ({ suite, outcome: 'unconfirmed' }));
             const key = noteKey || ('transientNote-' + (++nextGroupNoteId));
             const state = {
@@ -1760,7 +1774,8 @@ async function rerunSuites(suites, top, btn, note, groupSignature = '') {
                 others: [],
             };
             pendingReruns.set(key, state);
-            renderPendingRerun(state, UNCONFIRMED_QUEUE_MSG);
+            const errMsg = (jsonOk && res.error && !genericError(res.error)) ? res.error : UNCONFIRMED_QUEUE_MSG;
+            renderPendingRerun(state, errMsg);
             return;
         }
         if (!r.ok) {

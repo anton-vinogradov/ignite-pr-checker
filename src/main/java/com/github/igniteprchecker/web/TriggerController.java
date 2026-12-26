@@ -6,6 +6,7 @@ import com.github.igniteprchecker.config.OutboundHttp;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.IgnitePrRuns;
 import com.github.igniteprchecker.github.RunAllBaseline;
+import com.github.igniteprchecker.tc.PreQueueException;
 import com.github.igniteprchecker.tc.QueueUnconfirmedException;
 import com.github.igniteprchecker.tc.QueuedBelowTopException;
 import com.github.igniteprchecker.tc.RerunTracker;
@@ -15,10 +16,12 @@ import com.github.igniteprchecker.tc.TcResponseException;
 import com.github.igniteprchecker.tc.dto.TcModel;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -58,9 +61,19 @@ public class TriggerController {
 
     private static final int RETRY_LOCK_STRIPES = 64;
 
+    private static final int MAX_SEEN_ATTEMPTS = 4_096;
+
     private static final Logger log = LoggerFactory.getLogger(TriggerController.class);
 
     private final Object[] retryLocks = IntStream.range(0, RETRY_LOCK_STRIPES).mapToObj(i -> new Object()).toArray();
+
+    private final Set<String> seenAttempts = Collections.newSetFromMap(Collections.synchronizedMap(
+        new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                return size() > MAX_SEEN_ATTEMPTS;
+            }
+        }));
 
     private final TcClient tc;
     private final IgnitePrRuns ignite;
@@ -154,27 +167,31 @@ public class TriggerController {
         @RequestAttribute(AuthInterceptor.USER_ATTR) String username) {
         List<String> ids = parseSuites(suites);
         if (ids.isEmpty())
-            return ResponseEntity.badRequest().body(Map.of("error", "no suites to re-run"));
+            return ResponseEntity.badRequest().body(Map.of("error", "no suites to re-run", "nothingSent", true));
 
-        if (retry) {
-            Object lock = retryLocks[Math.floorMod((pr + ":" + username).hashCode(), retryLocks.length)];
-            synchronized (lock) {
-                return executeRerunSuites(pr, ids, top, true, attemptId, afterBuildId, sinceSec, expectedRevision,
-                    token, username);
-            }
-        }
-
-        return executeRerunSuites(pr, ids, top, false, attemptId, afterBuildId, sinceSec, expectedRevision,
-            token, username);
-    }
-
-    private ResponseEntity<?> executeRerunSuites(int pr, List<String> ids, boolean top, boolean retry,
-        String attemptId, long afterBuildId, long sinceSec, String expectedRevision, String token, String username) {
         long attemptAtSec = System.currentTimeMillis() / 1000;
         String matchAttemptId = sanitizeAttemptId(attemptId);
         String queueAttemptId = matchAttemptId != null ? matchAttemptId : newServerAttemptId();
         boolean pinned = ignite.enabled();
-        IgnitePrRuns.Prepared prepared = ignite.prepare(pr, ids);
+
+        if (retry && pinned && (expectedRevision == null || expectedRevision.isBlank())) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("error", HEAD_UNVERIFIED);
+            body.put("headUnverified", true);
+            body.put("pinned", true);
+            body.put("nothingSent", true);
+
+            return ResponseEntity.status(409).body(body);
+        }
+
+        IgnitePrRuns.Prepared prepared;
+        try {
+            prepared = ignite.prepare(pr, ids);
+        }
+        catch (ResourceAccessException e) {
+            return ResponseEntity.status(502).body(Map.of("error", noAnswerMessage(e), "nothingSent", true));
+        }
+
         String freshHead = pinned ? validSha(prepared.revision()) : heads.freshOf(pr);
 
         if (expectedRevision != null && !expectedRevision.isBlank()) {
@@ -184,6 +201,7 @@ public class TriggerController {
                 body.put("headUnverified", true);
                 body.put("previousRevision", expectedRevision);
                 body.put("pinned", pinned);
+                body.put("nothingSent", true);
 
                 return ResponseEntity.status(409).body(body);
             }
@@ -193,6 +211,7 @@ public class TriggerController {
                 body.put("headChanged", true);
                 body.put("previousRevision", expectedRevision);
                 body.put("pinned", pinned);
+                body.put("nothingSent", true);
                 if (pinned && prepared.revision() != null)
                     body.put("revision", prepared.revision());
                 body.put("headRevision", freshHead);
@@ -201,7 +220,24 @@ public class TriggerController {
             }
         }
 
-        List<TcModel.Build> existingBuilds = retry ? tc.standaloneBuildsForCheck(token, pr) : List.of();
+        Object lock = retryLocks[Math.floorMod((pr + ":" + username).hashCode(), retryLocks.length)];
+        synchronized (lock) {
+            return executeRerunSuitesLocked(pr, ids, top, retry, matchAttemptId, queueAttemptId, attemptAtSec,
+                afterBuildId, sinceSec, expectedRevision, pinned, prepared, freshHead, token, username);
+        }
+    }
+
+    private ResponseEntity<?> executeRerunSuitesLocked(int pr, List<String> ids, boolean top, boolean retry,
+        String matchAttemptId, String queueAttemptId, long attemptAtSec, long afterBuildId, long sinceSec,
+        String expectedRevision, boolean pinned, IgnitePrRuns.Prepared prepared, String freshHead,
+        String token, String username) {
+        boolean sameAttemptSeen = matchAttemptId != null
+            && !seenAttempts.add(pr + ":" + username + ":" + matchAttemptId);
+        boolean reconcile = retry || sameAttemptSeen;
+
+        List<TcModel.Build> existingBuilds = reconcile
+            ? tc.standaloneBuildsForCheck(token, pr, sinceSec > 0 ? sinceSec : attemptAtSec)
+            : List.of();
         String comment = IgnitePrRuns.commentForAttempt(queueAttemptId);
 
         List<Map<String, Object>> triggered = new ArrayList<>();
@@ -221,7 +257,7 @@ public class TriggerController {
                 continue;
             }
 
-            if (retry) {
+            if (reconcile) {
                 TcModel.Build already = findOwnBuildForAttempt(token, existingBuilds, suite, username,
                     matchAttemptId, afterBuildId, sinceSec, expectedRevision, freshHead);
                 if (already != null) {
@@ -251,7 +287,7 @@ public class TriggerController {
             }
 
             try {
-                TcModel.Build queuedBuild = retry
+                TcModel.Build queuedBuild = reconcile
                     ? ignite.queueWithoutReplacing(token, prepared, suite, top, comment)
                     : ignite.queueOwnReplacingQueued(token, username, prepared, suite, top, comment);
                 Map<String, Object> m = brief(track(pr, queuedBuild));
@@ -270,6 +306,26 @@ public class TriggerController {
                 item.put("suite", suite);
                 item.put("outcome", "queued");
                 results.add(item);
+            }
+            catch (PreQueueException e) {
+                if (triggered.isEmpty() && !hasUnconfirmed) {
+                    if (e.getCause() instanceof TcResponseException tcErr && tcErr.getStatusCode().value() == 401)
+                        throw tcErr;
+
+                    return ResponseEntity.status(502)
+                        .body(Map.of("error", preQueueMessage(e), "nothingSent", true));
+                }
+
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("suite", suite);
+                item.put("outcome", "not_sent");
+                if (e.getCause() instanceof TcResponseException tcErr)
+                    item.put("status", tcErr.getStatusCode().value());
+                item.put("error", preQueueMessage(e));
+                results.add(item);
+                stopped = true;
+                stoppedSuite = suite;
+                stoppedOutcome = "not_sent (pre-queue read failed)";
             }
             catch (QueueUnconfirmedException e) {
                 Map<String, Object> item = new LinkedHashMap<>();
@@ -299,7 +355,7 @@ public class TriggerController {
             }
             catch (ResourceAccessException e) {
                 if (triggered.isEmpty() && !hasUnconfirmed)
-                    throw e;
+                    return ResponseEntity.status(502).body(Map.of("error", noAnswerMessage(e), "nothingSent", true));
 
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("suite", suite);
@@ -349,7 +405,7 @@ public class TriggerController {
         if (ids.isEmpty())
             return ResponseEntity.badRequest().body(Map.of("error", "no suites to re-run"));
 
-        List<TcModel.Build> builds = tc.standaloneBuildsForCheck(token, pr);
+        List<TcModel.Build> builds = tc.standaloneBuildsForCheck(token, pr, sinceSec);
         boolean pinned = ignite.enabled();
         String head = freshHead(pr, pinned);
         boolean headVerified = head != null;
@@ -580,6 +636,19 @@ public class TriggerController {
         }
 
         return null;
+    }
+
+    private static String preQueueMessage(PreQueueException e) {
+        if (e.getCause() instanceof ResourceAccessException unreachable)
+            return noAnswerMessage(unreachable);
+        if (e.getCause() instanceof TcResponseException tcErr) {
+            int status = tcErr.getStatusCode().value();
+            return status == 403 ? ApiExceptionHandler.FORBIDDEN
+                : status == 401 ? ApiExceptionHandler.TOKEN_REJECTED
+                : "TeamCity answered " + status + " — try again in a moment";
+        }
+
+        return ApiExceptionHandler.UNCONFIRMED_QUEUE;
     }
 
     private static String refusalMessage(int status) {

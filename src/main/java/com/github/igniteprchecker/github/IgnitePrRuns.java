@@ -94,16 +94,10 @@ public class IgnitePrRuns {
     public TcModel.Build queueOwnReplacingQueued(String token, String username, Prepared prepared, String suite,
         boolean top, String comment) {
         String text = comment == null || comment.isBlank() ? COMMENT : comment;
-        if (prepared.runs().isEmpty()) {
-            if (COMMENT.equals(text))
-                return tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top);
-            TcModel.Build queued = tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top, text);
 
-            return queued != null ? queued
-                : tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top);
-        }
-
-        return tc.queuePinnedOwnReplacingQueued(token, username, prepared.runs().get(suite), top, text);
+        return prepared.runs().isEmpty()
+            ? tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top, text)
+            : tc.queuePinnedOwnReplacingQueued(token, username, prepared.runs().get(suite), top, text);
     }
 
     /** Queues {@code suite} without cancelling any already-queued build of the same suite. */

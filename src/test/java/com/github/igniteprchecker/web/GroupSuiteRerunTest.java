@@ -35,9 +35,11 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -79,6 +81,9 @@ class GroupSuiteRerunTest {
     private volatile Runnable onQueuedStateRead;
     private volatile int simulatedPageCap = 0;
     private volatile boolean omitCountInBuilds = false;
+    private volatile boolean lookupLimitOnOpenFinishedWindow = false;
+    private volatile int failBuildQueueGetAfterCalls = -1;
+    private final AtomicInteger buildQueueGetCalls = new AtomicInteger();
 
     private record SuiteRule(String mode, int status) {
     }
@@ -526,17 +531,27 @@ class GroupSuiteRerunTest {
     }
 
     @Test
-    void buildTransitioningFromQueuedToRunningDuringCheckIsNotMissedAndPaginationReadsPastDependencies()
+    void buildTransitioningFromQueuedToRunningDuringCheckIsNotMissedAndPaginationFindsTargetOnSecondPage()
         throws Exception {
         long nowSec = System.currentTimeMillis() / 1000;
-        for (int i = 0; i < 160; i++) {
-            builds.add(new SimBuild(500L + i, "Dep" + i, "finished", "alice", HEAD_A,
-                TcDates.format(nowSec), null, "snapshotDependency"));
-        }
         SimBuild transitioning = new SimBuild(778L, "Query", "queued", "alice", HEAD_A,
             TcDates.format(nowSec), "Triggered by Ignite PR Checker [attempt:att-move123]", "user");
         builds.add(transitioning);
+        // 60 newer running dependency builds (ids 800..859 > 778) fill page 1 (cap 45), pushing #778 onto page 2!
+        for (int i = 0; i < 60; i++) {
+            builds.add(new SimBuild(800L + i, "DepRun" + i, "running", "alice", HEAD_A,
+                TcDates.format(nowSec), null, "snapshotDependency"));
+        }
+        // Finished Index #779 also sits on page 2 behind 60 newer finished dependencies (ids 900..959),
+        // and ci2 returns an empty lookupLimit continuation until the finished window is bisected.
+        builds.add(new SimBuild(779L, "Index", "finished", "alice", HEAD_A,
+            TcDates.format(nowSec), "Triggered by Ignite PR Checker [attempt:att-move123]", "user"));
+        for (int i = 0; i < 60; i++) {
+            builds.add(new SimBuild(900L + i, "DepFin" + i, "finished", "alice", HEAD_A,
+                TcDates.format(nowSec), null, "snapshotDependency"));
+        }
         simulatedPageCap = 45;
+        lookupLimitOnOpenFinishedWindow = true;
         AtomicBoolean moved = new AtomicBoolean();
         onQueuedStateRead = () -> {
             if (moved.compareAndSet(false, true)) {
@@ -548,9 +563,10 @@ class GroupSuiteRerunTest {
 
         String checkJson = mvc.perform(get("/api/rerun-suites/check")
                 .param("pr", String.valueOf(PR))
-                .param("suites", "Query")
+                .param("suites", "Query,Index")
                 .param("attemptId", "att-move123")
                 .param("afterBuildId", "777")
+                .param("sinceSec", String.valueOf(nowSec - 120))
                 .param("baseRevision", HEAD_A)
                 .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
                 .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
@@ -562,6 +578,8 @@ class GroupSuiteRerunTest {
         assertThat(checkNode.get("remaining").isEmpty()).isTrue();
         assertThat(checkNode.at("/suites/0/checkState").asText()).isEqualTo("already_running");
         assertThat(checkNode.at("/suites/0/buildId").asLong()).isEqualTo(778L);
+        assertThat(checkNode.at("/suites/1/checkState").asText()).isEqualTo("already_finished");
+        assertThat(checkNode.at("/suites/1/buildId").asLong()).isEqualTo(779L);
     }
 
     @Test
@@ -969,6 +987,188 @@ class GroupSuiteRerunTest {
         assertThat(pageOut.get("sizeAfterNewRunAll").asInt()).isZero();
     }
 
+    @Test
+    void delayedInitialPostWakingAfterRetryDoesNotCancelOrDuplicateSameAttemptWhileNewExplicitAttemptReplaces()
+        throws Exception {
+        CountDownLatch enteredFirstHead = new CountDownLatch(1);
+        CountDownLatch releaseFirstHead = new CountDownLatch(1);
+        AtomicBoolean holdFirst = new AtomicBoolean(true);
+        when(github.prHeadSha(PR)).thenAnswer(inv -> {
+            if (holdFirst.compareAndSet(true, false)) {
+                enteredFirstHead.countDown();
+                assertThat(releaseFirstHead.await(5, TimeUnit.SECONDS)).isTrue();
+            }
+            return HEAD_A;
+        });
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> delayedInitial = pool.submit(() -> mvc.perform(post("/api/rerun-suites")
+                    .param("pr", String.valueOf(PR))
+                    .param("suites", "Query")
+                    .param("attemptId", "att-race01")
+                    .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                    .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+                .andReturn().getResponse().getStatus());
+
+            assertThat(enteredFirstHead.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // Retry with the same attemptId runs while the initial POST is still stalled in github.prHeadSha.
+            mvc.perform(post("/api/rerun-suites")
+                    .param("pr", String.valueOf(PR))
+                    .param("suites", "Query")
+                    .param("retry", "true")
+                    .param("attemptId", "att-race01")
+                    .param("expectedRevision", HEAD_A)
+                    .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                    .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+                .andExpect(status().isOk());
+
+            releaseFirstHead.countDown();
+            assertThat(delayedInitial.get(5, TimeUnit.SECONDS)).isEqualTo(200);
+        }
+        finally {
+            releaseFirstHead.countDown();
+            pool.shutdownNow();
+        }
+
+        // Same attemptId: queued once (#777), zero cancellations!
+        assertThat(writes).containsExactly("POST /app/rest/buildQueue:Query");
+
+        // An independent explicit rerun with a different attemptId preserves replacement of own queued builds.
+        mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Query")
+                .param("attemptId", "att-fresh02")
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk());
+        assertThat(writes).containsExactly(
+            "POST /app/rest/buildQueue:Query",
+            "CANCEL 777",
+            "POST /app/rest/buildQueue:Query");
+    }
+
+    @Test
+    void gateway504AndPreQueueGetFailurePreserveConfirmedSuitesMark5xxUnconfirmedAndAvoidCrossAttemptBelowTop()
+        throws Exception {
+        // 1) TeamCity returning 504 on POST /app/rest/buildQueue becomes unconfirmed (not rejected),
+        //    and a pre-queue GET failure on Index marks Index not_sent while keeping Cache #777 queued.
+        rules.put("Query", new SuiteRule("reject", 504));
+        String tc504Json = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Cache,Query,Index")
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        JsonNode tc504Node = mapper.readTree(tc504Json);
+        assertThat(tc504Node.at("/results/0/outcome").asText()).isEqualTo("queued");
+        assertThat(tc504Node.at("/results/1/outcome").asText()).isEqualTo("unconfirmed");
+        assertThat(tc504Node.at("/results/2/outcome").asText()).isEqualTo("not_sent");
+
+        rules.clear();
+        builds.clear();
+        buildQueueGetCalls.set(0);
+        failBuildQueueGetAfterCalls = 1; // Cache's GET succeeds, Spi's pre-POST GET fails with 503.
+        String preQueueFailJson = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Cache,Spi")
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        failBuildQueueGetAfterCalls = -1;
+        JsonNode preQueueNode = mapper.readTree(preQueueFailJson);
+        assertThat(preQueueNode.at("/results/0/outcome").asText()).isEqualTo("queued");
+        assertThat(preQueueNode.at("/results/1/outcome").asText()).isEqualTo("not_sent");
+
+        // 2) With top=true, a 403 refusal on attempt B must NOT claim alice's queued build from attempt A as belowTop.
+        rules.put("Index", new SuiteRule("foreign_attempt_on_403", 403));
+        String topRefusedJson = mvc.perform(post("/api/rerun-suites")
+                .param("pr", String.valueOf(PR))
+                .param("suites", "Index")
+                .param("top", "true")
+                .param("attemptId", "att-attemptB")
+                .requestAttr(AuthInterceptor.TOKEN_ATTR, TOKEN)
+                .requestAttr(AuthInterceptor.USER_ATTR, "alice"))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString(UTF_8);
+        assertThat(mapper.readTree(topRefusedJson).at("/results/0/outcome").asText()).isEqualTo("rejected");
+
+        // 3) Browser receiving 504 JSON {error:'Gateway Timeout'} on initial POST saves the attempt as unconfirmed,
+        //    and pinned /check with headVerified=false preserves TeamCity facts while blocking confirmation until head is verified.
+        JsonNode pageOut = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            let checks = 0;
+            page.route('/api/rerun-suites', { status: 504, body: { error: 'Gateway Timeout' } }, 'POST');
+            page.route('/api/rerun-suites/check', () => {
+                checks++;
+                if (checks === 1) {
+                    return { body: {
+                        suites: [
+                            { suite: 'Cache', checkState: 'already_queued', buildId: 777, btId: 'Cache', state: 'queued', webUrl: 'u' },
+                            { suite: 'Query', checkState: 'needs_queue' }
+                        ],
+                        remaining: ['Query'],
+                        active: [{ buildId: 777, btId: 'Cache', state: 'queued', webUrl: 'u' }],
+                        pinned: true,
+                        headVerified: false,
+                        headChanged: false
+                    } };
+                }
+                return { body: {
+                    suites: [{ suite: 'Query', checkState: 'needs_queue' }],
+                    remaining: ['Query'],
+                    active: [],
+                    pinned: true,
+                    headVerified: true,
+                    headChanged: true,
+                    previousRevision: '%s',
+                    revision: '%s',
+                    headRevision: '%s'
+                } };
+            });
+            await page.load('?pr=%d');
+            const note = page.el('blockerActsNote');
+            const btn = page.el('btn');
+            await page.run('rerunSuites')(['Cache', 'Query'], false, btn, note);
+            const after504 = {
+                hasPending: page.run('pendingReruns.has("blockerActsNote")'),
+                checked: page.run('pendingReruns.get("blockerActsNote")?.checked'),
+                note: note.textContent
+            };
+            // First check: TeamCity sees Cache #777 queued and Query missing, but GitHub head is unverified in pinned mode.
+            await page.run('checkPendingRerun')('blockerActsNote', btn);
+            const afterUnverifiedCheck = {
+                checked: page.run('pendingReruns.get("blockerActsNote").checked'),
+                remaining: page.run('pendingReruns.get("blockerActsNote").remaining'),
+                note: note.textContent
+            };
+            // Second check: GitHub recovers and reports HEAD_B, now warning about A -> B before confirmation.
+            page.run('pendingReruns.get("blockerActsNote")').baseRevision = '%s';
+            await page.run('checkPendingRerun')('blockerActsNote', btn);
+            const afterVerifiedCheck = {
+                checked: page.run('pendingReruns.get("blockerActsNote").checked'),
+                note: note.textContent
+            };
+            report({ after504, afterUnverifiedCheck, afterVerifiedCheck });
+            """.formatted(HEAD_A, HEAD_B, HEAD_B, PR, HEAD_A));
+
+        assertThat(pageOut.at("/after504/hasPending").asBoolean()).isTrue();
+        assertThat(pageOut.at("/after504/checked").asBoolean()).isFalse();
+        assertThat(pageOut.at("/after504/note").asText())
+            .contains("Cache not confirmed; Query not confirmed.", "Check TeamCity queue")
+            .doesNotContain("Not queued");
+        assertThat(pageOut.at("/afterUnverifiedCheck/checked").asBoolean()).isFalse();
+        assertThat(pageOut.at("/afterUnverifiedCheck/remaining").toString()).isEqualTo("[\"Query\"]");
+        assertThat(pageOut.at("/afterUnverifiedCheck/note").asText())
+            .contains("Cache #777 queued", "Could not verify the current PR head on GitHub", "Check TeamCity queue")
+            .doesNotContain("Queue remaining");
+        assertThat(pageOut.at("/afterVerifiedCheck/checked").asBoolean()).isTrue();
+        assertThat(pageOut.at("/afterVerifiedCheck/note").asText())
+            .contains("⚠ PR head moved from aaaaaaa to bbbbbbb", "Queue remaining 1 suite");
+    }
+
     private void handleTeamCity(HttpExchange ex) throws IOException {
         String method = ex.getRequestMethod();
         String path = ex.getRequestURI().getPath();
@@ -1015,6 +1215,13 @@ class GroupSuiteRerunTest {
                         ex.close();
                         return;
                     }
+                    case "foreign_attempt_on_403" -> {
+                        long id = nextId.incrementAndGet();
+                        builds.add(new SimBuild(id, suite, "queued", currentUser, rev, nowDate,
+                            "Triggered by Ignite PR Checker [attempt:att-attemptA]", "user"));
+                        respond(ex, 403, "{\"message\":\"Forbidden\"}");
+                        return;
+                    }
                 }
             }
             long id = nextId.incrementAndGet();
@@ -1028,6 +1235,11 @@ class GroupSuiteRerunTest {
             return;
         }
         if ("GET".equals(method) && path.equals("/app/rest/buildQueue")) {
+            int callNum = buildQueueGetCalls.incrementAndGet();
+            if (failBuildQueueGetAfterCalls >= 0 && callNum > failBuildQueueGetAfterCalls) {
+                respond(ex, 503, "{\"message\":\"Service Unavailable\"}");
+                return;
+            }
             List<String> items = builds.stream().filter(b -> "queued".equals(b.state()))
                 .map(GroupSuiteRerunTest::buildJson).toList();
             respond(ex, 200, "{\"count\":" + items.size() + ",\"build\":[" + String.join(",", items) + "]}");
@@ -1036,6 +1248,12 @@ class GroupSuiteRerunTest {
         if ("GET".equals(method) && path.equals("/app/rest/builds")) {
             if (query.contains("state:queued") && onQueuedStateRead != null)
                 onQueuedStateRead.run();
+            if (lookupLimitOnOpenFinishedWindow && query.contains("state:finished")
+                && !query.contains("untilDate:") && !query.contains("start:")) {
+                lookupLimitOnOpenFinishedWindow = false;
+                respond(ex, 200, "{\"count\":0,\"nextHref\":\"lookupLimit:10000\",\"build\":[]}");
+                return;
+            }
             String wantedState = query.contains("state:running") ? "running"
                 : query.contains("state:queued") ? "queued"
                 : query.contains("state:finished") ? "finished" : "";

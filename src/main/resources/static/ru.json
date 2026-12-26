@@ -585,6 +585,7 @@
     "⚠ PR head moved from {0} to {1}. Retrying will queue remaining suites on {1}.": "⚠ HEAD PR сменился с {0} на {1}. Досылка поставит оставшиеся сьюты на {1}.",
     "⚠ PR head moved from {0} to {1}. Queued builds take the latest commit at start.": "⚠ HEAD PR сменился с {0} на {1}. Сборки в очереди возьмут последний коммит при старте.",
     "⚠ GitHub could not confirm the current PR head. Queued builds take the latest commit at start.": "⚠ GitHub не смог подтвердить текущий HEAD PR. Сборки в очереди возьмут последний коммит при старте.",
+    "Could not verify the current PR head on GitHub. Check again before queuing remaining suites.": "Не удалось проверить текущий HEAD PR на GitHub. Проверь очередь ещё раз перед досылкой оставшихся сьют.",
     "Ready to queue on {0}: {1}.": "Готово к досылке на {0}: {1}.",
     "Ready to queue: {0}.": "Готово к досылке: {0}.",
     "All {0} suites accounted for in TeamCity: {1}.": "Все {0} {0|сьюта учтена|сьюты учтены|сьют учтены} в TeamCity: {1}.",

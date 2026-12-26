@@ -28,6 +28,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -1192,7 +1193,7 @@ public class TcClient {
             "triggeringOptions", Map.of("queueAtTop", top),
             "comment", Map.of("text", comment));
 
-        return queue(token, payload, buildTypeId, prBranch(prNumber), "PR " + prNumber, top, waiting);
+        return queue(token, payload, buildTypeId, prBranch(prNumber), "PR " + prNumber, top, waiting, comment);
     }
 
     /**
@@ -1219,12 +1220,12 @@ public class TcClient {
         payload.put("triggeringOptions", Map.of("queueAtTop", top));
         payload.put("comment", Map.of("text", comment));
 
-        return queue(token, payload, run.suite(), run.branch(), run.branch(), top, waiting);
+        return queue(token, payload, run.suite(), run.branch(), run.branch(), top, waiting, comment);
     }
 
     /** Queues the build of {@code payload}; {@code of} names its PR in the log. See the method above. */
     private TcModel.Build queue(String token, Map<String, Object> payload, String buildTypeId, String branch,
-        String of, boolean top, Set<Long> waiting) {
+        String of, boolean top, Set<Long> waiting, String expectedComment) {
         try {
             TcModel.Build queued = recorded("trigger", () -> http.post()
                 .uri(url("app/rest/buildQueue",
@@ -1240,14 +1241,21 @@ public class TcClient {
             return queued;
         }
         catch (TcResponseException e) {
-            if (!top || waiting == null || e.getStatusCode().value() == 401)
-                throw e;
+            int status = e.getStatusCode().value();
+            if (top && waiting != null && status != 401) {
+                Optional<TcModel.Build> below = queuedSince(token, buildTypeId, branch, waiting, expectedComment);
+                if (below.isPresent()) {
+                    TcModel.Build queued = below.get();
+                    log.info("TeamCity queued build {} of {} for {}, but answered {} to putting it at the top: it waits"
+                        + " at the end of the queue", queued.id(), buildTypeId, of, status);
 
-            TcModel.Build queued = queuedSince(token, buildTypeId, branch, waiting).orElseThrow(() -> e);
-            log.info("TeamCity queued build {} of {} for {}, but answered {} to putting it at the top: it waits at "
-                + "the end of the queue", queued.id(), buildTypeId, of, e.getStatusCode().value());
+                    throw new QueuedBelowTopException(queued, e);
+                }
+            }
+            if (status >= 500)
+                throw new QueueUnconfirmedException("TeamCity answered " + status + " when queueing " + buildTypeId, e);
 
-            throw new QueuedBelowTopException(queued, e);
+            throw e;
         }
         catch (QueueUnconfirmedException e) {
             throw e;
@@ -1274,14 +1282,27 @@ public class TcClient {
         }
     }
 
+    private static final Pattern ATTEMPT_COMMENT_TAG = Pattern.compile("\\[attempt:([A-Za-z0-9_-]{6,48})]");
+
+    private static String attemptTagOf(String commentText) {
+        if (commentText == null)
+            return null;
+        Matcher m = ATTEMPT_COMMENT_TAG.matcher(commentText);
+
+        return m.find() ? m.group(1) : null;
+    }
+
     /**
-     * The newest build of the suite that the token's user has waiting in the queue for the PR branch and that is not
-     * one of {@code waiting}.
+     * The newest build of the suite that the token's user has waiting in the queue for the PR branch, that is not one
+     * of {@code waiting}, and that does not belong to a different tagged rerun attempt.
      */
-    private Optional<TcModel.Build> queuedSince(String token, String buildTypeId, String branch, Set<Long> waiting) {
+    private Optional<TcModel.Build> queuedSince(String token, String buildTypeId, String branch, Set<Long> waiting,
+        String expectedComment) {
         try {
+            String expectedAttempt = attemptTagOf(expectedComment);
             List<TcModel.Build> fresh = userBuildsInState(token, branch, "queued").stream()
-                .filter(b -> buildTypeId.equals(b.buildTypeId()) && !waiting.contains(b.id()))
+                .filter(b -> buildTypeId.equals(b.buildTypeId()) && !waiting.contains(b.id())
+                    && matchesQueuedAttempt(b, expectedAttempt))
                 .toList();
             String username = fresh.isEmpty() ? null : tokenOwner(token);
 
@@ -1292,6 +1313,19 @@ public class TcClient {
         catch (RuntimeException e) {
             return Optional.empty();
         }
+    }
+
+    private static boolean matchesQueuedAttempt(TcModel.Build b, String expectedAttempt) {
+        String commentText = b.comment() == null ? null : b.comment().text();
+        String actualAttempt = attemptTagOf(commentText);
+        if (expectedAttempt != null) {
+            if (actualAttempt != null)
+                return expectedAttempt.equals(actualAttempt);
+
+            return commentText == null;
+        }
+
+        return actualAttempt == null;
     }
 
     private static Set<Long> idsOf(List<TcModel.Build> builds, String buildTypeId) {
@@ -1356,12 +1390,24 @@ public class TcClient {
      * fails with {@link IncompleteBuildListException} when TeamCity returns a partial or truncated answer.
      */
     public List<TcModel.Build> standaloneBuildsForCheck(String token, int prNumber) {
+        return standaloneBuildsForCheck(token, prNumber, 0L);
+    }
+
+    /**
+     * Standalone user-launched builds of the PR branch read in lifecycle order ({@code queued -> running -> finished})
+     * so a build moving forward between states cannot slip past adjacent reads. Active states follow {@code nextHref};
+     * finished history is bounded by {@code sinceEpochSec} (with {@code ci2} {@code lookupLimit} window bisection) so
+     * long-lived PRs do not hit global history scan limits.
+     */
+    public List<TcModel.Build> standaloneBuildsForCheck(String token, int prNumber, long sinceEpochSec) {
         String branch = prBranch(prNumber);
         Map<Long, TcModel.Build> byId = new LinkedHashMap<>();
-        for (String state : List.of("queued", "running", "finished")) {
-            for (TcModel.Build b : readStandaloneBuildsInState(token, branch, state))
+        for (String state : List.of("queued", "running")) {
+            for (TcModel.Build b : readActiveStandaloneBuildsInState(token, branch, state))
                 byId.put(b.id(), b);
         }
+        for (TcModel.Build b : readFinishedStandaloneBuildsSince(token, branch, sinceEpochSec))
+            byId.put(b.id(), b);
 
         return List.copyOf(byId.values());
     }
@@ -1370,42 +1416,139 @@ public class TcClient {
 
     private static final int MAX_CHECK_PAGES = 20;
 
-    private List<TcModel.Build> readStandaloneBuildsInState(String token, String branch, String state) {
-        String locator = "branch:(name:" + branch + "),defaultFilter:false,state:" + state
-            + ("finished".equals(state) ? ",canceled:false" : "")
-            + ",count:" + CHECK_PAGE_SIZE;
-        String fields = "count,nextHref,build(id,state,status,webUrl,buildTypeId,queuedDate,startDate,finishDate,"
-            + "startEstimate,finishEstimate,buildType(name),comment(text),triggered(type,user(username)),"
-            + "revisions(revision(version)),running-info(percentageComplete,elapsedSeconds,estimatedTotalSeconds))";
+    private static final int MAX_FINISHED_CHECK_LOOKUPS = 31;
 
-        URI uri = url("app/rest/builds", query("locator", locator, "fields", fields));
+    private static final String CHECK_BUILD_FIELDS = "count,nextHref,build(id,state,status,webUrl,buildTypeId,"
+        + "queuedDate,startDate,finishDate,startEstimate,finishEstimate,buildType(name),comment(text),"
+        + "triggered(type,user(username)),revisions(revision(version)),"
+        + "running-info(percentageComplete,elapsedSeconds,estimatedTotalSeconds))";
+
+    private List<TcModel.Build> readActiveStandaloneBuildsInState(String token, String branch, String state) {
+        String locator = "branch:(name:" + branch + "),defaultFilter:false,state:" + state + ",count:" + CHECK_PAGE_SIZE;
+        URI uri = url("app/rest/builds", query("locator", locator, "fields", CHECK_BUILD_FIELDS));
         Set<String> seenNextHrefs = new HashSet<>();
         List<TcModel.Build> out = new ArrayList<>();
 
         for (int pageNum = 0; pageNum < MAX_CHECK_PAGES; pageNum++) {
             TcModel.BuildPage page = get("userBuilds", token, uri, TcModel.BuildPage.class);
-            if (page == null || page.count() == null || page.build() == null || page.count() != page.build().size())
-                throw new IncompleteBuildListException("TeamCity returned an incomplete " + state + " build list for " + branch);
-
-            for (TcModel.Build b : page.build()) {
-                if (b == null || b.id() <= 0 || b.buildTypeId() == null || b.buildTypeId().isBlank())
-                    throw new IncompleteBuildListException("TeamCity omitted build metadata in " + state + " list for " + branch);
-                if (standaloneOrTopChain(b))
-                    out.add(b);
-            }
+            collectVerifiedStandaloneRows(page, state, branch, out);
 
             if (page.nextHref() == null) {
                 if (page.build().size() >= CHECK_PAGE_SIZE)
                     throw new IncompleteBuildListException("TeamCity reached the " + state + " page cap for " + branch);
                 return out;
             }
-            if (!seenNextHrefs.add(page.nextHref()))
+            if (page.build().isEmpty() || !seenNextHrefs.add(page.nextHref()))
                 throw new IncompleteBuildListException("TeamCity repeated nextHref in " + state + " list for " + branch);
 
             uri = nextPageUri(page.nextHref());
         }
 
         throw new IncompleteBuildListException("TeamCity exceeded pagination limit for " + state + " builds on " + branch);
+    }
+
+    private List<TcModel.Build> readFinishedStandaloneBuildsSince(String token, String branch, long sinceEpochSec) {
+        record Window(long from, long to) {}
+        long nowSec = System.currentTimeMillis() / 1000;
+        long startSec = sinceEpochSec > 0
+            ? Math.max(1L, sinceEpochSec - 60L)
+            : Math.max(1L, nowSec - 86_400L);
+
+        ArrayDeque<Window> pending = new ArrayDeque<>();
+        pending.add(new Window(startSec, 0L));
+        Map<Long, TcModel.Build> found = new LinkedHashMap<>();
+        int requests = 0;
+
+        while (!pending.isEmpty() && requests < MAX_FINISHED_CHECK_LOOKUPS) {
+            Window window = pending.removeFirst();
+            String locator = "branch:(name:" + branch + "),defaultFilter:false,state:finished,canceled:false"
+                + ",sinceDate:" + TcDates.format(window.from())
+                + (window.to() == 0 ? "" : ",untilDate:" + TcDates.format(window.to()))
+                + ",count:" + CHECK_PAGE_SIZE;
+            URI firstUri = url("app/rest/builds", query("locator", locator, "fields", CHECK_BUILD_FIELDS));
+
+            requests++;
+            TcModel.BuildPage firstPage = get("userBuilds", token, firstUri, TcModel.BuildPage.class);
+            List<TcModel.Build> windowRows = new ArrayList<>();
+            collectVerifiedStandaloneRows(firstPage, "finished", branch, windowRows);
+
+            if (firstPage.nextHref() == null) {
+                if (firstPage.build().size() >= CHECK_PAGE_SIZE)
+                    throw new IncompleteBuildListException("TeamCity reached the finished page cap for " + branch);
+                windowRows.forEach(b -> found.put(b.id(), b));
+                continue;
+            }
+
+            // Follow genuine offset pagination (e.g. many RunAll dependencies finishing in the same second);
+            // bisect by start-time window when ci2 stops at lookupLimit (empty page or repeating nextHref).
+            boolean paginatedCleanly = false;
+            if (!firstPage.build().isEmpty() && isRelativeRestPath(firstPage.nextHref())) {
+                Set<String> seenHrefs = new HashSet<>();
+                seenHrefs.add(firstPage.nextHref());
+                URI nextUri = nextPageUri(firstPage.nextHref());
+                while (requests < MAX_FINISHED_CHECK_LOOKUPS && seenHrefs.size() < MAX_CHECK_PAGES) {
+                    requests++;
+                    TcModel.BuildPage page = get("userBuilds", token, nextUri, TcModel.BuildPage.class);
+                    collectVerifiedStandaloneRows(page, "finished", branch, windowRows);
+                    if (page.nextHref() == null) {
+                        if (page.build().size() >= CHECK_PAGE_SIZE)
+                            throw new IncompleteBuildListException("TeamCity reached the finished page cap for " + branch);
+                        paginatedCleanly = true;
+                        break;
+                    }
+                    if (page.build().isEmpty() || !isRelativeRestPath(page.nextHref())
+                        || !seenHrefs.add(page.nextHref()))
+                        break;
+                    nextUri = nextPageUri(page.nextHref());
+                }
+            }
+
+            if (paginatedCleanly) {
+                windowRows.forEach(b -> found.put(b.id(), b));
+                continue;
+            }
+
+            long end = window.to() == 0 ? Math.max(nowSec + 1, window.from() + 1) : window.to();
+            if (end <= window.from() + 2)
+                throw new IncompleteBuildListException("TeamCity truncated finished builds for " + branch);
+            long middle = window.from() + (end - window.from()) / 2;
+            pending.add(new Window(window.from(), middle + 1));
+            pending.add(new Window(middle, window.to()));
+        }
+
+        if (!pending.isEmpty())
+            throw new IncompleteBuildListException("TeamCity exceeded lookup budget for finished builds on " + branch);
+
+        return List.copyOf(found.values());
+    }
+
+    private void collectVerifiedStandaloneRows(TcModel.BuildPage page, String state, String branch,
+        List<TcModel.Build> out) {
+        if (page == null || page.count() == null || page.build() == null || page.count() != page.build().size())
+            throw new IncompleteBuildListException("TeamCity returned an incomplete " + state + " build list for " + branch);
+
+        for (TcModel.Build b : page.build()) {
+            if (b == null || b.id() <= 0 || b.buildTypeId() == null || b.buildTypeId().isBlank())
+                throw new IncompleteBuildListException("TeamCity omitted build metadata in " + state + " list for " + branch);
+            if (standaloneOrTopChain(b))
+                out.add(b);
+        }
+    }
+
+    private static boolean isRelativeRestPath(String nextHref) {
+        if (nextHref == null || nextHref.isBlank())
+            return false;
+        String rel = nextHref.strip();
+        if (rel.startsWith("http://") || rel.startsWith("https://") || rel.startsWith("//"))
+            return false;
+        if (rel.startsWith("/httpAuth/"))
+            rel = rel.substring("/httpAuth/".length());
+        else if (rel.startsWith("/guestAuth/"))
+            rel = rel.substring("/guestAuth/".length());
+        else if (rel.startsWith("/"))
+            rel = rel.substring(1);
+
+        return rel.startsWith("app/rest/");
     }
 
     private URI nextPageUri(String nextHref) {
@@ -1568,24 +1711,29 @@ public class TcClient {
     }
 
     private Set<Long> cancelOwnQueued(String token, String buildTypeId, String branch, Supplier<String> owner) {
-        List<TcModel.Build> identical = queuedBuilds(token).stream()
-            .filter(q -> q.triggered() != null && "user".equals(q.triggered().type())
-                && buildTypeId.equals(q.buildTypeId()) && branch.equals(q.branchName()))
-            .toList();
-        String username = identical.isEmpty() ? null : owner.get();
-        for (TcModel.Build q : identical) {
-            if (username == null || !username.equals(starter(q)))
-                continue;
+        try {
+            List<TcModel.Build> identical = queuedBuilds(token).stream()
+                .filter(q -> q.triggered() != null && "user".equals(q.triggered().type())
+                    && buildTypeId.equals(q.buildTypeId()) && branch.equals(q.branchName()))
+                .toList();
+            String username = identical.isEmpty() ? null : owner.get();
+            for (TcModel.Build q : identical) {
+                if (username == null || !username.equals(starter(q)))
+                    continue;
 
-            try {
-                cancelBuild(token, q);
+                try {
+                    cancelBuild(token, q);
+                }
+                catch (RestClientResponseException e) {
+                    // already started or gone — it is doing useful work now, leave it be
+                }
             }
-            catch (RestClientResponseException e) {
-                // already started or gone — it is doing useful work now, leave it be
-            }
+
+            return idsOf(identical, buildTypeId);
         }
-
-        return idsOf(identical, buildTypeId);
+        catch (TcResponseException | ResourceAccessException e) {
+            throw new PreQueueException(e);
+        }
     }
 
     /** Whose the token is; null when TeamCity does not say, and then no build is anyone's own. */
@@ -1830,7 +1978,7 @@ public class TcClient {
 
         TcModel.BuildList list = get("userBuilds", token, url("app/rest/builds", query(
             "locator", locator,
-            "fields", "build(id,state,status,webUrl,buildTypeId,queuedDate,startDate,startEstimate,finishEstimate,buildType(name),triggered(type,user(username)),running-info(percentageComplete,elapsedSeconds,estimatedTotalSeconds))")), TcModel.BuildList.class);
+            "fields", "build(id,state,status,webUrl,buildTypeId,queuedDate,startDate,startEstimate,finishEstimate,buildType(name),comment(text),triggered(type,user(username)),running-info(percentageComplete,elapsedSeconds,estimatedTotalSeconds))")), TcModel.BuildList.class);
 
         return list == null || list.build() == null ? List.of()
             : list.build().stream().filter(this::standaloneOrTopChain).toList();
