@@ -154,7 +154,7 @@ public class VisaService {
 
     private Ending notInAnySuite(int pr, AnalysisResult r, String targetBranch, String testedSha) {
         AbandonedTests saved = r == null ? null : r.abandonedTests();
-        if (saved != null && saved.settled()
+        if (saved != null && saved.decided()
             && (testedSha == null || testedSha.isBlank() || testedSha.equalsIgnoreCase(saved.sha()))) {
             return saved.hasClasses() ? formatNotInAnySuite(saved.classes(), saved.url(), saved.sha())
                 : new Ending("", "", 0);

@@ -254,7 +254,7 @@ public class PublicVerdicts implements SnapshotCache {
             .max(Comparator.comparingLong(Report::buildId));
     }
 
-    public synchronized Optional<AbandonedTests> settledAbandonedTests(String project, int pr, long build, String sha) {
+    public synchronized Optional<AbandonedTests> decidedAbandonedTests(String project, int pr, long build, String sha) {
         if (revision(sha) == null)
             return Optional.empty();
         return find(project, pr, build, sha).map(Report::suiteCheck).filter(SuiteCheck::decided)
@@ -269,9 +269,10 @@ public class PublicVerdicts implements SnapshotCache {
         Report current = reports.get(build);
         if (current == null || !current.matches(project, pr, sha))
             return Optional.empty();
-        if (current.suiteCheck() != null && current.suiteCheck().decided())
-            return Optional.of(current);
         SuiteCheck nextCheck = SuiteCheck.of(project, revision(sha), check);
+        if (current.suiteCheck() != null && current.suiteCheck().decided()
+            && (nextCheck == null || !nextCheck.decided()))
+            return Optional.of(current);
         if (Objects.equals(current.suiteCheck(), nextCheck))
             return Optional.of(current);
         Report updated = current.withSuiteCheck(nextCheck);

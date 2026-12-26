@@ -154,7 +154,7 @@ public class AnalysisCache implements SnapshotCache {
         results.updateFresh(buildId, current -> {
             if (current.prNumber() != pr || current.mergedAt() > 0 || !sameCommit(current.revision(), sha))
                 return current;
-            if (current.abandonedTests() != null && current.abandonedTests().settled())
+            if (current.abandonedTests() != null && current.abandonedTests().decided() && !check.decided())
                 return current;
             if (check.equals(current.abandonedTests()))
                 return current;
@@ -186,14 +186,14 @@ public class AnalysisCache implements SnapshotCache {
     }
 
     private AnalysisResult preserveAbandonedTests(AnalysisResult source, AnalysisResult target) {
-        if (target.abandonedTests() != null && target.abandonedTests().settled())
+        if (target.abandonedTests() != null && target.abandonedTests().decided())
             return target;
         if (source != null && source.prNumber() == target.prNumber()
-            && source.abandonedTests() != null && source.abandonedTests().settled()
+            && source.abandonedTests() != null && source.abandonedTests().decided()
             && sameCommit(source.revision(), target.revision()))
             return target.withAbandonedTests(source.abandonedTests());
         if (published != null && PublicVerdicts.revision(target.revision()) != null) {
-            Optional<AbandonedTests> saved = published.settledAbandonedTests("ignite", target.prNumber(),
+            Optional<AbandonedTests> saved = published.decidedAbandonedTests("ignite", target.prNumber(),
                 target.buildId(), target.revision());
             if (saved.isPresent())
                 return target.withAbandonedTests(saved.get());

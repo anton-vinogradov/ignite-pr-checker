@@ -428,6 +428,86 @@ class AbandonedTestsSurfacesTest {
     }
 
     @Test
+    void cancelledOrSkippedActionsAttemptDoesNotEraseKnownNonSuitedClasses(@TempDir Path dir) {
+        PublicVerdicts reports = new PublicVerdicts(mapper, TC, GH, ThinClients.defaults(), CFG, null);
+        AnalysisCache cache = new AnalysisCache(CFG, mapper, reports);
+        GithubClient github = mock(GithubClient.class);
+        TcClient tc = mock(TcClient.class);
+        ChainCollector chains = mock(ChainCollector.class);
+        PrTestRuns prTests = mock(PrTestRuns.class);
+        MergedVerdicts merged = new MergedVerdicts(github, cache,
+            new PersistProperties(false, dir.toString(), null), mapper);
+        BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, chains, CFG, pool, pool, pool, pool, cache,
+            new RunDeltaStore(mapper), merged, null, prTests);
+        VisaService visas = new VisaService(TC, "https://checker.example", GH, prTests, null, reports);
+
+        AbandonedTests found = AbandonedTests.of(new AbandonedTestsCheck.Outcome(State.FAILED, SHA, JOB_URL, null,
+            List.of(RENEWAL), true));
+        AbandonedTests skipped = AbandonedTests.of(new AbandonedTestsCheck.Outcome(State.SKIPPED, SHA, JOB_URL,
+            "its job was cancelled", List.of(), true));
+
+        cache.putResult(BUILD, cleanResult(SHA).withAbandonedTests(found));
+        AnalysisResult afterSkippedPut = cache.putResult(BUILD,
+            new AnalysisResult(PR, BUILD, "pull/" + PR + "/head", 20_000L, List.of(), List.of(), List.of(), List.of(),
+                List.of(), 140, 0, false, 0, false, 0, 100, 200, 300, 290, List.of(), List.of(), List.of(), 0, SHA, 0)
+                .withBaseline("master", List.of(), Set.of(), 250L, 9580000L, "ev", Map.of(), Set.of())
+                .withAbandonedTests(skipped));
+        cache.applyAbandonedTests(PR, BUILD, SHA, skipped);
+
+        assertThat(afterSkippedPut.nonSuitedClasses()).containsExactly(RENEWAL);
+        assertThat(cache.peekResult(BUILD).orElseThrow().nonSuitedClasses()).containsExactly(RENEWAL);
+        assertThat(reports.find("ignite", PR, BUILD, null).orElseThrow().suiteCheck().classes())
+            .containsExactly(RENEWAL);
+        assertThat(reports.find("ignite", PR, BUILD, null).orElseThrow().standing())
+            .isEqualTo(Caveats.Standing.UNPROVEN);
+        assertThat(analyzer.glance(PR).covered()).isFalse();
+        assertThat(visas.composeMarkdown(PR, cache.peekResult(BUILD).orElseThrow(), 0, SHA))
+            .contains("1 test class is in no test suite", "SslRenewalTest");
+    }
+
+    @Test
+    void lateFailedCheckReplacesEarlierSkippedAttemptAcrossCacheGuestAndVisa(@TempDir Path dir) {
+        PublicVerdicts reports = new PublicVerdicts(mapper, TC, GH, ThinClients.defaults(), CFG, null);
+        AnalysisCache cache = new AnalysisCache(CFG, mapper, reports);
+        GithubClient github = mock(GithubClient.class);
+        TcClient tc = mock(TcClient.class);
+        ChainCollector chains = mock(ChainCollector.class);
+        PrTestRuns prTests = new PrTestRuns(github, tc, cache);
+        MergedVerdicts merged = new MergedVerdicts(github, cache,
+            new PersistProperties(false, dir.toString(), null), mapper);
+        BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, chains, CFG, pool, pool, pool, pool, cache,
+            new RunDeltaStore(mapper), merged, null, prTests);
+        VisaService visas = new VisaService(TC, "https://checker.example", GH, prTests, null, reports);
+
+        AbandonedTests skipped = AbandonedTests.of(new AbandonedTestsCheck.Outcome(State.SKIPPED, SHA, JOB_URL,
+            "its job was cancelled", List.of(), true));
+        cache.putResult(BUILD, cleanResult(SHA).withAbandonedTests(skipped));
+        assertThat(cache.peekResult(BUILD).orElseThrow().abandonedTests().settled()).isTrue();
+        assertThat(cache.peekResult(BUILD).orElseThrow().abandonedTests().decided()).isFalse();
+
+        // Later on the same SHA, a re-run of GitHub Actions fails and names SslRenewalTest.
+        when(github.checkRuns(SHA)).thenReturn(List.of(
+            new GithubClient.CheckRun(88L, "Check java code on JDK 17", "completed", "failure", JOB_URL)));
+        when(github.job(88L)).thenReturn(new GithubClient.Job("completed", List.of(
+            new GithubClient.Job.Step("Run abandoned tests checks.", "completed", "failure"))));
+        when(github.jobLog(eq(88L), any())).thenAnswer(inv -> {
+            Function<Stream<String>, ?> reader = inv.getArgument(1);
+            String log = "List of non-suited classes (1 items):\n\t" + RENEWAL + "\n";
+            return Optional.ofNullable(reader.apply(log.lines()));
+        });
+
+        String md = visas.composeMarkdown(PR, cache.peekResult(BUILD).orElseThrow(), 0, SHA);
+
+        assertThat(md).contains("1 test class is in no test suite", "SslRenewalTest");
+        assertThat(cache.peekResult(BUILD).orElseThrow().nonSuitedClasses()).containsExactly(RENEWAL);
+        assertThat(reports.find("ignite", PR, BUILD, null).orElseThrow().suiteCheck().classes())
+            .containsExactly(RENEWAL);
+        assertThat(reports.find("ignite", PR, BUILD, null).orElseThrow().standing())
+            .isEqualTo(Caveats.Standing.UNPROVEN);
+        assertThat(analyzer.glance(PR).covered()).isFalse();
+    }
+
+    @Test
     void openPageRefreshesHiddenTestSuiteCardOnLateCheckAndShowsApprovalWaitWithoutContradictingRuns()
         throws Exception {
         AnalysisResult waitingApproval = cleanResult(SHA).withAbandonedTests(new AbandonedTests(

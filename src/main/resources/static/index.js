@@ -2825,6 +2825,7 @@ function sameAbandonedTests(a, b) {
     if (a === b || !a && !b) return true;
     if (!a || !b) return false;
     return a.state === b.state && a.reason === b.reason && a.sha === b.sha
+        && Boolean(a.settled) === Boolean(b.settled)
         && (a.classes || []).join(',') === (b.classes || []).join(',');
 }
 

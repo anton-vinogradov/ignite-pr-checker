@@ -64,6 +64,11 @@ public record AbandonedTests(State state, String sha, String url, List<String> c
         return state == State.CLASSES_FOUND && !classes.isEmpty();
     }
 
+    /** Whether the check gave a substantive answer rather than merely ending a cancelled or failed lookup attempt. */
+    public boolean decided() {
+        return state == State.CLASSES_FOUND || state == State.NONE_FOUND || state == State.NOT_APPLICABLE;
+    }
+
     public enum State {
         CLASSES_FOUND,
         NONE_FOUND,
