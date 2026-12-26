@@ -1316,9 +1316,9 @@ public class GithubClient implements SnapshotCache {
      * Reads up to {@code maxPages} pages of issue/PR comments in {@code repo} updated since {@code sinceIso},
      * starting at 1-based page {@code startPage}. When a full page advances to a later {@code updated_at} second, the
      * next request re-anchors {@code since} to that boundary second (stepping back 1 s if the boundary IDs are absent,
-     * covering concurrent deletions or strict-{@code >} {@code since} implementations) so deleting an earlier comment
-     * mid-poll cannot shift an unread command onto an already-read page. When all comments on a page share the same
-     * second, pagination advances {@code page} directly.
+     * covering concurrent deletions or strict-{@code >} {@code since} implementations). Within a dense single second
+     * ({@code page >= 2} on the same {@code since}), the previous full page's bounds are re-checked before accepting
+     * the next page so deleting an earlier comment cannot silently shift an unread command past the page boundary.
      */
     public java.util.List<IssueComment> recentIssueComments(String repo, String sinceIso, int startPage, int maxPages) {
         if (startPage < 1 || maxPages < 1)
@@ -1331,25 +1331,23 @@ public class GithubClient implements SnapshotCache {
         String curSince = sinceIso;
         long curSinceSec = parseEpochSecMs(sinceIso);
         long prevSinceSec = Long.MIN_VALUE;
+        int prevPage = 1;
+        long prevFirstId = -1L;
+        long prevLastId = -1L;
+        long noReanchorAtSec = Long.MIN_VALUE;
         int curPage = startPage;
         java.util.Set<Long> expectedAnchors = java.util.Set.of();
         boolean steppedBack = false;
         boolean moreRemain = false;
 
+        int prevFullPageOnSameSince = 0;
+        long prevPageFirstId = -1L;
+        long prevPageLastId = -1L;
+        int continuityRetries = 0;
+
         int pagesRead = 0;
         while (pagesRead < maxPages) {
-            URI uri = URI.create(props.apiUrl() + "/repos/" + repo + "/issues/comments?since="
-                + curSince + "&sort=updated&direction=asc&per_page=" + COMMENT_PAGE_SIZE + "&page=" + curPage);
-
-            RestClient.RequestHeadersSpec<?> req = http.get()
-                .uri(uri)
-                .header("Accept", "application/vnd.github+json");
-
-            if (props.token() != null && !props.token().isBlank())
-                req = req.header("Authorization", "Bearer " + props.token());
-
-            RestClient.RequestHeadersSpec<?> r = req;
-            IssueComment[] comments = recorded("comments", () -> r.retrieve().body(IssueComment[].class));
+            IssueComment[] comments = fetchIssueCommentPage(repo, curSince, curPage);
             if (comments == null)
                 break;
 
@@ -1361,10 +1359,22 @@ public class GithubClient implements SnapshotCache {
                         break;
                     }
                 }
-                if (!anchorFound && curSinceSec > 0 && curSinceSec - 1_000L > prevSinceSec) {
-                    curSinceSec -= 1_000L;
-                    curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
-                    curPage = 1;
+                if (!anchorFound && curSinceSec > 0 && curSinceSec - 1_000L >= prevSinceSec) {
+                    noReanchorAtSec = curSinceSec;
+                    if (curSinceSec - 1_000L == prevSinceSec) {
+                        curSinceSec = prevSinceSec;
+                        curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
+                        curPage = prevPage + 1;
+                        prevFullPageOnSameSince = prevPage;
+                        prevPageFirstId = prevFirstId;
+                        prevPageLastId = prevLastId;
+                    }
+                    else {
+                        curSinceSec -= 1_000L;
+                        curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
+                        curPage = 1;
+                        prevFullPageOnSameSince = 0;
+                    }
                     expectedAnchors = java.util.Set.of();
                     steppedBack = true;
                     continue;
@@ -1372,8 +1382,46 @@ public class GithubClient implements SnapshotCache {
             }
             expectedAnchors = java.util.Set.of();
             steppedBack = false;
-            pagesRead++;
 
+            if (prevFullPageOnSameSince == curPage - 1 && curPage >= 2
+                && continuityRetries < MAX_CONTINUITY_RETRIES) {
+                IssueComment[] recheck = fetchIssueCommentPage(repo, curSince, curPage - 1);
+                if (recheck != null) {
+                    boolean bridged = recheck.length > 0 && seenIds.contains(recheck[0].id());
+                    for (IssueComment rc : recheck) {
+                        if (seenIds.add(rc.id())) {
+                            uniqueOut.add(rc);
+                            rawOut.add(rc);
+                        }
+                    }
+                    boolean intact = recheck.length == COMMENT_PAGE_SIZE
+                        && recheck[0].id() == prevPageFirstId
+                        && recheck[COMMENT_PAGE_SIZE - 1].id() == prevPageLastId;
+                    if (!intact) {
+                        continuityRetries++;
+                        if (recheck.length < COMMENT_PAGE_SIZE) {
+                            if (curPage - 1 == 1) {
+                                moreRemain = false;
+                                break;
+                            }
+                            curPage = 1;
+                            prevFullPageOnSameSince = 0;
+                            continue;
+                        }
+                        if (curPage - 1 == 1 || bridged) {
+                            prevPageFirstId = recheck[0].id();
+                            prevPageLastId = recheck[COMMENT_PAGE_SIZE - 1].id();
+                            prevFullPageOnSameSince = curPage - 1;
+                            continue;
+                        }
+                        curPage = 1;
+                        prevFullPageOnSameSince = 0;
+                        continue;
+                    }
+                }
+            }
+
+            pagesRead++;
             for (IssueComment c : comments) {
                 rawOut.add(c);
                 if (seenIds.add(c.id()))
@@ -1404,19 +1452,45 @@ public class GithubClient implements SnapshotCache {
                     anchorsAtMax.add(c.id());
             }
 
-            if (curSinceSec >= 0 && pageMaxSec > curSinceSec) {
+            long reanchorThreshold = Math.max(curSinceSec, noReanchorAtSec);
+            if (curSinceSec >= 0 && pageMaxSec > reanchorThreshold) {
                 prevSinceSec = curSinceSec;
+                prevPage = curPage;
+                prevFirstId = comments[0].id();
+                prevLastId = comments[COMMENT_PAGE_SIZE - 1].id();
                 curSinceSec = pageMaxSec;
                 curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
                 curPage = 1;
                 expectedAnchors = anchorsAtMax;
+                prevFullPageOnSameSince = 0;
             }
-            else
+            else {
+                prevFullPageOnSameSince = curPage;
+                prevPageFirstId = comments[0].id();
+                prevPageLastId = comments[COMMENT_PAGE_SIZE - 1].id();
                 curPage++;
+            }
         }
 
         return moreRemain ? rawOut : uniqueOut;
     }
+
+    private IssueComment[] fetchIssueCommentPage(String repo, String sinceIso, int page) {
+        URI uri = URI.create(props.apiUrl() + "/repos/" + repo + "/issues/comments?since="
+            + sinceIso + "&sort=updated&direction=asc&per_page=" + COMMENT_PAGE_SIZE + "&page=" + page);
+
+        RestClient.RequestHeadersSpec<?> req = http.get()
+            .uri(uri)
+            .header("Accept", "application/vnd.github+json");
+
+        if (props.token() != null && !props.token().isBlank())
+            req = req.header("Authorization", "Bearer " + props.token());
+
+        RestClient.RequestHeadersSpec<?> r = req;
+        return recorded("comments", () -> r.retrieve().body(IssueComment[].class));
+    }
+
+    private static final int MAX_CONTINUITY_RETRIES = 3;
 
     private static long parseEpochSecMs(String iso) {
         if (iso == null)

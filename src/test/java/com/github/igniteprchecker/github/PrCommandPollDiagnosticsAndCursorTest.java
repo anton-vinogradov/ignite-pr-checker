@@ -78,6 +78,7 @@ class PrCommandPollDiagnosticsAndCursorTest {
     private final AtomicBoolean deferReactionsOnly = new AtomicBoolean();
     private final AtomicBoolean strictAfterSince = new AtomicBoolean();
     private volatile Runnable afterFirstMainCommentPage;
+    private final AtomicInteger deleteFirstMainAtCall = new AtomicInteger(-1);
 
     private HttpServer server;
     private GithubClient github;
@@ -203,6 +204,65 @@ class PrCommandPollDiagnosticsAndCursorTest {
 
         verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
         verify(tc, times(1)).triggerRunAll("tc-tok", PR + 1, false);
+    }
+
+    @Test
+    void sameSecondDeletionOnPageTwoRechecksBoundaryAndExecutesShiftedCommand101WithInclusiveSince() {
+        assertSameSecondDeletionOnPageTwo(false, PR, 3);
+    }
+
+    @Test
+    void sameSecondDeletionOnPageTwoRechecksBoundaryAndExecutesShiftedCommand101WithStrictSince() {
+        assertSameSecondDeletionOnPageTwo(true, PR + 2, 4);
+    }
+
+    private void assertSameSecondDeletionOnPageTwo(boolean strict, int targetPr, int deleteOnCall) {
+        strictAfterSince.set(strict);
+        mainCommentCalls.set(0);
+        List<SimComment> list = new CopyOnWriteArrayList<>();
+        for (long id = 1; id <= 501; id++) {
+            boolean isCmd = id == 101L;
+            list.add(new SimComment(id, MAIN_REPO, targetPr, isCmd ? "/run-all" : "same-sec " + id,
+                isCmd ? "AliceGh" : "reviewer", isCmd ? 101L : 202L, BASE_TIME, BASE_TIME));
+        }
+        commentsByRepo.put(MAIN_REPO, list);
+        deleteFirstMainAtCall.set(deleteOnCall);
+
+        now.set(BASE_TIME);
+        PrCommands local = newCommands();
+        now.set(BASE_TIME + 10 * 60_000L);
+        local.poll();
+
+        verify(tc, times(1)).triggerRunAll("tc-tok", targetPr, false);
+        assertThat(local.pollStatuses().get(0).truncated()).isFalse();
+    }
+
+    @Test
+    void inclusiveSinceReads1001SameSecondCommentsAfterTenMinuteGapAndExecutesCommand1001Once() {
+        assert1001SameSecondCommentsAfterGap(false, PR);
+    }
+
+    @Test
+    void strictAfterSinceReads1001SameSecondCommentsAfterTenMinuteGapAndExecutesCommand1001Once() {
+        assert1001SameSecondCommentsAfterGap(true, PR + 3);
+    }
+
+    private void assert1001SameSecondCommentsAfterGap(boolean strict, int targetPr) {
+        strictAfterSince.set(strict);
+        mainCommentCalls.set(0);
+        List<SimComment> list = new ArrayList<>();
+        for (long id = 1; id <= 1000; id++)
+            list.add(new SimComment(id, MAIN_REPO, targetPr, "dense " + id, "reviewer", 202L, BASE_TIME, BASE_TIME));
+        list.add(new SimComment(1001L, MAIN_REPO, targetPr, "/run-all", "AliceGh", 101L, BASE_TIME, BASE_TIME));
+        commentsByRepo.put(MAIN_REPO, list);
+
+        now.set(BASE_TIME);
+        PrCommands local = newCommands();
+        now.set(BASE_TIME + 10 * 60_000L);
+        local.poll();
+
+        verify(tc, times(1)).triggerRunAll("tc-tok", targetPr, false);
+        assertThat(local.pollStatuses().get(0).truncated()).isFalse();
     }
 
     @Test
@@ -460,6 +520,11 @@ class PrCommandPollDiagnosticsAndCursorTest {
                 if (failMainAtCall.get() == call) {
                     respond(ex, 502, "{\"message\":\"Bad Gateway\"}");
                     return;
+                }
+                if (deleteFirstMainAtCall.get() == call) {
+                    List<SimComment> repoList = commentsByRepo.get(MAIN_REPO);
+                    if (repoList != null && !repoList.isEmpty())
+                        repoList.remove(0);
                 }
             }
             long sinceMs = Instant.parse(queryParam(rawQuery, "since")).toEpochMilli();
