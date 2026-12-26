@@ -472,7 +472,7 @@ class AbandonedTestsSurfacesTest {
                 prTestsCalls,
                 afterHidden: page.el('prTestsCard').classList.contains('hidden'),
                 afterVerdict: page.el('verdictText').textContent,
-                afterPrTests: page.el('prTests').textContent
+                afterPrTests: page.el('prTestsWarn').textContent + ' ' + page.el('prTests').textContent
             });
             """.formatted(PR, SHA, firstServed, secondServed, BUILD, SHA, BUILD, RENEWAL, RENEWAL, SHA, JOB_URL,
             PR, PR));
@@ -484,8 +484,9 @@ class AbandonedTestsSurfacesTest {
         assertThat(liveTab.get("afterHidden").asBoolean()).isFalse();
         assertThat(liveTab.get("afterVerdict").asText()).isEqualTo("No blockers found — not proven clean");
         assertThat(liveTab.get("afterPrTests").asText())
-            .contains("1 passed", "Add it to a test suite or check whether it was excluded on purpose.")
-            .doesNotContain("CI never runs it");
+            .contains("⚠ 1 test class is in no test suite (Ignite's abandoned-tests check on 9a8b7c6).",
+                "1 passed", "Add it to a test suite or check whether it was excluded on purpose.")
+            .doesNotContain("CI never runs");
     }
 
     private static AnalysisResult cleanResult(String sha) {

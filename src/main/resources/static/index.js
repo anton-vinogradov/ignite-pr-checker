@@ -3912,15 +3912,13 @@ function renderPrTests(t, res) {
     $('prTestsNote').textContent = t.note ? T`Not complete: ${tr(t.note)}.` : '';
 }
 
-// Ignite's own check (GitHub Actions, "Check java code") fails on a test class no suite holds: CI never runs it.
+// Ignite's own check (GitHub Actions, "Check java code") fails on a test class no suite holds.
 function notInSuiteTag() {
     return `<span class="tag-doubt">${T('not in any suite')}</span>`;
 }
 
-function notInSuiteTodo(hasRuns = false) {
-    return `<div class="caveat">${hasRuns
-        ? T('Add it to a test suite or check whether it was excluded on purpose.')
-        : T('CI never runs it: add it to a test suite or mark it @Ignore.')}</div>`;
+function notInSuiteTodo() {
+    return `<div class="caveat">${T('Add it to a test suite or check whether it was excluded on purpose.')}</div>`;
 }
 
 function suiteCheckName(check) {
@@ -3930,8 +3928,8 @@ function suiteCheckName(check) {
 
 function notInSuiteWarn(n, check) {
     if (!n) return '';
-    return esc(n === 1 ? T('⚠ 1 test class is in no test suite, so CI never runs it')
-        : T`⚠ ${n} test classes are in no test suite, so CI never runs them`)
+    return esc(n === 1 ? T('⚠ 1 test class is in no test suite')
+        : T`⚠ ${n} test classes are in no test suite`)
         + T` (${suiteCheckName(check)} on ${esc(shortSha(check.sha))}).`;
 }
 
@@ -3993,7 +3991,7 @@ function prTestClass(c, i, res, check, known) {
     const head = `<div class="suite-head"><span class="suite-name" title="${esc(c.path)}">${esc(name)}`
         + `<span class="tag-doubt">${c.added ? T('new') : T('changed')}</span>${c.notInSuite ? notInSuiteTag() : ''}`
         + `</span>${toggle}</div>`;
-    const todo = c.notInSuite ? notInSuiteTodo(c.runs.length > 0) : '';
+    const todo = c.notInSuite ? notInSuiteTodo() : '';
     if (!c.runs.length) {
         const why = known && res ? `<div class="reason">${esc(noRunsOf(c, res, check))}</div>` : '';
         return `<li>${head}${why}${todo}</li>`;

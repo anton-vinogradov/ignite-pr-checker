@@ -16,9 +16,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * A test class in no suite is never run by CI, and a clean verdict said nothing of it. When Ignite's own
- * abandoned-tests check of the PR's head names such classes, the PR comment and the JIRA visa say so in one line under
- * the verdict, which stays as it is.
+ * When Ignite's own abandoned-tests check names test classes in no suite, the PR comment and the JIRA visa report that
+ * fact and suggest checking the cause instead of marking the PR clean.
  */
 class NotInAnySuiteVerdictTest {
     private static final int PR = 13335;
@@ -41,14 +40,15 @@ class NotInAnySuiteVerdictTest {
         String wiki = visas.compose(PR, clean(), null, null);
 
         assertThat(md).startsWith("⚠️ **No blockers found, 2 test classes are in no test suite** · ")
-            .contains("\n\n⚠️ **2 test classes are in no test suite**, so CI never runs them: `SslContextReloadTest`, "
-                + "`SslRenewalTest` ([Ignite's abandoned-tests check](" + JOB + ") on `9a8b7c6`). Add each to a "
-                + "test suite or mark it `@Ignore`.\n\n<sub>");
+            .contains("\n\n⚠️ **2 test classes are in no test suite**: `SslContextReloadTest`, `SslRenewalTest` "
+                + "([Ignite's abandoned-tests check](" + JOB + ") on `9a8b7c6`). Add each to a test suite or check "
+                + "whether it was excluded on purpose.\n\n<sub>")
+            .doesNotContain("CI never runs");
         assertThat(wiki).contains("(!) *No blockers found, 2 test classes are in no test suite*")
-            .doesNotContain("(/) *No blockers*")
-            .contains("\n\n(!) *2 test classes are in no test suite*, so CI never runs them: {{SslContextReloadTest}}, "
-                + "{{SslRenewalTest}} ([Ignite's abandoned-tests check|" + JOB + "] on {{9a8b7c6}}). Add each to a "
-                + "test suite or mark it {{@Ignore}}.\n\n_RunAll ");
+            .doesNotContain("(/) *No blockers*", "CI never runs")
+            .contains("\n\n(!) *2 test classes are in no test suite*: {{SslContextReloadTest}}, {{SslRenewalTest}} "
+                + "([Ignite's abandoned-tests check|" + JOB + "] on {{9a8b7c6}}). Add each to a test suite or check "
+                + "whether it was excluded on purpose.\n\n_RunAll ");
         assertThat(PrCommands.readsAsCommand(md)).isFalse();
     }
 
@@ -69,9 +69,9 @@ class NotInAnySuiteVerdictTest {
             "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b", null, null,
             List.of("org.apache.ignite.ssl.SslContextReloadTest"), true)));
 
-        assertThat(visas.composeMarkdown(PR, clean(), null, null)).contains("⚠️ **1 test class is in no test suite**, "
-            + "so CI never runs it: `SslContextReloadTest` (Ignite's abandoned-tests check on `9a8b7c6`). Add it to a "
-            + "test suite or mark it `@Ignore`.");
+        assertThat(visas.composeMarkdown(PR, clean(), null, null)).contains("⚠️ **1 test class is in no test suite**: "
+            + "`SslContextReloadTest` (Ignite's abandoned-tests check on `9a8b7c6`). Add it to a test suite or check "
+            + "whether it was excluded on purpose.").doesNotContain("CI never runs");
     }
 
     @Test

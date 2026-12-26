@@ -144,9 +144,9 @@ public class VisaService {
     }
 
     /**
-     * The line on the test classes Ignite's own abandoned-tests check finds in no test suite, which CI never runs, in
-     * both markups after an empty line; empty when it finds none. When no blockers or other caveats stand above it,
-     * the headline notes the unrun classes instead of marking the PR clean.
+     * The line on the test classes Ignite's own abandoned-tests check finds in no test suite, in both markups after an
+     * empty line; empty when it finds none. When no blockers or other caveats stand above it, the headline notes the
+     * classes outside test suites instead of marking the PR clean.
      */
     Ending notInAnySuite(int pr) {
         return notInAnySuite(pr, null, "master", null);
@@ -180,16 +180,16 @@ public class VisaService {
         List<String> classes = rawClasses.stream().map(c -> c.substring(c.lastIndexOf('.') + 1)).toList();
         boolean one = classes.size() == 1;
         String what = one ? "1 test class is in no test suite" : classes.size() + " test classes are in no test suite";
-        String says = ", so CI never runs " + (one ? "it" : "them") + ": ";
-        String todo = ". Add " + (one ? "it" : "each") + " to a test suite or mark it ";
+        String todo = ". Add " + (one ? "it" : "each")
+            + " to a test suite or check whether it was excluded on purpose.";
         String name = "Ignite's abandoned-tests check";
         String sha = shortSha(commitSha);
 
         return new Ending(
-            "\n\n⚠️ **" + what + "**" + says + names(classes.stream().map(c -> "`" + c + "`").toList()) + " ("
-                + (url == null ? name : "[" + name + "](" + url + ")") + " on `" + sha + "`)" + todo + "`@Ignore`.",
-            "\n\n(!) *" + what + "*" + says + names(classes.stream().map(c -> "{{" + c + "}}").toList()) + " ("
-                + (url == null ? name : "[" + name + "|" + url + "]") + " on {{" + sha + "}})" + todo + "{{@Ignore}}.",
+            "\n\n⚠️ **" + what + "**: " + names(classes.stream().map(c -> "`" + c + "`").toList()) + " ("
+                + (url == null ? name : "[" + name + "](" + url + ")") + " on `" + sha + "`)" + todo,
+            "\n\n(!) *" + what + "*: " + names(classes.stream().map(c -> "{{" + c + "}}").toList()) + " ("
+                + (url == null ? name : "[" + name + "|" + url + "]") + " on {{" + sha + "}})" + todo,
             classes.size());
     }
 
