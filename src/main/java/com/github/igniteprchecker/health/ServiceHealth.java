@@ -113,8 +113,9 @@ public class ServiceHealth {
             tcHour == null ? 0 : tcHour.total(), tcHour == null ? 0 : tcHour.fail());
         GithubClient.AppAccount app = github == null ? null : github.appAccount();
         GithubClient.WriteState writes = github == null ? null : github.writeState();
+        List<PrCommands.RepoPoll> repoPolls = commands == null ? List.of() : commands.pollStatuses();
 
-        return assess(log, clocks, store.status(), config.problems(), app, writes, bg, now);
+        return assess(log, clocks, store.status(), config.problems(), app, writes, bg, repoPolls, now);
     }
 
     static Report assess(LogTracker.Snapshot log, Clocks clocks, CacheStore.Status persistence,
@@ -137,6 +138,12 @@ public class ServiceHealth {
     static Report assess(LogTracker.Snapshot log, Clocks clocks, CacheStore.Status persistence,
         List<String> configProblems, GithubClient.AppAccount app, GithubClient.WriteState writes, Background bg,
         long now) {
+        return assess(log, clocks, persistence, configProblems, app, writes, bg, List.of(), now);
+    }
+
+    static Report assess(LogTracker.Snapshot log, Clocks clocks, CacheStore.Status persistence,
+        List<String> configProblems, GithubClient.AppAccount app, GithubClient.WriteState writes, Background bg,
+        List<PrCommands.RepoPoll> repoPolls, long now) {
         List<Problem> problems = new ArrayList<>();
 
         long sweepAgo = now - (clocks.lastSweepAt() > 0 ? clocks.lastSweepAt() : clocks.startedAt());
@@ -151,6 +158,33 @@ public class ServiceHealth {
             problems.add(Problem.error(clocks.lastPollAt() > 0
                 ? "PR command poll last started " + minutes(pollAgo) + " ago"
                 : "PR command poll has not run in the " + minutes(pollAgo) + " since the start"));
+        }
+
+        if (repoPolls != null) {
+            for (PrCommands.RepoPoll r : repoPolls) {
+                if (!r.disabled()) {
+                    long since = Math.max(r.lastSuccessAt(), Math.max(clocks.startedAt(), r.enabledSince()));
+                    long repoAgo = now - since;
+                    if (repoAgo > POLL_LATE.toMillis()) {
+                        problems.add(Problem.error(r.lastSuccessAt() > 0
+                            ? "PR command poll of " + r.repo() + " last succeeded "
+                                + minutes(now - r.lastSuccessAt()) + " ago"
+                            : "PR command poll of " + r.repo() + " has not succeeded in the "
+                                + minutes(repoAgo) + " since the start"));
+                    }
+                    else if (r.failed())
+                        problems.add(Problem.warn("PR command poll of " + r.repo() + " failed on the last pass"));
+                    if (r.truncated()) {
+                        problems.add(Problem.warn("PR command poll of " + r.repo()
+                            + " hit the 10-page comment cap and is catching up"));
+                    }
+                }
+                if (r.pendingReplies() > 0 && r.oldestPendingAt() > 0
+                    && now - r.oldestPendingAt() > POLL_LATE.toMillis()) {
+                    problems.add(Problem.warn("PR command replies in " + r.repo() + " have been waiting for "
+                        + minutes(now - r.oldestPendingAt())));
+                }
+            }
         }
 
         long warmFor = now - clocks.warmStartedAt();

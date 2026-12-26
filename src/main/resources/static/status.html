@@ -72,6 +72,12 @@
         #configList { display: grid; grid-template-columns: max-content 1fr; }
         #configList > * { grid-column: 1 / -1; }
         #configList .catrow { grid-template-columns: subgrid; }
+        #ghPollRepos { display: grid; grid-template-columns: max-content 1fr; }
+        #ghPollRepos > * { grid-column: 1 / -1; }
+        #ghPollRepos .catrow { grid-template-columns: subgrid; }
+        .poll-ok { color: var(--ok); font-weight: 600; }
+        .poll-warn { color: var(--warn); font-weight: 600; }
+        .poll-bad { color: var(--bad); font-weight: 600; }
         .hdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-left: 0.35rem; vertical-align: middle; background: #bbb; }
         .hdot.ok { background: var(--ok); }
         .hdot.warn { background: var(--warn); }
@@ -107,6 +113,8 @@
             /* A setting's value goes under its name. */
             #configList { grid-template-columns: minmax(0, 1fr); }
             #configList .catrow { row-gap: 0.1rem; }
+            #ghPollRepos { grid-template-columns: minmax(0, 1fr); }
+            #ghPollRepos .catrow { row-gap: 0.1rem; }
         }
     </style>
 </head>
@@ -205,6 +213,8 @@
 
         <h2>GitHub</h2>
         <div class="cards" id="ghCards"></div>
+        <div class="subhead">PR command poll by repository</div>
+        <div class="section"><div id="ghPollRepos" class="cats"></div></div>
         <div class="subhead">App (server) token · last hour <span class="muted">· PRs, files, checks, comment poll; every comment, edit &amp; reaction</span></div>
         <div class="section"><div id="ghCatsApp" class="cats chart"></div></div>
         <div class="subhead">Users' own PATs · last hour <span class="muted">· token checks, GitHub account links, fix commits</span></div>

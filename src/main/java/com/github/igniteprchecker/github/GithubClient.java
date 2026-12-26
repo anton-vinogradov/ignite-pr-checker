@@ -1309,8 +1309,21 @@ public class GithubClient implements SnapshotCache {
 
     /** The same in {@code repo}, such as the Python thin client's. */
     public java.util.List<IssueComment> recentIssueComments(String repo, String sinceIso) {
+        return recentIssueComments(repo, sinceIso, 1, COMMENT_PAGES);
+    }
+
+    /**
+     * Reads up to {@code maxPages} pages of issue/PR comments in {@code repo} updated since {@code sinceIso},
+     * starting at 1-based page {@code startPage}. Used to continue past page 10 when more than
+     * {@link #COMMENT_BATCH_LIMIT} comments share the exact same {@code updated_at} second.
+     */
+    public java.util.List<IssueComment> recentIssueComments(String repo, String sinceIso, int startPage, int maxPages) {
+        if (startPage < 1 || maxPages < 1)
+            throw new IllegalArgumentException("startPage and maxPages must be positive");
+
         java.util.List<IssueComment> out = new java.util.ArrayList<>();
-        for (int page = 1; page <= COMMENT_PAGES; page++) {
+        int endPage = startPage + maxPages - 1;
+        for (int page = startPage; page <= endPage; page++) {
             URI uri = URI.create(props.apiUrl() + "/repos/" + repo + "/issues/comments?since="
                 + sinceIso + "&sort=updated&direction=asc&per_page=" + COMMENT_PAGE_SIZE + "&page=" + page);
 
@@ -1329,17 +1342,22 @@ public class GithubClient implements SnapshotCache {
             out.addAll(java.util.List.of(comments));
             if (comments.length < COMMENT_PAGE_SIZE)
                 break;
-            if (page == COMMENT_PAGES)
-                log.warn("more than {} comments updated since {}: the rest are not read", out.size(), sinceIso);
+            if (page == endPage) {
+                log.warn("read {} comments of {} updated since {} (pages {}..{}): more remain", out.size(), repo,
+                    sinceIso, startPage, endPage);
+            }
         }
 
         return out;
     }
 
-    private static final int COMMENT_PAGE_SIZE = 100;
+    public static final int COMMENT_PAGE_SIZE = 100;
 
-    /** A minute of a busy repo is a few comments; ten full pages only follow a long outage. */
-    private static final int COMMENT_PAGES = 10;
+    /** A minute of a busy repo is a few comments; ten full pages per slice cap a single batch before cursor advance. */
+    public static final int COMMENT_PAGES = 10;
+
+    /** Comments in one full {@link #COMMENT_PAGES}-page slice. */
+    public static final int COMMENT_BATCH_LIMIT = COMMENT_PAGE_SIZE * COMMENT_PAGES;
 
     /**
      * One repo comment from the poll: {@code htmlUrl} tells a PR comment from a plain issue's. {@code updatedAt} is

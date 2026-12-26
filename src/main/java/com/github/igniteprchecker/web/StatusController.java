@@ -203,6 +203,7 @@ public class StatusController {
         watcher.put("prCommandsFirstPollAt", firstPassAt(com.github.igniteprchecker.github.PrCommands.FIRST_POLL_MS));
         watcher.put("prCommandsRepo", github.repo());
         watcher.put("prCommandsClients", commands.clientProjects().stream().map(ThinClients.Project::of).toList());
+        watcher.put("prCommandPolls", commands.pollStatuses());
         if (suiteFix != null)
             watcher.put("suiteFix", suiteFixStats());
         if (operator)

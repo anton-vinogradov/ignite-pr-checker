@@ -3,6 +3,7 @@ package com.github.igniteprchecker.web;
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.config.AdminProperties;
 import com.github.igniteprchecker.github.GithubClient;
+import com.github.igniteprchecker.github.PrCommands;
 import com.github.igniteprchecker.health.LogTracker;
 import com.github.igniteprchecker.health.ServiceHealth;
 import com.github.igniteprchecker.persist.CacheStore;
@@ -87,6 +88,15 @@ final class StatusTexts {
         out.addAll(assess(clocks(NOW - 40 * MINUTE, NOW - MINUTE, NOW - MINUTE, false, 0, 0, 0, 1, 1),
             new CacheStore.Status(false, false, SNAPSHOTS_OFF.get(0), List.of(), Map.of(), null), List.of(),
             null, null, background(true, 0, 0, 0, 0, 0, 0)).problems());
+        out.addAll(assess(clocks(NOW - 40 * MINUTE, NOW - MINUTE, NOW - MINUTE, false, 0, 0, 0, 1, 1),
+            new CacheStore.Status(false, false, SNAPSHOTS_OFF.get(0), List.of(), Map.of(), null), List.of(),
+            null, null, null, List.of(
+                new PrCommands.RepoPoll("apache/ignite", false, NOW - 8 * MINUTE, NOW - MINUTE, true, true,
+                    2, NOW - 12 * MINUTE),
+                new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, 0, NOW - MINUTE, true, false,
+                    0, 0),
+                new PrCommands.RepoPoll("apache/ignite", false, NOW - 2 * MINUTE, NOW - MINUTE, true, false,
+                    0, 0))).problems());
 
         return out;
     }
@@ -147,14 +157,20 @@ final class StatusTexts {
 
     private static ServiceHealth.Report assess(Object clocks, CacheStore.Status persistence, List<String> config,
         GithubClient.AppAccount app, GithubClient.WriteState writes, Object background) throws Exception {
+        return assess(clocks, persistence, config, app, writes, background, List.of());
+    }
+
+    private static ServiceHealth.Report assess(Object clocks, CacheStore.Status persistence, List<String> config,
+        GithubClient.AppAccount app, GithubClient.WriteState writes, Object background,
+        List<PrCommands.RepoPoll> repoPolls) throws Exception {
         Class<?> bgType = Class.forName("com.github.igniteprchecker.health.ServiceHealth$Background");
         Method assess = ServiceHealth.class.getDeclaredMethod("assess", LogTracker.Snapshot.class, clocks.getClass(),
             CacheStore.Status.class, List.class, GithubClient.AppAccount.class, GithubClient.WriteState.class,
-            bgType, long.class);
+            bgType, List.class, long.class);
         assess.setAccessible(true);
 
         return (ServiceHealth.Report)assess.invoke(null, new LogTracker.Snapshot(0, 0, 0, 0, 0, List.of()), clocks,
-            persistence, config, app, writes, background, NOW);
+            persistence, config, app, writes, background, repoPolls, NOW);
     }
 
     @SuppressWarnings("unchecked")
