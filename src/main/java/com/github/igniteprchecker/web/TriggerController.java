@@ -2,9 +2,11 @@ package com.github.igniteprchecker.web;
 
 import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.config.OutboundHttp;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.IgnitePrRuns;
 import com.github.igniteprchecker.github.RunAllBaseline;
+import com.github.igniteprchecker.tc.QueueUnconfirmedException;
 import com.github.igniteprchecker.tc.QueuedBelowTopException;
 import com.github.igniteprchecker.tc.RerunTracker;
 import com.github.igniteprchecker.tc.TcClient;
@@ -12,9 +14,14 @@ import com.github.igniteprchecker.tc.TcDates;
 import com.github.igniteprchecker.tc.TcResponseException;
 import com.github.igniteprchecker.tc.dto.TcModel;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +30,7 @@ import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.client.ResourceAccessException;
 
 /** Triggers builds for a PR on TeamCity (using the logged-in user's token) and lists current runs. */
 @RestController
@@ -31,6 +39,11 @@ public class TriggerController {
     /** Why a RunAll was not queued on a PR with merge conflicts, and how to queue it all the same. */
     static final String CONFLICTS = "GitHub reports merge conflicts between this PR and its base branch. Resolve them"
         + " and run RunAll again, or press Run anyway to queue RunAll on the PR as it is";
+
+    static final String HEAD_CHANGED =
+        "The PR head changed since you checked — check the revision before queuing";
+
+    private static final Logger log = LoggerFactory.getLogger(TriggerController.class);
 
     private final TcClient tc;
     private final IgnitePrRuns ignite;
@@ -106,23 +119,284 @@ public class TriggerController {
         return ResponseEntity.ok(Map.of("triggered", List.of(queued), "replaced", replaced));
     }
 
-    /** Re-run a set of suites (comma-separated buildTypeIds) — backs the per-section Rerun buttons. */
+    /**
+     * Re-run a set of suites (comma-separated buildTypeIds) — backs the per-section Rerun buttons. Processes suites
+     * one by one so already-queued builds are never lost when a later suite is rejected or its response drops; stops at
+     * the first failure and marks the remaining suites {@code not_sent}.
+     */
     @PostMapping("/rerun-suites")
     public ResponseEntity<?> rerunSuites(@RequestParam int pr, @RequestParam String suites,
         @RequestParam(defaultValue = "false") boolean top,
+        @RequestParam(required = false) String expectedRevision,
         @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String token,
         @RequestAttribute(AuthInterceptor.USER_ATTR) String username) {
-        List<String> ids = java.util.Arrays.stream(suites.split(","))
-            .map(String::trim).filter(s -> !s.isBlank()).distinct().toList();
+        List<String> ids = parseSuites(suites);
         if (ids.isEmpty())
             return ResponseEntity.badRequest().body(Map.of("error", "no suites to re-run"));
 
+        long attemptAtSec = System.currentTimeMillis() / 1000;
         IgnitePrRuns.Prepared prepared = ignite.prepare(pr, ids);
-        List<Map<String, Object>> triggered = ids.stream()
-            .map(suite -> queued(pr, () -> ignite.queueOwnReplacingQueued(token, username, prepared, suite, top)))
-            .toList();
+        if (expectedRevision != null && !expectedRevision.isBlank()) {
+            String currentHead = prepared.revision() != null ? prepared.revision() : heads.of(pr);
+            if (currentHead != null && !currentHead.equalsIgnoreCase(expectedRevision)) {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("error", HEAD_CHANGED);
+                body.put("headChanged", true);
+                body.put("previousRevision", expectedRevision);
+                body.put("pinned", ignite.enabled());
+                if (prepared.revision() != null)
+                    body.put("revision", prepared.revision());
+                body.put("headRevision", currentHead);
 
-        return ResponseEntity.ok(Map.of("triggered", triggered));
+                return ResponseEntity.status(409).body(body);
+            }
+        }
+
+        List<Map<String, Object>> triggered = new ArrayList<>();
+        List<Map<String, Object>> results = new ArrayList<>();
+        boolean stopped = false;
+        boolean hasUnconfirmed = false;
+        String stoppedSuite = null;
+        String stoppedOutcome = null;
+
+        for (String suite : ids) {
+            if (stopped) {
+                Map<String, Object> skipped = new LinkedHashMap<>();
+                skipped.put("suite", suite);
+                skipped.put("outcome", "not_sent");
+                results.add(skipped);
+
+                continue;
+            }
+
+            try {
+                Map<String, Object> m = brief(track(pr,
+                    ignite.queueOwnReplacingQueued(token, username, prepared, suite, top)));
+                triggered.add(m);
+                Map<String, Object> item = new LinkedHashMap<>(m);
+                item.put("suite", suite);
+                item.put("outcome", "queued");
+                results.add(item);
+            }
+            catch (QueuedBelowTopException e) {
+                Map<String, Object> m = brief(track(pr, e.build()));
+                m.put("belowTop", true);
+                m.put("topRefusal", e.status());
+                triggered.add(m);
+                Map<String, Object> item = new LinkedHashMap<>(m);
+                item.put("suite", suite);
+                item.put("outcome", "queued");
+                results.add(item);
+            }
+            catch (QueueUnconfirmedException e) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("suite", suite);
+                item.put("outcome", "unconfirmed");
+                item.put("error", unconfirmedMessage(e));
+                results.add(item);
+                hasUnconfirmed = true;
+                stopped = true;
+                stoppedSuite = suite;
+                stoppedOutcome = "unconfirmed";
+            }
+            catch (TcResponseException e) {
+                int status = e.getStatusCode().value();
+                if (status == 401 && triggered.isEmpty() && !hasUnconfirmed)
+                    throw e;
+
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("suite", suite);
+                item.put("outcome", "rejected");
+                item.put("status", status);
+                item.put("error", refusalMessage(status));
+                results.add(item);
+                stopped = true;
+                stoppedSuite = suite;
+                stoppedOutcome = "rejected (" + status + ")";
+            }
+            catch (ResourceAccessException e) {
+                if (triggered.isEmpty() && !hasUnconfirmed)
+                    throw e;
+
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("suite", suite);
+                item.put("outcome", "not_sent");
+                item.put("error", noAnswerMessage(e));
+                results.add(item);
+                stopped = true;
+                stoppedSuite = suite;
+                stoppedOutcome = "not_sent (no answer before queue)";
+            }
+        }
+
+        if (stopped) {
+            log.warn("PR {}: queued {} of {} suites; stopped at {} ({})",
+                pr, triggered.size(), ids.size(), stoppedSuite, stoppedOutcome);
+        }
+
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("triggered", triggered);
+        answer.put("results", results);
+        answer.put("partial", stopped);
+        answer.put("pinned", ignite.enabled());
+        answer.put("attemptAtSec", attemptAtSec);
+        if (prepared.revision() != null)
+            answer.put("revision", prepared.revision());
+
+        return ResponseEntity.ok(answer);
+    }
+
+    /**
+     * Reconciles unconfirmed, rejected or unsent suites against TeamCity's current queue, running builds and recently
+     * finished builds before the user explicitly retries only the remaining suites.
+     */
+    @GetMapping("/rerun-suites/check")
+    public ResponseEntity<?> checkRerunSuites(@RequestParam int pr, @RequestParam String suites,
+        @RequestParam(defaultValue = "0") long afterBuildId,
+        @RequestParam(defaultValue = "0") long sinceSec,
+        @RequestParam(required = false) String baseRevision,
+        @RequestAttribute(AuthInterceptor.TOKEN_ATTR) String token,
+        @RequestAttribute(AuthInterceptor.USER_ATTR) String username) {
+        List<String> ids = parseSuites(suites);
+        if (ids.isEmpty())
+            return ResponseEntity.badRequest().body(Map.of("error", "no suites to re-run"));
+
+        List<TcModel.Build> builds = tc.standaloneBuildsForCheck(token, pr);
+        boolean pinned = ignite.enabled();
+        String head = pinned ? ignite.headRevision(pr) : heads.of(pr);
+        boolean headChanged = baseRevision != null && !baseRevision.isBlank()
+            && head != null && !head.equalsIgnoreCase(baseRevision);
+
+        List<Map<String, Object>> suiteStates = new ArrayList<>();
+        List<Map<String, Object>> active = new ArrayList<>();
+        List<String> remaining = new ArrayList<>();
+
+        for (String suite : ids) {
+            List<TcModel.Build> ofSuite = builds.stream().filter(b -> suite.equals(b.buildTypeId())).toList();
+            TcModel.Build ownActive = ofSuite.stream()
+                .filter(b -> username.equals(TcClient.starter(b)) && !"finished".equalsIgnoreCase(b.state())
+                    && (afterBuildId <= 0 || b.id() > afterBuildId))
+                .max(Comparator.comparingLong(TcModel.Build::id))
+                .orElse(null);
+
+            if (ownActive != null) {
+                Map<String, Object> m = brief(track(pr, ownActive));
+                active.add(m);
+                Map<String, Object> item = new LinkedHashMap<>(m);
+                item.put("suite", suite);
+                item.put("checkState", "running".equalsIgnoreCase(ownActive.state())
+                    ? "already_running" : "already_queued");
+                String rev = confirmedBuildRevision(token, ownActive);
+                if (rev != null)
+                    item.put("revision", rev);
+                suiteStates.add(item);
+
+                continue;
+            }
+
+            TcModel.Build ownFinished = ofSuite.stream()
+                .filter(b -> username.equals(TcClient.starter(b)) && "finished".equalsIgnoreCase(b.state())
+                    && (afterBuildId > 0 ? b.id() > afterBuildId
+                        : sinceSec > 0 && TcDates.epochSeconds(b.queuedDate()) >= Math.max(0, sinceSec - 5)))
+                .max(Comparator.comparingLong(TcModel.Build::id))
+                .orElse(null);
+
+            if (ownFinished != null) {
+                Map<String, Object> item = new LinkedHashMap<>(brief(ownFinished));
+                item.put("suite", suite);
+                item.put("checkState", "already_finished");
+                if (ownFinished.status() != null)
+                    item.put("status", ownFinished.status());
+                String rev = confirmedBuildRevision(token, ownFinished);
+                if (rev != null)
+                    item.put("revision", rev);
+                suiteStates.add(item);
+
+                continue;
+            }
+
+            remaining.add(suite);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("suite", suite);
+            item.put("checkState", "needs_queue");
+            TcModel.Build otherActive = ofSuite.stream()
+                .filter(b -> {
+                    String starter = TcClient.starter(b);
+                    return starter != null && !starter.isEmpty() && !username.equals(starter)
+                        && !"finished".equalsIgnoreCase(b.state());
+                })
+                .max(Comparator.comparingLong(TcModel.Build::id))
+                .orElse(null);
+            if (otherActive != null) {
+                item.put("otherBuildId", otherActive.id());
+                item.put("otherBy", TcClient.starter(otherActive));
+                item.put("otherState", otherActive.state() == null ? "queued" : otherActive.state());
+                item.put("otherWebUrl", otherActive.webUrl() == null ? "" : otherActive.webUrl());
+            }
+            suiteStates.add(item);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("suites", suiteStates);
+        out.put("remaining", remaining);
+        out.put("active", active);
+        out.put("pinned", pinned);
+        out.put("headChanged", headChanged);
+        if (headChanged)
+            out.put("previousRevision", baseRevision);
+        if (pinned && head != null)
+            out.put("revision", head);
+        if (head != null)
+            out.put("headRevision", head);
+
+        return ResponseEntity.ok(out);
+    }
+
+    private static List<String> parseSuites(String suites) {
+        return java.util.Arrays.stream(suites.split(","))
+            .map(String::trim).filter(s -> !s.isBlank()).distinct().toList();
+    }
+
+    private String confirmedBuildRevision(String token, TcModel.Build b) {
+        String rev = TcClient.firstRevision(b);
+        if (rev != null) {
+            buildRevs.put(b.id(), rev);
+            return rev;
+        }
+        if ("running".equalsIgnoreCase(b.state()) || "finished".equalsIgnoreCase(b.state())) {
+            String cached = buildRevs.get(b.id());
+            if (cached != null)
+                return cached;
+            String fetched = tc.buildRevision(token, b.id()).orElse("");
+            if (!fetched.isEmpty()) {
+                buildRevs.put(b.id(), fetched);
+                return fetched;
+            }
+        }
+
+        return null;
+    }
+
+    private static String refusalMessage(int status) {
+        if (status == 403)
+            return ApiExceptionHandler.QUEUE_FORBIDDEN;
+        if (status == 401)
+            return ApiExceptionHandler.TOKEN_REJECTED;
+
+        return "TeamCity answered " + status + " — try again in a moment";
+    }
+
+    private static String unconfirmedMessage(QueueUnconfirmedException e) {
+        if (e.getCause() instanceof ResourceAccessException unreachable)
+            return noAnswerMessage(unreachable);
+
+        return ApiExceptionHandler.UNCONFIRMED_QUEUE;
+    }
+
+    private static String noAnswerMessage(ResourceAccessException e) {
+        String service = e instanceof OutboundHttp.NoAnswer named ? named.service() : "TeamCity";
+
+        return service + " did not answer — try again in a moment";
     }
 
     /** Re-run a single suite (buildType) for the PR — backs the per-suite Rerun buttons. */

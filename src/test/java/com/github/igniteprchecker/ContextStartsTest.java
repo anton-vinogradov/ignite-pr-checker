@@ -257,7 +257,8 @@ class ContextStartsTest {
 
     @Test
     void viewingSavedReportsDoesNotGrantAccessToPersonalDataOrBuilds() {
-        for (String url : List.of("/api/analyze?pr=42", "/api/client/analyze?repo=php&pr=42", "/api/your-prs"))
+        for (String url : List.of("/api/analyze?pr=42", "/api/client/analyze?repo=php&pr=42", "/api/your-prs",
+            "/api/rerun-suites/check?pr=42&suites=Cache"))
             assertThat(http.getForEntity(url, String.class).getStatusCode().value()).as(url).isEqualTo(401);
         for (String url : List.of("/api/refresh", "/api/verdict/compare", "/api/trigger", "/api/rerun-suites", "/api/client/trigger",
             "/api/client/refresh", "/api/auto-visa-all"))

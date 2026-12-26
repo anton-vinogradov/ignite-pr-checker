@@ -1268,9 +1268,16 @@ async function loadPrTitle(number) {
 }
 
 // The answers to Rerun under the buttons belong to the PR they were given on.
+const pendingReruns = new Map();
+let nextGroupNoteId = 0;
+
 function hideRerunAnswers() {
+    pendingReruns.clear();
     for (const id of sectActs.keys()) answerRerun($(id + 'Note'), '', false);
-    for (const note of document.querySelectorAll('.act-note')) note.classList.add('hidden');
+    for (const note of document.querySelectorAll('.act-note')) {
+        note.classList.remove('err', 'partial');
+        note.classList.add('hidden');
+    }
 }
 
 function suitesOfTests(list) { return [...new Set((list || []).map(t => t.suite).filter(Boolean))]; }
@@ -1280,14 +1287,326 @@ function suitesOfBroken(list) { return [...new Set((list || []).map(b => b.suite
 // ahead of everybody else's builds.
 const ASK_FROM_SUITES = 5;
 
+function noteKeyOf(note) {
+    if (!note) return '';
+    if (!note.id) note.id = 'groupActNote-' + (++nextGroupNoteId);
+    return note.id;
+}
+
+function knownMaxBuildId() {
+    let max = lastResult?.buildId || 0;
+    const bump = list => {
+        for (const x of list || []) {
+            const id = x?.suiteBuildId || x?.buildId || 0;
+            if (id > max) max = id;
+        }
+    };
+    if (lastResult) {
+        bump(lastResult.blockers);
+        bump(lastResult.watch);
+        bump(lastResult.filtered);
+        bump(lastResult.unverified);
+        bump(lastResult.brokenSuites);
+        bump(lastResult.shrunkSuites);
+        bump(lastResult.cancelledSuites);
+        bump(lastResult.unstableSuites);
+        bump(lastResult.otherCodeRuns);
+    }
+    bump(lastRuns);
+    bump(runsNow);
+    return max;
+}
+
+function knownHeadForRerun(resRevision) {
+    if (resRevision) return resRevision;
+    if (lastResult && pendingFor(lastResult) && pendingOf.pushed) {
+        const pushed = pushedHead(pendingOf.pushed);
+        if (pushed && pushed.length === 40) return pushed;
+    }
+    const listed = allPrs.find(p => p.number === selectedPr)?.headSha;
+    if (listed && listed.length === 40) return listed;
+    return lastResult?.revision && lastResult.revision.length === 40 ? lastResult.revision : null;
+}
+
+function suiteDisplayName(btId, fallbackName = '') {
+    if (fallbackName) return fallbackName;
+    if (!btId) return '';
+    const fromRuns = lastRuns.find(b => b.btId === btId && b.name) || runsNow.find(b => b.btId === btId && b.name);
+    if (fromRuns?.name) return fromRuns.name;
+    if (lastResult) {
+        for (const list of [lastResult.blockers, lastResult.watch, lastResult.filtered, lastResult.unverified,
+            lastResult.brokenSuites, lastResult.shrunkSuites, lastResult.cancelledSuites, lastResult.unstableSuites,
+            lastResult.otherCodeRuns]) {
+            const hit = (list || []).find(x => x.suite === btId && x.suiteName);
+            if (hit?.suiteName) return hit.suiteName;
+        }
+    }
+    return btId.replace(/^IgniteTests24Java8_/, '');
+}
+
+function buildRefLink(item) {
+    if (!item?.buildId) return '';
+    const text = '#' + esc(item.buildId);
+    return item.webUrl
+        ? `<a href="${esc(item.webUrl)}" target="_self" rel="noopener" title="${T('Open this build in TeamCity')}">${text}</a>`
+        : text;
+}
+
+function describeSuiteOutcome(item) {
+    const label = esc(suiteDisplayName(item.suite || item.btId, item.name));
+    const link = buildRefLink(item);
+    if (item.outcome === 'queued' || item.outcome === 'already_queued') {
+        return item.belowTop
+            ? T('{0} {1} queued at the end of the queue', label, link)
+            : T('{0} {1} queued', label, link);
+    }
+    if (item.outcome === 'already_running') return T('{0} {1} running', label, link);
+    if (item.outcome === 'already_finished') {
+        return item.revision
+            ? T('{0} {1} already finished on {2}', label, link, esc(shortSha(item.revision)))
+            : T('{0} {1} already finished', label, link);
+    }
+    if (item.outcome === 'rejected') {
+        return item.status
+            ? T('{0} rejected ({1})', label, esc(item.status))
+            : T('{0} rejected', label);
+    }
+    if (item.outcome === 'unconfirmed') return T('{0} not confirmed', label);
+    return T('{0} not sent', label);
+}
+
+function renderPendingRerun(state, extraError = '') {
+    const total = state.items.length;
+    const queuedCount = state.items.filter(x => x.outcome === 'queued' || x.outcome === 'already_queued'
+        || x.outcome === 'already_running' || x.outcome === 'already_finished').length;
+    const parts = state.items.map(describeSuiteOutcome).join('; ');
+    const lead = T`Queued ${queuedCount} of ${total}: ${parts}.`;
+    const details = [];
+    const firstErr = extraError || state.items.find(x => x.error)?.error || '';
+    if (firstErr) details.push(esc(tr(firstErr)));
+    const hasUnconfirmed = state.items.some(x => x.outcome === 'unconfirmed');
+    if (hasUnconfirmed && !state.checked) details.push(esc(T('Check TeamCity before retrying.')));
+
+    if (state.checked) {
+        for (const other of state.others || []) {
+            const label = esc(suiteDisplayName(other.suite));
+            const link = buildRefLink({ buildId: other.otherBuildId, webUrl: other.otherWebUrl });
+            details.push(T('{0} already has {1} {2} by {3}; retrying leaves it untouched.',
+                label, link, esc(runState(other.otherState)), esc(other.otherBy)));
+        }
+        if (state.headChanged && state.previousRevision && (state.revision || state.headRevision)) {
+            const prev = shortSha(state.previousRevision);
+            if (state.pinned && state.revision) {
+                details.push(esc(T('⚠ PR head moved from {0} to {1}. Retrying will queue remaining suites on {1}.',
+                    prev, shortSha(state.revision))));
+            } else {
+                details.push(esc(T('⚠ PR head moved from {0} to {1}. Queued builds take the latest commit at start.',
+                    prev, shortSha(state.headRevision))));
+            }
+        }
+        if (state.remaining.length) {
+            const remNames = state.remaining.map(s => esc(suiteDisplayName(s))).join(', ');
+            if (state.revision)
+                details.push(T('Ready to queue on {0}: {1}.', esc(shortSha(state.revision)), remNames));
+            else
+                details.push(T('Ready to queue: {0}.', remNames));
+        }
+    }
+
+    const n = state.remaining.length;
+    const actions = !state.checked
+        ? `<span class="rerun-next"><button class="act rerun-check" type="button" data-rerun-act="check" data-rerun-note="${esc(state.key)}">${T('Check TeamCity queue')}</button>`
+            + `<button class="act quiet rerun-dismiss" type="button" data-rerun-act="dismiss" data-rerun-note="${esc(state.key)}">${T('Cancel')}</button></span>`
+        : n > 0
+            ? `<span class="rerun-next"><button class="act primary rerun-confirm" type="button" data-rerun-act="confirm" data-rerun-note="${esc(state.key)}">${state.top
+                ? T`Queue remaining ${n} at top`
+                : T`Queue remaining ${n} suite${n === 1 ? '' : 's'}`}</button>`
+                + `<button class="act quiet rerun-dismiss" type="button" data-rerun-act="dismiss" data-rerun-note="${esc(state.key)}">${T('Cancel')}</button></span>`
+            : '';
+
+    const textHtml = [lead, ...details].filter(Boolean).join(' ');
+    const isErr = queuedCount === 0;
+    answerRerunHtml(state.note, textHtml + (actions ? ' ' + actions : ''), isErr, !isErr);
+    sayStatus(textHtml, { html: true, err: isErr, aloud: true });
+}
+
+function mergeSuiteResults(previousItems, results, requestedSuites) {
+    const bySuite = new Map();
+    for (const item of previousItems || []) bySuite.set(item.suite, { ...item });
+    for (const r of results || []) {
+        const suite = r.suite || r.btId;
+        if (!suite) continue;
+        bySuite.set(suite, { ...bySuite.get(suite), ...r, suite });
+    }
+    for (const suite of requestedSuites || []) {
+        if (!bySuite.has(suite)) bySuite.set(suite, { suite, outcome: 'not_sent' });
+    }
+    return [...bySuite.values()];
+}
+
+function remainingSuitesOf(items) {
+    return items.filter(x => x.outcome !== 'queued' && x.outcome !== 'already_queued'
+        && x.outcome !== 'already_running' && x.outcome !== 'already_finished')
+        .map(x => x.suite);
+}
+
+async function checkPendingRerun(noteKey, btn = null) {
+    const state = pendingReruns.get(noteKey);
+    if (!state || state.pr !== selectedPr || selectedRepo) return;
+    const pr = state.pr;
+    const toCheck = remainingSuitesOf(state.items);
+    if (!toCheck.length) {
+        dismissPendingRerun(noteKey);
+        return;
+    }
+    const refocus = btn ? keepFocus(btn) : () => {};
+    if (btn) btn.disabled = true;
+    sayStatus(T('Checking TeamCity…'), { busy: true });
+    try {
+        let url = '/api/rerun-suites/check?pr=' + pr
+            + '&suites=' + encodeURIComponent(toCheck.join(','))
+            + '&afterBuildId=' + encodeURIComponent(state.afterBuildId || 0)
+            + '&sinceSec=' + encodeURIComponent(state.attemptAtSec || 0);
+        if (state.baseRevision)
+            url += '&baseRevision=' + encodeURIComponent(state.baseRevision);
+        const r = await api(url);
+        if (r.status === 401) return loggedOut(r);
+        if (pr !== selectedPr) return;
+        const check = await r.json().catch(() => ({}));
+        if (!r.ok) {
+            const msg = notDone(T('Could not check TeamCity'), check.error);
+            renderPendingRerun(state, check.error || T('Could not check TeamCity'));
+            sayStatus(msg, { err: true, aloud: true });
+            return;
+        }
+        showQueued(check.active);
+        let sawFinished = false;
+        const bySuite = new Map(state.items.map(x => [x.suite, { ...x }]));
+        const others = [];
+        for (const s of check.suites || []) {
+            const prev = bySuite.get(s.suite) || { suite: s.suite };
+            if (s.checkState === 'already_queued' || s.checkState === 'already_running'
+                || s.checkState === 'already_finished') {
+                if (s.checkState === 'already_finished') sawFinished = true;
+                bySuite.set(s.suite, { ...prev, ...s, suite: s.suite, outcome: s.checkState, error: '' });
+            } else if (s.otherBuildId) {
+                others.push(s);
+            }
+        }
+        state.items = [...bySuite.values()];
+        state.remaining = remainingSuitesOf(state.items);
+        state.others = others;
+        state.checked = true;
+        state.pinned = !!check.pinned;
+        state.revision = check.revision || null;
+        state.headRevision = check.headRevision || null;
+        state.headChanged = !!check.headChanged;
+        state.previousRevision = check.previousRevision || state.baseRevision || null;
+
+        if (!state.remaining.length) {
+            pendingReruns.delete(noteKey);
+            const parts = state.items.map(describeSuiteOutcome).join('; ');
+            const doneHtml = T('All {0} suites accounted for in TeamCity: {1}.', state.items.length, parts);
+            answerRerunHtml(state.note, doneHtml, false, false);
+            sayStatus(doneHtml, { html: true, aloud: true });
+            loadRuns(pr);
+            if (sawFinished) analyze(pr, true);
+            return;
+        }
+
+        renderPendingRerun(state);
+        loadRuns(pr);
+        if (sawFinished) analyze(pr, true);
+    } finally {
+        if (btn) btn.disabled = false;
+        refocus();
+    }
+}
+
+async function confirmPendingRerun(noteKey, btn = null) {
+    const state = pendingReruns.get(noteKey);
+    if (!state || state.pr !== selectedPr || selectedRepo) return;
+    const pr = state.pr;
+    const suites = state.remaining;
+    if (!suites.length) {
+        dismissPendingRerun(noteKey);
+        return;
+    }
+    const refocus = btn ? keepFocus(btn) : () => {};
+    if (btn) btn.disabled = true;
+    sayStatus(T`Queuing ${suites.length} suite${suites.length === 1 ? '' : 's'}…`, { busy: true });
+    try {
+        let url = '/api/rerun-suites?pr=' + pr + '&top=' + state.top
+            + '&suites=' + encodeURIComponent(suites.join(','));
+        const expected = state.revision || state.headRevision;
+        if (expected) url += '&expectedRevision=' + encodeURIComponent(expected);
+        const r = await api(url, { method: 'POST' });
+        if (r.status === 401) return loggedOut(r);
+        if (pr !== selectedPr) return;
+        const res = await r.json().catch(() => ({}));
+        if (r.status === 409 && res.headChanged) {
+            state.headChanged = true;
+            state.previousRevision = res.previousRevision || expected || state.baseRevision;
+            state.pinned = !!res.pinned;
+            state.revision = res.revision || null;
+            state.headRevision = res.headRevision || res.revision || null;
+            renderPendingRerun(state);
+            return;
+        }
+        if (!r.ok) {
+            renderPendingRerun(state, res.error || T('Not queued'));
+            return;
+        }
+        showQueued(res.triggered);
+        const maxQueued = Math.max(state.afterBuildId || 0, ...(res.triggered || []).map(b => b.buildId || 0));
+        state.afterBuildId = maxQueued;
+        if (res.attemptAtSec) state.attemptAtSec = res.attemptAtSec;
+        state.items = mergeSuiteResults(state.items, res.results, suites);
+        state.remaining = remainingSuitesOf(state.items);
+        if (res.revision) state.baseRevision = res.revision;
+
+        if (!res.partial && !state.remaining.length) {
+            pendingReruns.delete(noteKey);
+            answerRerun(state.note, belowTopLine(res.triggered), false);
+            const onRev = res.revision ? T(' on {0}', esc(shortSha(res.revision))) : '';
+            sayStatus(queuedLine(res.triggered) + onRev + belowTopTail(res.triggered), { html: true, aloud: true });
+            loadRuns(pr);
+            return;
+        }
+
+        state.checked = false;
+        state.others = [];
+        renderPendingRerun(state);
+        loadRuns(pr);
+    } finally {
+        if (btn) btn.disabled = false;
+        refocus();
+    }
+}
+
+function dismissPendingRerun(noteKey) {
+    const state = pendingReruns.get(noteKey);
+    pendingReruns.delete(noteKey);
+    if (state?.note) answerRerun(state.note, '', false);
+}
+
 // `note` is the line under the buttons that answers the click; the status line gets a copy.
 async function rerunSuites(suites, top, btn, note) {
     if (!selectedPr || selectedRepo || !suites.length) return;
     const pr = selectedPr;
+    const noteKey = noteKeyOf(note);
+    const existing = noteKey ? pendingReruns.get(noteKey) : null;
+    if (existing && existing.pr === pr && sameSuites(existing.originalSuites, suites)) {
+        existing.top = !!top;
+        if (existing.checked && existing.remaining.length)
+            return confirmPendingRerun(noteKey, btn);
+        return checkPendingRerun(noteKey, btn);
+    }
     if (suites.length >= ASK_FROM_SUITES && !confirm(top
         ? T('Re-run {0} suites of PR #{1} at the top of the ci2 queue, ahead of everyone else\'s builds?', suites.length, pr)
         : T('Re-run {0} suites of PR #{1} at the end of the ci2 queue?', suites.length, pr)))
         return;
+    const beforeMaxId = knownMaxBuildId();
     const refocus = keepFocus(btn);
     btn.disabled = true;
     sayStatus(T`Queuing ${suites.length} suite${suites.length === 1 ? '' : 's'}…`, { busy: true });
@@ -1303,6 +1622,36 @@ async function rerunSuites(suites, top, btn, note) {
             return;
         }
         showQueued(res.triggered);
+        if (Array.isArray(res.results) && (res.partial || res.results.some(x => x.outcome !== 'queued'))) {
+            const items = mergeSuiteResults([], res.results, suites);
+            const triggeredIds = (res.triggered || []).map(b => b.buildId || 0).filter(id => id > 0);
+            const afterBuildId = triggeredIds.length ? Math.max(...triggeredIds) : beforeMaxId;
+            const key = noteKey || ('transientNote-' + (++nextGroupNoteId));
+            const state = {
+                key,
+                pr,
+                top: !!top,
+                note,
+                originalSuites: [...suites],
+                items,
+                remaining: remainingSuitesOf(items),
+                afterBuildId,
+                attemptAtSec: res.attemptAtSec || 0,
+                baseRevision: knownHeadForRerun(res.revision),
+                pinned: !!res.pinned,
+                revision: res.revision || null,
+                headRevision: null,
+                headChanged: false,
+                previousRevision: null,
+                checked: false,
+                others: [],
+            };
+            pendingReruns.set(key, state);
+            renderPendingRerun(state);
+            loadRuns(pr);
+            return;
+        }
+        if (noteKey) pendingReruns.delete(noteKey);
         answerRerun(note, belowTopLine(res.triggered), false);
         sayStatus(queuedLine(res.triggered) + belowTopTail(res.triggered), { html: true, aloud: true });
         loadRuns(pr);
@@ -1316,8 +1665,17 @@ async function rerunSuites(suites, top, btn, note) {
 function answerRerun(note, text, err) {
     if (!note) return;
     note.textContent = text;
+    note.classList.remove('partial');
     note.classList.toggle('err', !!err);
     note.classList.toggle('hidden', !text);
+}
+
+function answerRerunHtml(note, html, err, partial = false) {
+    if (!note) return;
+    note.innerHTML = html;
+    note.classList.toggle('err', !!err);
+    note.classList.toggle('partial', !!partial && !err);
+    note.classList.toggle('hidden', !html);
 }
 
 // The line under a suite row's own Rerun buttons, made at the first answer; a stand-in where the row is not in the page.
@@ -2523,8 +2881,17 @@ function renderBrokenGroups(el, groups, buildId) {
     el.innerHTML = groups.map((g, i) => brokenGroupHtml(g, i, kept, sectionRerun)).join('');
     for (const b of el.querySelectorAll('.suite-rerun'))
         b.onclick = () => rerunSuite(b.dataset.suite, b.dataset.top === 'true', b);
-    for (const b of el.querySelectorAll('.group-rerun'))
-        b.onclick = () => rerunSuites(groups[+b.dataset.g].rerun, b.dataset.top === 'true', b, rowNote(b));
+    for (const b of el.querySelectorAll('.group-rerun')) {
+        const g = groups[+b.dataset.g];
+        const note = rowNote(b);
+        note.id = 'brokenGroupNote-' + b.dataset.g;
+        b.onclick = () => rerunSuites(g.rerun, b.dataset.top === 'true', b, note);
+        const pending = pendingReruns.get(note.id);
+        if (pending && pending.pr === selectedPr) {
+            pending.note = note;
+            renderPendingRerun(pending);
+        }
+    }
     wireSuiteAi(el);
 }
 
@@ -5166,6 +5533,17 @@ $('updateBtn').onclick = e => { e.preventDefault(); doUpdate(); };
 document.addEventListener('click', e => {
     const menu = $('moreRunActions');
     if (menu.open && !menu.contains(e.target)) menu.open = false;
+    const rerunAct = e.target.closest('button[data-rerun-act]');
+    if (rerunAct?.dataset?.rerunAct) {
+        e.preventDefault();
+        e.stopPropagation();
+        const act = rerunAct.dataset.rerunAct;
+        const noteKey = rerunAct.dataset.rerunNote;
+        if (act === 'check') checkPendingRerun(noteKey, rerunAct);
+        else if (act === 'confirm') confirmPendingRerun(noteKey, rerunAct);
+        else if (act === 'dismiss') dismissPendingRerun(noteKey);
+        return;
+    }
     const help = e.target.closest('button.meaning-help');
     if (!help) return;
     e.preventDefault();

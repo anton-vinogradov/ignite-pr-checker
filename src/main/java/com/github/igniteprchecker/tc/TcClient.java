@@ -1226,7 +1226,7 @@ public class TcClient {
     private TcModel.Build queue(String token, Map<String, Object> payload, String buildTypeId, String branch,
         String of, boolean top, Set<Long> waiting) {
         try {
-            return recorded("trigger", () -> http.post()
+            TcModel.Build queued = recorded("trigger", () -> http.post()
                 .uri(url("app/rest/buildQueue",
                     query("fields", "id,state,branchName,buildTypeId,webUrl,buildType(name)")))
                 .header("Authorization", "Bearer " + token)
@@ -1234,6 +1234,10 @@ public class TcClient {
                 .body(payload)
                 .retrieve()
                 .body(TcModel.Build.class));
+            if (queued == null || queued.id() <= 0)
+                throw new QueueUnconfirmedException("TeamCity returned no build id for " + buildTypeId, null);
+
+            return queued;
         }
         catch (TcResponseException e) {
             if (!top || waiting == null || e.getStatusCode().value() == 401)
@@ -1244,6 +1248,12 @@ public class TcClient {
                 + "the end of the queue", queued.id(), buildTypeId, of, e.getStatusCode().value());
 
             throw new QueuedBelowTopException(queued, e);
+        }
+        catch (QueueUnconfirmedException e) {
+            throw e;
+        }
+        catch (RuntimeException e) {
+            throw new QueueUnconfirmedException("Could not confirm whether TeamCity queued " + buildTypeId, e);
         }
     }
 
@@ -1338,6 +1348,42 @@ public class TcClient {
         builds.addAll(userBuildsInState(token, branch, "queued"));
 
         return builds;
+    }
+
+    /**
+     * Standalone user-launched builds of the PR branch across running, queued and recently finished states, so the
+     * checker can verify whether an unconfirmed suite re-run was queued, started or already finished before retrying.
+     */
+    public List<TcModel.Build> standaloneBuildsForCheck(String token, int prNumber) {
+        String branch = prBranch(prNumber);
+        List<TcModel.Build> builds = new ArrayList<>(currentUserBuilds(token, branch));
+        builds.addAll(finishedUserBuilds(token, branch));
+
+        return builds;
+    }
+
+    private List<TcModel.Build> finishedUserBuilds(String token, String branch) {
+        String locator = "branch:(name:" + branch + "),state:finished,canceled:false,defaultFilter:false,count:50";
+
+        TcModel.BuildList list = get("userBuilds", token, url("app/rest/builds", query(
+            "locator", locator,
+            "fields", "build(id,state,status,webUrl,buildTypeId,queuedDate,startDate,finishDate,buildType(name),"
+                + "triggered(type,user(username)),revisions(revision(version)))")), TcModel.BuildList.class);
+
+        return list == null || list.build() == null ? List.of()
+            : list.build().stream().filter(this::standaloneOrTopChain).toList();
+    }
+
+    /** The first resolved VCS revision attached to {@code build}, or {@code null} when TeamCity omitted it. */
+    public static String firstRevision(TcModel.Build build) {
+        if (build == null || build.revisions() == null || build.revisions().revision() == null)
+            return null;
+
+        return build.revisions().revision().stream()
+            .map(TcModel.Revision::version)
+            .filter(v -> v != null && !v.isBlank())
+            .findFirst()
+            .orElse(null);
     }
 
     /**
