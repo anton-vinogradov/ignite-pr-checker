@@ -301,6 +301,16 @@ function prCommandsCard(w) {
 }
 
 // Per-repository GitHub comment poll and outbox queue state, without exposing user logins or comment texts.
+function prCommandOutboxLabel(p) {
+    const rep = p.pendingReplies || 0, rea = p.pendingReactions || 0;
+    if (!rep && !rea) return '';
+    if (rep && !rea) return rep === 1 ? T('1 reply queued') : T`${rep} replies queued`;
+    if (!rep && rea) return rea === 1 ? T('1 reaction queued') : T`${rea} reactions queued`;
+    const repPart = rep === 1 ? T('1 reply') : T`${rep} replies`;
+    const reaPart = rea === 1 ? T('1 reaction') : T`${rea} reactions`;
+    return T`${repPart}, ${reaPart} queued`;
+}
+
 function prCommandPollRows(w) {
     const polls = w.prCommandPolls || [];
     if (!polls.length) return `<div class="muted">${T('not polled yet')}</div>`;
@@ -311,7 +321,7 @@ function prCommandPollRows(w) {
             parts.push(`<span class="muted">${T('disabled')}</span>`);
             if (p.lastSuccessAt) parts.push(T`last success ${agoShort(p.lastSuccessAt)}`);
         } else {
-            const stale = p.lastSuccessAt > 0 && now - p.lastSuccessAt > 5 * 60000;
+            const stale = Boolean(p.stale);
             if (p.failed) {
                 parts.push(`<span class="${stale || !p.lastSuccessAt ? 'poll-bad' : 'poll-warn'}">${T('poll failed')}</span>`);
                 parts.push(p.lastSuccessAt ? T`last success ${agoShort(p.lastSuccessAt)}` : T('no successful poll yet'));
@@ -323,9 +333,9 @@ function prCommandPollRows(w) {
             }
             if (p.truncated) parts.push(`<span class="poll-warn">${T('10-page cap hit — catching up')}</span>`);
         }
-        if (p.pendingReplies > 0) {
-            const count = p.pendingReplies === 1 ? T('1 reply queued') : T`${p.pendingReplies} replies queued`;
-            const wait = p.oldestPendingAt > 0 ? T`${count} (oldest ${spanShort(now - p.oldestPendingAt)})` : count;
+        const outbox = prCommandOutboxLabel(p);
+        if (outbox) {
+            const wait = p.oldestPendingAt > 0 ? T`${outbox} (oldest ${spanShort(now - p.oldestPendingAt)})` : outbox;
             const late = p.oldestPendingAt > 0 && now - p.oldestPendingAt > 5 * 60000;
             parts.push(late ? `<span class="poll-warn">${wait}</span>` : wait);
         }

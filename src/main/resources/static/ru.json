@@ -1357,6 +1357,13 @@
     "10-page cap hit — catching up": "предел 10 страниц — догоняет очередь",
     "1 reply queued": "1 ответ в очереди",
     "{0} replies queued": "{0} {0|ответ|ответа|ответов} в очереди",
+    "1 reaction queued": "1 реакция в очереди",
+    "{0} reactions queued": "{0} {0|реакция|реакции|реакций} в очереди",
+    "1 reply": "1 ответ",
+    "{0} replies": "{0} {0|ответ|ответа|ответов}",
+    "1 reaction": "1 реакция",
+    "{0} reactions": "{0} {0|реакция|реакции|реакций}",
+    "{0}, {1} queued": "{0}, {1} в очереди",
     "{0} (oldest {1})": "{0} (ждёт {1})"
   },
   "flaky board": {
@@ -1727,6 +1734,8 @@
     "PR command poll of {0} failed on the last pass": "опрос PR-команд в {0} завершился сбоем на последнем проходе",
     "PR command poll of {0} hit the 10-page comment cap and is catching up": "опрос PR-команд в {0} упёрся в предел 10 страниц комментариев и догоняет очередь",
     "PR command replies in {0} have been waiting for {1:n} min": "ответы на PR-команды в {0} ждут отправки уже {1} мин",
+    "PR command reactions in {0} have been waiting for {1:n} min": "реакции на PR-команды в {0} ждут отправки уже {1} мин",
+    "PR command replies and reactions in {0} have been waiting for {1:n} min": "ответы и реакции на PR-команды в {0} ждут отправки уже {1} мин",
     "warm cycle running for {0:n} min": "цикл прогрева идёт уже {0} мин",
     "warmer last finished {0:n} min ago": "прогрев последний раз завершался {0} мин назад",
     "warmer has not finished a cycle in the {0:n} min since the start": "прогрев не завершил ни одного цикла за все {0} мин с момента запуска",

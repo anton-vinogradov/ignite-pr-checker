@@ -87,12 +87,12 @@ class RussianStatusPageTest {
                     prCommandsFirstPollAt: page.now() - 5 * MIN, prCommandsRepo: 'apache/ignite',
                     prCommandsClients: [{ key: 'python', label: 'Python', repo: 'apache/ignite-python-thin-client', suite: 'Thin client: Python' }],
                     prCommandPolls: [
-                        { repo: 'apache/ignite', disabled: false, lastSuccessAt: page.now() - 8 * MIN,
+                        { repo: 'apache/ignite', disabled: false, stale: true, lastSuccessAt: page.now() - 8 * MIN,
                             lastFailureAt: page.now() - MIN, failed: true, truncated: true, pendingReplies: 2,
-                            oldestPendingAt: page.now() - 12 * MIN },
-                        { repo: 'apache/ignite-python-thin-client', disabled: true, lastSuccessAt: page.now() - 3 * MIN,
-                            lastFailureAt: 0, failed: false, truncated: false, pendingReplies: 1,
-                            oldestPendingAt: page.now() - 40000 }],
+                            pendingReactions: 1, oldestPendingAt: page.now() - 12 * MIN },
+                        { repo: 'apache/ignite-python-thin-client', disabled: true, stale: false,
+                            lastSuccessAt: page.now() - 3 * MIN, lastFailureAt: 0, failed: false, truncated: false,
+                            pendingReplies: 0, pendingReactions: 1, oldestPendingAt: page.now() - 40000 }],
                     suiteFix: { users: 3, acting: 1, pushed: 1, lastSweepAt: page.now() - 2 * MIN },
                     waitingAfterKeyChange: 2 },
                 log: { errors: 1, warnings: 1, clientMistakes: 1, lastErrorAt: page.now() - 10 * MIN,
@@ -147,8 +147,8 @@ class RussianStatusPageTest {
             "опрос PR-команд в apache/ignite упёрся в предел 10 страниц комментариев и догоняет очередь");
         assertThat(cards.get("ghPollRepos").asText()).contains(
             "apache/igniteсбой опроса · последний успех 8 мин назад · предел 10 страниц — догоняет очередь"
-                + " · 2 ответа в очереди (ждёт 12 мин)",
-            "apache/ignite-python-thin-clientвыключен · последний успех 3 мин назад · 1 ответ в очереди (ждёт 40 с)");
+                + " · 2 ответа, 1 реакция в очереди (ждёт 12 мин)",
+            "apache/ignite-python-thin-clientвыключен · последний успех 3 мин назад · 1 реакция в очереди (ждёт 40 с)");
         assertThat(cards.get("logList").asText()).contains(LOG.get(0), "— сервис запущен 7 окт. 11:00 —");
         assertThat(cards.get("usersActive").asText())
             .isEqualTo("aliceпоследняя активность 60 с назад · вход выполнен 3 раза · первый визит 5 дней назад");

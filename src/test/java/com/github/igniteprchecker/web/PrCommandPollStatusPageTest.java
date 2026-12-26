@@ -30,15 +30,16 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Verifies that {@link ServiceHealth}, {@link StatusController} and {@code /status.html} expose per-repository
- * PR command poll states (disabled, lastSuccessAt, failed, truncated, and pending reply delay) without PII.
+ * PR command poll states (disabled, stale, lastSuccessAt, failed, truncated, and split reply/reaction outbox counts)
+ * with deterministic clocks and zero PII.
  */
 class PrCommandPollStatusPageTest {
     private static final ObjectMapper MAPPER = Jackson2Defaults.mapper();
 
     @Test
-    @SuppressWarnings("unchecked")
-    void serviceHealthReportsPerRepoStaleFailedTruncatedAndOutboxDelayWhileIgnoringDisabledRepos() {
-        long now = 1_800_000_000_000L;
+    void serviceHealthReportsPerRepoStaleFailedTruncatedAndSplitOutboxDelayIndependentOfCalendar() {
+        long now = StatusTexts.NOW;
+        long startedAt = now - Duration.ofHours(2).toMillis();
         Warmer warmer = mock(Warmer.class);
         when(warmer.pooledTokens()).thenReturn(2);
         StandingVisas standing = mock(StandingVisas.class);
@@ -49,25 +50,27 @@ class PrCommandPollStatusPageTest {
         CacheStore store = mock(CacheStore.class);
         when(store.status()).thenReturn(new CacheStore.Status(true, true, null, List.of(), Map.of(), null));
 
-        ServiceHealth health = new ServiceHealth(warmer, standing, commands, store, mock(EffectiveConfig.class));
+        ServiceHealth health = new ServiceHealth(warmer, standing, commands, store, mock(EffectiveConfig.class),
+            startedAt);
         LogTracker.Snapshot cleanLog = new LogTracker.Snapshot(0, 0, 0, 0, 0, List.of());
 
         // 1) Disabled repository, newly enabled (<1m) repository, and repository re-enabled 20s ago after an old
-        //    pre-pause success 2h ago do NOT raise false health alarms.
+        //    pre-pause success 2h ago (stale=false) do NOT raise false health alarms.
         when(commands.pollStatuses()).thenReturn(List.of(
-            new PrCommands.RepoPoll("apache/ignite", true, 0, 0, false, false, 0, 0, now - 3600_000L),
-            new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, 0, 0, false, false, 0, 0,
+            new PrCommands.RepoPoll("apache/ignite", true, false, 0, 0, false, false, 0, 0, 0, startedAt),
+            new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, false, 0, 0, false, false, 0, 0, 0,
                 now - 20_000L),
-            new PrCommands.RepoPoll("apache/ignite-php-thin-client", false, now - 7200_000L, 0, false, false, 0, 0,
-                now - 20_000L)));
+            new PrCommands.RepoPoll("apache/ignite-php-thin-client", false, false, now - 7200_000L, 0, false, false,
+                0, 0, 0, now - 20_000L)));
         assertThat(health.report(cleanLog, now).problems()).isEmpty();
 
-        // 2) Active repositories with stale success, recent pass failure, 10-page truncation, and delayed outbox.
+        // 2) Active repositories with stale success, recent pass failure, 10-page truncation, reaction-only outbox,
+        //    and combined reply+reaction outbox.
         when(commands.pollStatuses()).thenReturn(List.of(
-            new PrCommands.RepoPoll("apache/ignite", false, now - Duration.ofMinutes(8).toMillis(),
-                now - 30_000L, true, true, 2, now - Duration.ofMinutes(12).toMillis(), now - 3600_000L),
-            new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, now - 90_000L,
-                now - 30_000L, true, false, 0, 0, now - 3600_000L)));
+            new PrCommands.RepoPoll("apache/ignite", false, true, now - Duration.ofMinutes(8).toMillis(),
+                now - 30_000L, true, true, 2, 1, now - Duration.ofMinutes(12).toMillis(), startedAt),
+            new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, false, now - 90_000L,
+                now - 30_000L, true, false, 0, 1, now - Duration.ofMinutes(6).toMillis(), startedAt)));
 
         ServiceHealth.Report report = health.report(cleanLog, now);
         assertThat(report.health()).isEqualTo("error");
@@ -76,15 +79,18 @@ class PrCommandPollStatusPageTest {
             new ServiceHealth.Problem("warn",
                 "PR command poll of apache/ignite hit the 10-page comment cap and is catching up"),
             new ServiceHealth.Problem("warn",
-                "PR command replies in apache/ignite have been waiting for 12 min"),
+                "PR command replies and reactions in apache/ignite have been waiting for 12 min"),
             new ServiceHealth.Problem("warn",
-                "PR command poll of apache/ignite-python-thin-client failed on the last pass"));
+                "PR command poll of apache/ignite-python-thin-client failed on the last pass"),
+            new ServiceHealth.Problem("warn",
+                "PR command reactions in apache/ignite-python-thin-client have been waiting for 6 min"));
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void statusEndpointAndPageRenderPerRepoPollDiagnosticsWithoutExposingLoginsOrComments() throws Exception {
+    void statusEndpointAndPageAlignServerStaleFlagAndDistinguishReactionsFromReplies() throws Exception {
         long now = StatusTexts.NOW;
+        long startedAt = now - Duration.ofHours(3).toMillis();
         LogTracker logs = new LogTracker(MAPPER);
         logs.start();
         Warmer warmer = mock(Warmer.class);
@@ -94,10 +100,16 @@ class PrCommandPollStatusPageTest {
         PrCommands commands = mock(PrCommands.class);
         when(commands.lastPollAt()).thenReturn(now - 20_000L);
         List<PrCommands.RepoPoll> polls = List.of(
-            new PrCommands.RepoPoll("apache/ignite", false, now - 25_000L, 0, false, true, 2, now - 420_000L),
-            new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, now - 120_000L, now - 20_000L,
-                true, false, 0, 0),
-            new PrCommands.RepoPoll("apache/ignite-php-thin-client", true, 0, 0, false, false, 1, now - 30_000L));
+            new PrCommands.RepoPoll("apache/ignite", false, false, now - 25_000L, 0, false, true, 2, 0,
+                now - 420_000L),
+            // Re-enabled 20s ago after a 2h-old success: server marks stale=false, so status.html stays green ('ok'),
+            // matching ServiceHealth instead of painting red from client-side math.
+            new PrCommands.RepoPoll("apache/ignite-nodejs-thin-client", false, false, now - 7200_000L, 0, false, false,
+                0, 1, now - 30_000L, now - 20_000L),
+            new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, false, now - 120_000L, now - 20_000L,
+                true, false, 1, 1, now - 45_000L),
+            new PrCommands.RepoPoll("apache/ignite-php-thin-client", true, false, 0, 0, false, false, 0, 1,
+                now - 30_000L));
         when(commands.pollStatuses()).thenReturn(polls);
 
         CacheStore store = mock(CacheStore.class);
@@ -110,7 +122,7 @@ class PrCommandPollStatusPageTest {
         when(github.repo()).thenReturn("apache/ignite");
 
         StatusController controller = new StatusController(metrics, mock(AnalysisCache.class), warmer, github, logs,
-            new ServiceHealth(warmer, standing, commands, store, mock(EffectiveConfig.class)),
+            new ServiceHealth(warmer, standing, commands, store, mock(EffectiveConfig.class), startedAt),
             mock(RerunTracker.class), standing, commands, auth, mock(AdminActions.class), store,
             mock(EffectiveConfig.class), mock(ObjectProvider.class), null, mock(GithubDeployStatus.class));
 
@@ -131,9 +143,13 @@ class PrCommandPollStatusPageTest {
         assertThat(out.get("repos").asText())
             .contains("apache/igniteok · last success 25s ago · 10-page cap hit — catching up"
                 + " · 2 replies queued (oldest 7m)")
-            .contains("apache/ignite-python-thin-clientpoll failed · last success 2m ago")
-            .contains("apache/ignite-php-thin-clientdisabled · 1 reply queued (oldest 30s)");
+            .contains("apache/ignite-nodejs-thin-clientok · last success 2h ago · 1 reaction queued (oldest 30s)")
+            .doesNotContain("poll stale")
+            .contains("apache/ignite-python-thin-clientpoll failed · last success 2m ago"
+                + " · 1 reply, 1 reaction queued (oldest 45s)")
+            .contains("apache/ignite-php-thin-clientdisabled · 1 reaction queued (oldest 30s)");
         assertThat(out.get("html").asText())
-            .contains("poll-ok", "poll-warn");
+            .contains("poll-ok", "poll-warn")
+            .doesNotContain("poll-bad");
     }
 }

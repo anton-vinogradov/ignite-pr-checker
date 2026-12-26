@@ -91,12 +91,12 @@ final class StatusTexts {
         out.addAll(assess(clocks(NOW - 40 * MINUTE, NOW - MINUTE, NOW - MINUTE, false, 0, 0, 0, 1, 1),
             new CacheStore.Status(false, false, SNAPSHOTS_OFF.get(0), List.of(), Map.of(), null), List.of(),
             null, null, null, List.of(
-                new PrCommands.RepoPoll("apache/ignite", false, NOW - 8 * MINUTE, NOW - MINUTE, true, true,
-                    2, NOW - 12 * MINUTE),
-                new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, 0, NOW - MINUTE, true, false,
-                    0, 0),
-                new PrCommands.RepoPoll("apache/ignite", false, NOW - 2 * MINUTE, NOW - MINUTE, true, false,
-                    0, 0))).problems());
+                new PrCommands.RepoPoll("apache/ignite", false, true, NOW - 8 * MINUTE, NOW - MINUTE, true, true,
+                    2, 0, NOW - 12 * MINUTE),
+                new PrCommands.RepoPoll("apache/ignite-python-thin-client", false, true, 0, NOW - MINUTE, true, false,
+                    0, 1, NOW - 9 * MINUTE),
+                new PrCommands.RepoPoll("apache/ignite", false, false, NOW - 2 * MINUTE, NOW - MINUTE, true, false,
+                    1, 1, NOW - 7 * MINUTE))).problems());
 
         return out;
     }

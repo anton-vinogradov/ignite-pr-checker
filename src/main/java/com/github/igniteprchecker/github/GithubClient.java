@@ -1314,18 +1314,32 @@ public class GithubClient implements SnapshotCache {
 
     /**
      * Reads up to {@code maxPages} pages of issue/PR comments in {@code repo} updated since {@code sinceIso},
-     * starting at 1-based page {@code startPage}. Used to continue past page 10 when more than
-     * {@link #COMMENT_BATCH_LIMIT} comments share the exact same {@code updated_at} second.
+     * starting at 1-based page {@code startPage}. When a full page advances to a later {@code updated_at} second, the
+     * next request re-anchors {@code since} to that boundary second (stepping back 1 s if the boundary IDs are absent,
+     * covering concurrent deletions or strict-{@code >} {@code since} implementations) so deleting an earlier comment
+     * mid-poll cannot shift an unread command onto an already-read page. When all comments on a page share the same
+     * second, pagination advances {@code page} directly.
      */
     public java.util.List<IssueComment> recentIssueComments(String repo, String sinceIso, int startPage, int maxPages) {
         if (startPage < 1 || maxPages < 1)
             throw new IllegalArgumentException("startPage and maxPages must be positive");
 
-        java.util.List<IssueComment> out = new java.util.ArrayList<>();
-        int endPage = startPage + maxPages - 1;
-        for (int page = startPage; page <= endPage; page++) {
+        java.util.List<IssueComment> rawOut = new java.util.ArrayList<>();
+        java.util.List<IssueComment> uniqueOut = new java.util.ArrayList<>();
+        java.util.Set<Long> seenIds = new java.util.HashSet<>();
+
+        String curSince = sinceIso;
+        long curSinceSec = parseEpochSecMs(sinceIso);
+        long prevSinceSec = Long.MIN_VALUE;
+        int curPage = startPage;
+        java.util.Set<Long> expectedAnchors = java.util.Set.of();
+        boolean steppedBack = false;
+        boolean moreRemain = false;
+
+        int pagesRead = 0;
+        while (pagesRead < maxPages) {
             URI uri = URI.create(props.apiUrl() + "/repos/" + repo + "/issues/comments?since="
-                + sinceIso + "&sort=updated&direction=asc&per_page=" + COMMENT_PAGE_SIZE + "&page=" + page);
+                + curSince + "&sort=updated&direction=asc&per_page=" + COMMENT_PAGE_SIZE + "&page=" + curPage);
 
             RestClient.RequestHeadersSpec<?> req = http.get()
                 .uri(uri)
@@ -1339,16 +1353,84 @@ public class GithubClient implements SnapshotCache {
             if (comments == null)
                 break;
 
-            out.addAll(java.util.List.of(comments));
-            if (comments.length < COMMENT_PAGE_SIZE)
-                break;
-            if (page == endPage) {
-                log.warn("read {} comments of {} updated since {} (pages {}..{}): more remain", out.size(), repo,
-                    sinceIso, startPage, endPage);
+            if (!expectedAnchors.isEmpty() && !steppedBack) {
+                boolean anchorFound = false;
+                for (IssueComment c : comments) {
+                    if (expectedAnchors.contains(c.id())) {
+                        anchorFound = true;
+                        break;
+                    }
+                }
+                if (!anchorFound && curSinceSec > 0 && curSinceSec - 1_000L > prevSinceSec) {
+                    curSinceSec -= 1_000L;
+                    curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
+                    curPage = 1;
+                    expectedAnchors = java.util.Set.of();
+                    steppedBack = true;
+                    continue;
+                }
             }
+            expectedAnchors = java.util.Set.of();
+            steppedBack = false;
+            pagesRead++;
+
+            for (IssueComment c : comments) {
+                rawOut.add(c);
+                if (seenIds.add(c.id()))
+                    uniqueOut.add(c);
+            }
+
+            if (comments.length < COMMENT_PAGE_SIZE) {
+                moreRemain = false;
+                break;
+            }
+            if (pagesRead == maxPages) {
+                moreRemain = true;
+                log.warn("read {} comments of {} updated since {} (last query since={}, page={}): more remain",
+                    uniqueOut.size(), repo, sinceIso, curSince, curPage);
+                break;
+            }
+
+            long pageMaxSec = -1L;
+            java.util.Set<Long> anchorsAtMax = new java.util.HashSet<>();
+            for (IssueComment c : comments) {
+                long sec = commentEpochSecMs(c);
+                if (sec > pageMaxSec) {
+                    pageMaxSec = sec;
+                    anchorsAtMax.clear();
+                    anchorsAtMax.add(c.id());
+                }
+                else if (sec >= 0 && sec == pageMaxSec)
+                    anchorsAtMax.add(c.id());
+            }
+
+            if (curSinceSec >= 0 && pageMaxSec > curSinceSec) {
+                prevSinceSec = curSinceSec;
+                curSinceSec = pageMaxSec;
+                curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
+                curPage = 1;
+                expectedAnchors = anchorsAtMax;
+            }
+            else
+                curPage++;
         }
 
-        return out;
+        return moreRemain ? rawOut : uniqueOut;
+    }
+
+    private static long parseEpochSecMs(String iso) {
+        if (iso == null)
+            return -1L;
+        try {
+            return java.time.Instant.parse(iso).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toEpochMilli();
+        }
+        catch (java.time.format.DateTimeParseException e) {
+            return -1L;
+        }
+    }
+
+    private static long commentEpochSecMs(IssueComment c) {
+        return parseEpochSecMs(c.updatedAt() != null ? c.updatedAt() : c.createdAt());
     }
 
     public static final int COMMENT_PAGE_SIZE = 100;

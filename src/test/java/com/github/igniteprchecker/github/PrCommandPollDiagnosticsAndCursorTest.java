@@ -57,8 +57,9 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * End-to-end HTTP tests for PR command polling beyond 10 pages (1,000 comments), same-second pagination,
- * per-repository failure isolation, expired-command rejection during catch-up, and PII-free poll diagnostics.
+ * End-to-end HTTP tests for PR command polling beyond 10 pages (1,000 comments), mid-poll comment deletions,
+ * strict-after {@code since} semantics, >64-page same-second bursts, mid-slice HTTP failures, live event clocks,
+ * expired-command rejection during catch-up, and PII-free split reply/reaction outbox diagnostics.
  */
 class PrCommandPollDiagnosticsAndCursorTest {
     private static final String MAIN_REPO = "apache/ignite";
@@ -74,6 +75,9 @@ class PrCommandPollDiagnosticsAndCursorTest {
     private final AtomicInteger failMainAtCall = new AtomicInteger(-1);
     private final AtomicInteger mainCommentCalls = new AtomicInteger();
     private final AtomicBoolean deferAppWrites = new AtomicBoolean();
+    private final AtomicBoolean deferReactionsOnly = new AtomicBoolean();
+    private final AtomicBoolean strictAfterSince = new AtomicBoolean();
+    private volatile Runnable afterFirstMainCommentPage;
 
     private HttpServer server;
     private GithubClient github;
@@ -161,6 +165,47 @@ class PrCommandPollDiagnosticsAndCursorTest {
     }
 
     @Test
+    void concurrentDeletionOfEarlyCommentBetweenPageOneAndPageTwoDoesNotSkipBoundaryCommand101() {
+        List<SimComment> list = new CopyOnWriteArrayList<>();
+        for (long id = 1; id <= 1030; id++) {
+            long ts = BASE_TIME + (id / 10) * 1000L;
+            boolean isCmd = id == 101L;
+            list.add(new SimComment(id, MAIN_REPO, PR, isCmd ? "/run-all" : "msg " + id,
+                isCmd ? "AliceGh" : "reviewer", isCmd ? 101L : 202L, ts, ts));
+        }
+        commentsByRepo.put(MAIN_REPO, list);
+        // Right after page 1 (ids 1..100) is returned, delete id=1 so naive page=2 would start at id=102!
+        afterFirstMainCommentPage = () -> list.removeIf(c -> c.id() == 1L);
+
+        now.set(BASE_TIME + 10 * 60_000L);
+        commands.poll();
+
+        verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
+        assertThat(commands.pollStatuses().get(0).truncated()).isFalse();
+    }
+
+    @Test
+    void strictAfterSinceSemanticsStillReadsBoundarySecondCommandsWithoutLoss() {
+        strictAfterSince.set(true);
+        List<SimComment> list = new ArrayList<>();
+        for (long id = 1; id <= 1030; id++) {
+            long ts = BASE_TIME + (id / 10) * 1000L;
+            boolean cmd101 = id == 101L;
+            boolean cmd1001 = id == 1001L;
+            int targetPr = cmd1001 ? PR + 1 : PR;
+            list.add(new SimComment(id, MAIN_REPO, targetPr, (cmd101 || cmd1001) ? "/run-all" : "msg " + id,
+                (cmd101 || cmd1001) ? "AliceGh" : "reviewer", (cmd101 || cmd1001) ? 101L : 202L, ts, ts));
+        }
+        commentsByRepo.put(MAIN_REPO, list);
+
+        now.set(BASE_TIME + 10 * 60_000L);
+        commands.poll();
+
+        verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
+        verify(tc, times(1)).triggerRunAll("tc-tok", PR + 1, false);
+    }
+
+    @Test
     void pollBeyondTenPagesSharingExactSameSecondReadsPageElevenAndExecutesCommand1001Once() {
         List<SimComment> list = new ArrayList<>();
         long sameSec = BASE_TIME + 20_000L;
@@ -169,13 +214,37 @@ class PrCommandPollDiagnosticsAndCursorTest {
         list.add(new SimComment(1001L, MAIN_REPO, PR, "/run-all", "AliceGh", 101L, sameSec, sameSec));
         commentsByRepo.put(MAIN_REPO, list);
 
-        // Start cursor right at sameSec (or earlier): all 1,001 comments share the exact same updated_at second.
         now.set(BASE_TIME + 30_000L);
         commands.poll();
 
         verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
         assertThat(commentQueries).anyMatch(q -> q.contains("page=11"));
         assertThat(commands.pollStatuses().get(0).truncated()).isFalse();
+    }
+
+    @Test
+    void sameSecondBurstBeyond64PagesContinuesAcrossPollsWithoutSteppingOverCommand6401() {
+        List<SimComment> list = new ArrayList<>();
+        long sameSec = BASE_TIME;
+        for (long id = 1; id <= 6400; id++)
+            list.add(new SimComment(id, MAIN_REPO, PR, "flood " + id, "reviewer", 202L, sameSec, sameSec));
+        list.add(new SimComment(6401L, MAIN_REPO, PR, "/run-all", "AliceGh", 101L, sameSec, sameSec));
+        commentsByRepo.put(MAIN_REPO, list);
+
+        now.set(BASE_TIME + 10 * 60_000L);
+        commands.poll();
+        assertThat(commands.pollStatuses().get(0).truncated()).isTrue();
+        verify(tc, times(0)).triggerRunAll(anyString(), anyInt(), anyBoolean());
+
+        now.addAndGet(60_000L);
+        commands.poll();
+        assertThat(commands.pollStatuses().get(0).truncated()).isTrue();
+        verify(tc, times(0)).triggerRunAll(anyString(), anyInt(), anyBoolean());
+
+        now.addAndGet(60_000L);
+        commands.poll();
+        assertThat(commands.pollStatuses().get(0).truncated()).isFalse();
+        verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
     }
 
     @Test
@@ -194,7 +263,6 @@ class PrCommandPollDiagnosticsAndCursorTest {
         now.set(BASE_TIME + 120_000L);
         commands.poll();
 
-        // After 3 slices (3,000 comments), #3050 is still ahead and truncated=true is visible and persisted.
         verify(tc, times(0)).triggerRunAll(anyString(), anyInt(), anyBoolean());
         assertThat(commands.pollStatuses().get(0).truncated()).isTrue();
 
@@ -213,36 +281,110 @@ class PrCommandPollDiagnosticsAndCursorTest {
     }
 
     @Test
-    void midPollFailurePreservesCursorWithoutUpdatingLastSuccessIsolatesOtherReposAndRecovers() {
+    void initialPollFailurePreservesCursorWithoutUpdatingLastSuccessIsolatesOtherReposAndRecovers() {
         long t1 = BASE_TIME + 10_000L;
         commentsByRepo.put(MAIN_REPO, List.of(
             new SimComment(1L, MAIN_REPO, PR, "/run-all", "AliceGh", 101L, t1, t1)));
-        // Fail apache/ignite on its very first HTTP call while python thin client succeeds.
         failMainAtCall.set(1);
 
         now.set(BASE_TIME + 30_000L);
+        commands.poll();
+
+        PrCommands.RepoPoll mainFirst = commands.pollStatuses().stream()
+            .filter(p -> p.repo().equals(MAIN_REPO)).findFirst().orElseThrow();
+        PrCommands.RepoPoll pyFirst = commands.pollStatuses().stream()
+            .filter(p -> p.repo().equals(PYTHON_REPO)).findFirst().orElseThrow();
+        assertThat(mainFirst.failed()).isTrue();
+        assertThat(mainFirst.lastSuccessAt()).isZero();
+        assertThat(pyFirst.failed()).isFalse();
+        assertThat(pyFirst.lastSuccessAt()).isEqualTo(now.get());
+        verify(tc, times(0)).triggerRunAll(anyString(), anyInt(), anyBoolean());
+
+        failMainAtCall.set(-1);
+        now.set(BASE_TIME + 90_000L);
+        commands.poll();
+        verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
+    }
+
+    @Test
+    void midPollFailureOnSecondSlicePreservesFirstSliceCursorIsolatesOtherReposAndRecovers() {
+        List<SimComment> list = new ArrayList<>();
+        for (long id = 1; id <= 1150; id++) {
+            long ts = BASE_TIME + (id / 20) * 1000L;
+            boolean cmd1 = id == 50L;
+            boolean cmd2 = id == 1150L;
+            int targetPr = cmd2 ? PR + 1 : PR;
+            list.add(new SimComment(id, MAIN_REPO, targetPr, (cmd1 || cmd2) ? "/run-all" : "c " + id,
+                (cmd1 || cmd2) ? "AliceGh" : "reviewer", (cmd1 || cmd2) ? 101L : 202L, ts, ts));
+        }
+        commentsByRepo.put(MAIN_REPO, list);
+        // Slice 1 reads 10 pages (calls 1..10); fail mid-Slice 2 on HTTP call #12 (page 2 of Slice 2)!
+        failMainAtCall.set(12);
+
+        now.set(BASE_TIME + 120_000L);
         commands.poll();
 
         List<PrCommands.RepoPoll> firstPass = commands.pollStatuses();
         PrCommands.RepoPoll mainFirst = firstPass.stream().filter(p -> p.repo().equals(MAIN_REPO)).findFirst().orElseThrow();
         PrCommands.RepoPoll pyFirst = firstPass.stream().filter(p -> p.repo().equals(PYTHON_REPO)).findFirst().orElseThrow();
 
+        // Slice 1's command #50 ran once, Slice 2 failed mid-way so lastSuccessAt stayed 0 and truncated=true,
+        // while Python thin client still polled and succeeded in the same pass!
+        verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
+        verify(tc, times(0)).triggerRunAll("tc-tok", PR + 1, false);
         assertThat(mainFirst.failed()).isTrue();
+        assertThat(mainFirst.truncated()).isTrue();
         assertThat(mainFirst.lastSuccessAt()).isZero();
         assertThat(mainFirst.lastFailureAt()).isEqualTo(now.get());
         assertThat(pyFirst.failed()).isFalse();
         assertThat(pyFirst.lastSuccessAt()).isEqualTo(now.get());
-        verify(tc, times(0)).triggerRunAll(anyString(), anyInt(), anyBoolean());
 
-        // Next poll recovers apache/ignite from the preserved cursor and runs comment #1.
+        // Next poll resumes right at Slice 2 without re-running #50 and executes #1150 once.
         failMainAtCall.set(-1);
-        now.set(BASE_TIME + 90_000L);
+        now.set(BASE_TIME + 180_000L);
         commands.poll();
 
         PrCommands.RepoPoll mainSecond = commands.pollStatuses().stream()
             .filter(p -> p.repo().equals(MAIN_REPO)).findFirst().orElseThrow();
         assertThat(mainSecond.failed()).isFalse();
+        assertThat(mainSecond.truncated()).isFalse();
         assertThat(mainSecond.lastSuccessAt()).isEqualTo(now.get());
+        verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
+        verify(tc, times(1)).triggerRunAll("tc-tok", PR + 1, false);
+    }
+
+    @Test
+    void slowFirstRepoPollTimestampsSecondRepoWithLiveClockAndKeepsPreRequestReadCursor() {
+        List<SimComment> list = new CopyOnWriteArrayList<>();
+        commentsByRepo.put(MAIN_REPO, list);
+
+        long startAt = BASE_TIME + 60_000L;
+        now.set(startAt);
+        // Main repo's HTTP read stalls for 6 minutes, and a comment arrives at startAt + 1m (after the snapshot
+        // GitHub served for startAt, and >3m before the 6m-delayed response finishes!).
+        afterFirstMainCommentPage = () -> {
+            list.add(new SimComment(701L, MAIN_REPO, PR, "/run-all", "AliceGh", 101L,
+                startAt + 60_000L, startAt + 60_000L));
+            now.addAndGet(6 * 60_000L);
+        };
+
+        commands.poll();
+
+        long afterSlowPoll = startAt + 6 * 60_000L;
+        PrCommands.RepoPoll mainFirst = commands.pollStatuses().stream()
+            .filter(p -> p.repo().equals(MAIN_REPO)).findFirst().orElseThrow();
+        PrCommands.RepoPoll pyFirst = commands.pollStatuses().stream()
+            .filter(p -> p.repo().equals(PYTHON_REPO)).findFirst().orElseThrow();
+
+        // Both lastSuccessAt timestamps reflect the real completion moment (afterSlowPoll), so Python is NOT stale!
+        assertThat(mainFirst.lastSuccessAt()).isEqualTo(afterSlowPoll);
+        assertThat(pyFirst.lastSuccessAt()).isEqualTo(afterSlowPoll);
+        assertThat(pyFirst.stale()).isFalse();
+
+        // On the next poll, because main's read cursor stayed at sliceStartedAt (startAt, not afterSlowPoll),
+        // comment #701 posted at startAt + 1m is NOT missed!
+        now.addAndGet(30_000L);
+        commands.poll();
         verify(tc, times(1)).triggerRunAll("tc-tok", PR, false);
     }
 
@@ -254,9 +396,7 @@ class PrCommandPollDiagnosticsAndCursorTest {
         long recentSec = BASE_TIME + 20_000L;
         for (long id = 1; id <= 1000; id++)
             list.add(new SimComment(id, MAIN_REPO, PR, "noise " + id, "reviewer", 202L, recentSec, recentSec));
-        // #1001 was created > 1h ago (even if updatedAt matches recentSec or olderThanHour): must NOT execute!
         list.add(new SimComment(1001L, MAIN_REPO, 13801, "/run-all", "AliceGh", 101L, olderThanHour, recentSec));
-        // #1002 is fresh: MUST execute!
         list.add(new SimComment(1002L, MAIN_REPO, PR, "/run-all", "AliceGh", 101L, recentSec, recentSec));
         commentsByRepo.put(MAIN_REPO, list);
 
@@ -268,24 +408,39 @@ class PrCommandPollDiagnosticsAndCursorTest {
     }
 
     @Test
-    void disabledPollAndDeferredOutboxReportDiagnosticsWithoutLeakingLoginsOrCommentBodies() throws Exception {
-        deferAppWrites.set(true);
+    void disabledPollAndSplitReactionReplyOutboxReportDiagnosticsWithoutLeakingLoginsOrCommentBodies()
+        throws Exception {
+        // First defer ONLY reactions (comments succeed) so only 😕 waits in the outbox: pendingReactions=1, pendingReplies=0.
+        deferReactionsOnly.set(true);
         long t1 = BASE_TIME + 10_000L;
-        // Unlinked stranger triggers an outbox reaction + explanation reply on PR 13800, deferred by HTTP 503.
-        commentsByRepo.put(MAIN_REPO, List.of(
-            new SimComment(501L, MAIN_REPO, PR, "/run-all secret-body-marker", "SecretLoginXyz", 999L, t1, t1)));
+        commentsByRepo.put(MAIN_REPO, new CopyOnWriteArrayList<>(List.of(
+            new SimComment(501L, MAIN_REPO, PR, "/run-all secret-body-marker", "SecretLoginXyz", 999L, t1, t1))));
 
         now.set(BASE_TIME + 30_000L);
         commands.poll();
 
-        PrCommands.RepoPoll activeWithOutbox = commands.pollStatuses().get(0);
-        assertThat(activeWithOutbox.disabled()).isFalse();
-        assertThat(activeWithOutbox.pendingReplies()).isGreaterThanOrEqualTo(1);
-        assertThat(activeWithOutbox.oldestPendingAt()).isEqualTo(now.get());
+        PrCommands.RepoPoll reactionOnly = commands.pollStatuses().get(0);
+        assertThat(reactionOnly.disabled()).isFalse();
+        assertThat(reactionOnly.pendingReactions()).isEqualTo(1);
+        assertThat(reactionOnly.pendingReplies()).isZero();
+        assertThat(reactionOnly.oldestPendingAt()).isEqualTo(now.get());
+
+        // Next defer both comments and reactions on another PR: now pendingReplies=1 and pendingReactions>=2.
+        deferReactionsOnly.set(false);
+        deferAppWrites.set(true);
+        commentsByRepo.get(MAIN_REPO).add(
+            new SimComment(502L, MAIN_REPO, PR + 1, "/run-all another-secret", "SecretLoginXyz", 999L,
+                t1 + 30_000L, t1 + 30_000L));
+        now.set(BASE_TIME + 90_000L);
+        commands.poll();
+
+        PrCommands.RepoPoll bothQueued = commands.pollStatuses().get(0);
+        assertThat(bothQueued.pendingReplies()).isEqualTo(1);
+        assertThat(bothQueued.pendingReactions()).isGreaterThanOrEqualTo(2);
 
         String json = mapper.writeValueAsString(commands.pollStatuses());
-        assertThat(json)
-            .doesNotContain("SecretLoginXyz", "secretloginxyz", "AliceGh", "alice-tc", "secret-body-marker");
+        assertThat(json).doesNotContain(
+            "SecretLoginXyz", "secretloginxyz", "AliceGh", "alice-tc", "secret-body-marker", "another-secret");
 
         ReflectionTestUtils.setField(commands, "automation", false);
         assertThat(commands.pollStatuses()).allMatch(PrCommands.RepoPoll::disabled);
@@ -299,8 +454,9 @@ class PrCommandPollDiagnosticsAndCursorTest {
         if ("GET".equals(method) && path.endsWith("/issues/comments")) {
             String repo = path.substring("/repos/".length(), path.length() - "/issues/comments".length());
             commentQueries.add(repo + "?" + rawQuery);
+            int call = 0;
             if (MAIN_REPO.equals(repo)) {
-                int call = mainCommentCalls.incrementAndGet();
+                call = mainCommentCalls.incrementAndGet();
                 if (failMainAtCall.get() == call) {
                     respond(ex, 502, "{\"message\":\"Bad Gateway\"}");
                     return;
@@ -309,8 +465,9 @@ class PrCommandPollDiagnosticsAndCursorTest {
             long sinceMs = Instant.parse(queryParam(rawQuery, "since")).toEpochMilli();
             int page = Integer.parseInt(queryParam(rawQuery, "page"));
             int perPage = Integer.parseInt(queryParam(rawQuery, "per_page"));
+            boolean strict = strictAfterSince.get();
             List<SimComment> matching = commentsByRepo.getOrDefault(repo, List.of()).stream()
-                .filter(c -> c.updatedMs() >= sinceMs)
+                .filter(c -> strict ? c.updatedMs() > sinceMs : c.updatedMs() >= sinceMs)
                 .toList();
             int from = (page - 1) * perPage;
             int to = Math.min(matching.size(), from + perPage);
@@ -318,6 +475,11 @@ class PrCommandPollDiagnosticsAndCursorTest {
             String body = slice.stream().map(PrCommandPollDiagnosticsAndCursorTest::commentJson)
                 .collect(Collectors.joining(",", "[", "]"));
             respond(ex, 200, body);
+            if (MAIN_REPO.equals(repo) && call == 1 && afterFirstMainCommentPage != null) {
+                Runnable hook = afterFirstMainCommentPage;
+                afterFirstMainCommentPage = null;
+                hook.run();
+            }
             return;
         }
         if ("GET".equals(method) && path.matches("/repos/[^/]+/[^/]+/pulls/\\d+")) {
@@ -326,7 +488,8 @@ class PrCommandPollDiagnosticsAndCursorTest {
             return;
         }
         if ("POST".equals(method) && (path.contains("/comments") || path.contains("/reactions"))) {
-            if (deferAppWrites.get()) {
+            boolean isReaction = path.contains("/reactions");
+            if (deferAppWrites.get() || (isReaction && deferReactionsOnly.get())) {
                 respond(ex, 503, "{\"message\":\"Service Unavailable\"}");
                 return;
             }

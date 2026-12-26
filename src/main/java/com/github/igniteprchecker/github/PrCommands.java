@@ -118,14 +118,14 @@ public class PrCommands implements SnapshotCache {
     /** How long after the start the first poll is due. */
     public static final long FIRST_POLL_MS = 30_000;
 
+    /** Silence longer than this on an active repository marks its poll stale (shared with ServiceHealth). */
+    public static final long POLL_STALE_MS = 5 * 60_000L;
+
     /** At most this many 10-page slices run for one repository in a single minute pass before yielding to the next. */
     private static final int MAX_POLL_SLICES = 3;
 
     /** Page step within the exact same second (1-page overlap absorbs concurrent edits/deletions in that second). */
     private static final int SAME_SECOND_PAGE_STEP = GithubClient.COMMENT_PAGES - 1;
-
-    /** Guard against unbounded pagination if thousands of comments share a single second. */
-    private static final int MAX_SAME_SECOND_START_PAGE = 55;
 
     private final ObjectMapper mapper;
     private final GithubClient github;
@@ -259,14 +259,15 @@ public class PrCommands implements SnapshotCache {
             return;
         }
 
-        pollRepository(null, now);
+        pollRepository(null);
         if (clientRuns != null)
             for (ClientSpec spec : clientProjects.all())
-                pollRepository(spec.repo(), now);
+                pollRepository(spec.repo());
 
-        handled.values().removeIf(t -> t < now - HANDLED_MEMORY_MS);
-        hinted.values().removeIf(t -> t < now - HANDLED_MEMORY_MS);
-        explained.values().removeIf(t -> t < now - EXPLAINED_MEMORY_MS);
+        long cleanupNow = clock.getAsLong();
+        handled.values().removeIf(t -> t < cleanupNow - HANDLED_MEMORY_MS);
+        hinted.values().removeIf(t -> t < cleanupNow - HANDLED_MEMORY_MS);
+        explained.values().removeIf(t -> t < cleanupNow - EXPLAINED_MEMORY_MS);
     }
 
     private void markPollInactive(long now) {
@@ -304,33 +305,39 @@ public class PrCommands implements SnapshotCache {
      * 1,000 comments share it), so comments beyond page 10 are read instead of skipped. A failure in one repository
      * leaves its last committed cursor and {@code lastSuccessAt} untouched while other repositories still poll.
      */
-    private void pollRepository(String clientRepo, long now) {
+    private void pollRepository(String clientRepo) {
         String repoLabel = clientRepo == null ? mainRepoName() : clientRepo;
         RepoPollState state = clientRepo == null ? mainPoll : clientPoll(clientRepo);
         for (int slice = 0; slice < MAX_POLL_SLICES; slice++) {
-            long rawCursor = clientRepo == null ? sinceMs : clientSinceMs.getOrDefault(clientRepo, now);
+            long sliceStartedAt = clock.getAsLong();
+            long rawCursor = clientRepo == null ? sinceMs : clientSinceMs.getOrDefault(clientRepo, sliceStartedAt);
             boolean catchingUp = state.truncated || slice > 0;
-            long querySecMs = catchingUp ? catchUpSecMs(rawCursor, now) : steadySecMs(rawCursor, now);
+            long querySecMs = catchingUp ? catchUpSecMs(rawCursor, sliceStartedAt)
+                : steadySecMs(rawCursor, sliceStartedAt);
             long rawCursorSecMs = Instant.ofEpochMilli(rawCursor).truncatedTo(ChronoUnit.SECONDS).toEpochMilli();
             if (catchingUp && querySecMs > rawCursorSecMs) {
                 state.sameSecondNextPage = 1;
+                state.stepBackSince = false;
                 state.seenIdsAtCursorSec.clear();
             }
-            String sinceIso = Instant.ofEpochMilli(querySecMs).toString();
             int startPage = catchingUp ? Math.max(1, state.sameSecondNextPage) : 1;
+            long requestSecMs = catchingUp && state.stepBackSince && querySecMs >= 1_000L
+                ? querySecMs - 1_000L : querySecMs;
+            String sinceIso = Instant.ofEpochMilli(requestSecMs).toString();
             List<GithubClient.IssueComment> batch;
             try {
-                if (startPage == 1) {
-                    batch = clientRepo == null
-                        ? github.recentIssueComments(sinceIso)
-                        : github.recentIssueComments(clientRepo, sinceIso);
+                batch = fetchCommentSlice(clientRepo, repoLabel, sinceIso, startPage);
+                if (catchingUp && startPage == 1 && !state.stepBackSince && !state.seenIdsAtCursorSec.isEmpty()
+                    && !containsAnyId(batch, state.seenIdsAtCursorSec) && querySecMs >= 1_000L) {
+                    // Boundary IDs from the previous slice were absent (deleted or strict-`>` `since`): step back 1 s.
+                    state.stepBackSince = true;
+                    sinceIso = Instant.ofEpochMilli(querySecMs - 1_000L).toString();
+                    batch = fetchCommentSlice(clientRepo, repoLabel, sinceIso, 1);
                 }
-                else
-                    batch = github.recentIssueComments(repoLabel, sinceIso, startPage, GithubClient.COMMENT_PAGES);
             }
             catch (Throwable e) {
                 state.failed = true;
-                state.lastFailureAt = now;
+                state.lastFailureAt = clock.getAsLong();
                 if (clientRepo == null) {
                     log.warn("PR command poll failed, comments since {} (page {}) are read again next time: {}",
                         sinceIso, startPage, e.toString());
@@ -343,11 +350,13 @@ public class PrCommands implements SnapshotCache {
                 return;
             }
 
-            if (startPage > 1 && batch.isEmpty()) {
+            if (startPage > 1 && (batch.isEmpty()
+                || (!state.seenIdsAtCursorSec.isEmpty() && !containsAnyId(batch, state.seenIdsAtCursorSec)))) {
                 state.sameSecondNextPage = 1;
                 continue;
             }
 
+            Set<Long> seenInSlice = new java.util.HashSet<>();
             long maxSecMs = -1L;
             Set<Long> idsAtMaxSec = new java.util.HashSet<>();
             for (GithubClient.IssueComment c : batch) {
@@ -360,15 +369,15 @@ public class PrCommands implements SnapshotCache {
                 else if (cSecMs >= 0 && cSecMs == maxSecMs)
                     idsAtMaxSec.add(c.id());
 
-                if (!catchingUp || !state.seenIdsAtCursorSec.contains(c.id()))
+                if (seenInSlice.add(c.id()) && (!catchingUp || !state.seenIdsAtCursorSec.contains(c.id())))
                     handleOne(c, clientRepo);
             }
 
             if (batch.size() < GithubClient.COMMENT_BATCH_LIMIT) {
-                setCursor(clientRepo, Math.max(now, maxSecMs));
+                setCursor(clientRepo, Math.max(sliceStartedAt, maxSecMs));
                 state.clearCatchUp();
                 state.failed = false;
-                state.lastSuccessAt = now;
+                state.lastSuccessAt = clock.getAsLong();
 
                 return;
             }
@@ -377,33 +386,41 @@ public class PrCommands implements SnapshotCache {
             if (maxSecMs > querySecMs) {
                 setCursor(clientRepo, maxSecMs);
                 state.sameSecondNextPage = 1;
+                state.stepBackSince = false;
                 state.seenIdsAtCursorSec.clear();
                 state.seenIdsAtCursorSec.addAll(idsAtMaxSec);
             }
             else if (maxSecMs == querySecMs) {
                 setCursor(clientRepo, querySecMs);
                 state.seenIdsAtCursorSec.addAll(idsAtMaxSec);
-                int nextStartPage = startPage + SAME_SECOND_PAGE_STEP;
-                if (nextStartPage <= MAX_SAME_SECOND_START_PAGE)
-                    state.sameSecondNextPage = nextStartPage;
-                else {
-                    long stepped = Math.min(now, querySecMs + 1_000L);
-                    log.warn("more than {} pages of comments in {} share timestamp {}: stepping cursor by 1s",
-                        MAX_SAME_SECOND_START_PAGE + GithubClient.COMMENT_PAGES - 1, repoLabel, sinceIso);
-                    setCursor(clientRepo, stepped);
-                    state.sameSecondNextPage = 1;
-                    state.seenIdsAtCursorSec.clear();
-                }
+                state.sameSecondNextPage = startPage + SAME_SECOND_PAGE_STEP;
             }
             else {
-                setCursor(clientRepo, Math.min(now, querySecMs + 1_000L));
-                state.sameSecondNextPage = 1;
-                state.seenIdsAtCursorSec.clear();
+                state.seenIdsAtCursorSec.addAll(seenInSlice);
+                state.sameSecondNextPage = startPage + SAME_SECOND_PAGE_STEP;
             }
         }
 
         state.failed = false;
-        state.lastSuccessAt = now;
+        state.lastSuccessAt = clock.getAsLong();
+    }
+
+    private List<GithubClient.IssueComment> fetchCommentSlice(String clientRepo, String repoLabel, String sinceIso,
+        int startPage) {
+        if (startPage == 1) {
+            return clientRepo == null
+                ? github.recentIssueComments(sinceIso)
+                : github.recentIssueComments(clientRepo, sinceIso);
+        }
+        return github.recentIssueComments(repoLabel, sinceIso, startPage, GithubClient.COMMENT_PAGES);
+    }
+
+    private static boolean containsAnyId(List<GithubClient.IssueComment> batch, Set<Long> ids) {
+        for (GithubClient.IssueComment c : batch) {
+            if (ids.contains(c.id()))
+                return true;
+        }
+        return false;
     }
 
     /** Steady-state window start: {@link #OVERLAP_MS} before the last poll that worked, an hour back at most. */
@@ -2533,41 +2550,50 @@ public class PrCommands implements SnapshotCache {
     }
 
     /**
-     * Public, PII-free diagnostic state of PR command polling and pending outbox replies per repository: whether
-     * polling is disabled, when reading comments last succeeded or failed, whether the last pass failed or hit the
-     * 10-page cap, and how many replies wait in the outbox with the age of the oldest one.
+     * Public, PII-free diagnostic state of PR command polling and pending outbox writes per repository: whether
+     * polling is disabled or stale, when reading comments last succeeded or failed, whether the last pass failed or
+     * hit the 10-page cap, and how many replies and reactions wait in the outbox with the age of the oldest one.
      */
     public List<RepoPoll> pollStatuses() {
+        long now = clock.getAsLong();
         boolean disabled = !automation || !github.writes() || !standing.anyGhEnrolled();
         java.util.ArrayList<RepoPoll> out = new java.util.ArrayList<>();
-        out.add(repoPollOf(mainRepoName(), null, mainPoll, disabled));
+        out.add(repoPollOf(mainRepoName(), null, mainPoll, disabled, now));
         for (ClientSpec spec : clientProjects())
-            out.add(repoPollOf(spec.repo(), spec.repo(), clientPoll(spec.repo()), disabled));
+            out.add(repoPollOf(spec.repo(), spec.repo(), clientPoll(spec.repo()), disabled, now));
 
         return List.copyOf(out);
     }
 
-    private RepoPoll repoPollOf(String repoName, String clientRepo, RepoPollState state, boolean disabled) {
-        int pending = 0;
+    private RepoPoll repoPollOf(String repoName, String clientRepo, RepoPollState state, boolean disabled, long now) {
+        int pendingReplies = 0;
+        int pendingReactions = 0;
         long oldest = 0;
         for (Reply r : outbox.values()) {
             if (Objects.equals(clientRepo, r.repo())) {
-                pending++;
+                if (r.reaction() != null)
+                    pendingReactions++;
+                else
+                    pendingReplies++;
                 if (r.since() > 0 && (oldest == 0 || r.since() < oldest))
                     oldest = r.since();
             }
         }
+        long baseline = Math.max(state.lastSuccessAt, state.enabledSince);
+        boolean stale = !disabled && baseline > 0 && now - baseline > POLL_STALE_MS;
 
-        return new RepoPoll(repoName, disabled, state.lastSuccessAt, state.lastFailureAt,
-            !disabled && state.failed, !disabled && state.truncated, pending, oldest, state.enabledSince);
+        return new RepoPoll(repoName, disabled, stale, state.lastSuccessAt, state.lastFailureAt,
+            !disabled && state.failed, !disabled && state.truncated,
+            pendingReplies, pendingReactions, oldest, state.enabledSince);
     }
 
-    public record RepoPoll(String repo, boolean disabled, long lastSuccessAt, long lastFailureAt,
-        boolean failed, boolean truncated, int pendingReplies, long oldestPendingAt,
+    public record RepoPoll(String repo, boolean disabled, boolean stale, long lastSuccessAt, long lastFailureAt,
+        boolean failed, boolean truncated, int pendingReplies, int pendingReactions, long oldestPendingAt,
         @com.fasterxml.jackson.annotation.JsonIgnore long enabledSince) {
-        public RepoPoll(String repo, boolean disabled, long lastSuccessAt, long lastFailureAt,
-            boolean failed, boolean truncated, int pendingReplies, long oldestPendingAt) {
-            this(repo, disabled, lastSuccessAt, lastFailureAt, failed, truncated, pendingReplies, oldestPendingAt, 0);
+        public RepoPoll(String repo, boolean disabled, boolean stale, long lastSuccessAt, long lastFailureAt,
+            boolean failed, boolean truncated, int pendingReplies, int pendingReactions, long oldestPendingAt) {
+            this(repo, disabled, stale, lastSuccessAt, lastFailureAt, failed, truncated,
+                pendingReplies, pendingReactions, oldestPendingAt, 0);
         }
     }
 
@@ -2577,12 +2603,14 @@ public class PrCommands implements SnapshotCache {
         volatile boolean failed;
         volatile boolean truncated;
         volatile int sameSecondNextPage = 1;
+        volatile boolean stepBackSince;
         volatile long enabledSince;
         final Set<Long> seenIdsAtCursorSec = ConcurrentHashMap.newKeySet();
 
         void clearCatchUp() {
             truncated = false;
             sameSecondNextPage = 1;
+            stepBackSince = false;
             seenIdsAtCursorSec.clear();
         }
 
