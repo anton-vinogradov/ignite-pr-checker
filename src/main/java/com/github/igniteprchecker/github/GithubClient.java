@@ -1309,37 +1309,211 @@ public class GithubClient implements SnapshotCache {
 
     /** The same in {@code repo}, such as the Python thin client's. */
     public java.util.List<IssueComment> recentIssueComments(String repo, String sinceIso) {
-        java.util.List<IssueComment> out = new java.util.ArrayList<>();
-        for (int page = 1; page <= COMMENT_PAGES; page++) {
-            URI uri = URI.create(props.apiUrl() + "/repos/" + repo + "/issues/comments?since="
-                + sinceIso + "&sort=updated&direction=asc&per_page=" + COMMENT_PAGE_SIZE + "&page=" + page);
+        return recentIssueComments(repo, sinceIso, 1, COMMENT_PAGES);
+    }
 
-            RestClient.RequestHeadersSpec<?> req = http.get()
-                .uri(uri)
-                .header("Accept", "application/vnd.github+json");
+    /**
+     * Reads up to {@code maxPages} pages of issue/PR comments in {@code repo} updated since {@code sinceIso},
+     * starting at 1-based page {@code startPage}. When a full page advances to a later {@code updated_at} second, the
+     * next request re-anchors {@code since} to that boundary second (stepping back 1 s if the boundary IDs are absent,
+     * covering concurrent deletions or strict-{@code >} {@code since} implementations). Within a dense single second
+     * ({@code page >= 2} on the same {@code since}), the previous full page's bounds are re-checked before accepting
+     * the next page so deleting an earlier comment cannot silently shift an unread command past the page boundary.
+     */
+    public java.util.List<IssueComment> recentIssueComments(String repo, String sinceIso, int startPage, int maxPages) {
+        if (startPage < 1 || maxPages < 1)
+            throw new IllegalArgumentException("startPage and maxPages must be positive");
 
-            if (props.token() != null && !props.token().isBlank())
-                req = req.header("Authorization", "Bearer " + props.token());
+        java.util.List<IssueComment> rawOut = new java.util.ArrayList<>();
+        java.util.List<IssueComment> uniqueOut = new java.util.ArrayList<>();
+        java.util.Set<Long> seenIds = new java.util.HashSet<>();
 
-            RestClient.RequestHeadersSpec<?> r = req;
-            IssueComment[] comments = recorded("comments", () -> r.retrieve().body(IssueComment[].class));
+        String curSince = sinceIso;
+        long curSinceSec = parseEpochSecMs(sinceIso);
+        long prevSinceSec = Long.MIN_VALUE;
+        int prevPage = 1;
+        long prevFirstId = -1L;
+        long prevLastId = -1L;
+        long noReanchorAtSec = Long.MIN_VALUE;
+        int curPage = startPage;
+        java.util.Set<Long> expectedAnchors = java.util.Set.of();
+        boolean steppedBack = false;
+        boolean moreRemain = false;
+
+        int prevFullPageOnSameSince = 0;
+        long prevPageFirstId = -1L;
+        long prevPageLastId = -1L;
+        int continuityRetries = 0;
+
+        int pagesRead = 0;
+        while (pagesRead < maxPages) {
+            IssueComment[] comments = fetchIssueCommentPage(repo, curSince, curPage);
             if (comments == null)
                 break;
 
-            out.addAll(java.util.List.of(comments));
-            if (comments.length < COMMENT_PAGE_SIZE)
+            if (!expectedAnchors.isEmpty() && !steppedBack) {
+                boolean anchorFound = false;
+                for (IssueComment c : comments) {
+                    if (expectedAnchors.contains(c.id())) {
+                        anchorFound = true;
+                        break;
+                    }
+                }
+                if (!anchorFound && curSinceSec > 0 && curSinceSec - 1_000L >= prevSinceSec) {
+                    noReanchorAtSec = curSinceSec;
+                    if (curSinceSec - 1_000L == prevSinceSec) {
+                        curSinceSec = prevSinceSec;
+                        curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
+                        curPage = prevPage + 1;
+                        prevFullPageOnSameSince = prevPage;
+                        prevPageFirstId = prevFirstId;
+                        prevPageLastId = prevLastId;
+                    }
+                    else {
+                        curSinceSec -= 1_000L;
+                        curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
+                        curPage = 1;
+                        prevFullPageOnSameSince = 0;
+                    }
+                    expectedAnchors = java.util.Set.of();
+                    steppedBack = true;
+                    continue;
+                }
+            }
+            expectedAnchors = java.util.Set.of();
+            steppedBack = false;
+
+            if (prevFullPageOnSameSince == curPage - 1 && curPage >= 2
+                && continuityRetries < MAX_CONTINUITY_RETRIES) {
+                IssueComment[] recheck = fetchIssueCommentPage(repo, curSince, curPage - 1);
+                if (recheck != null) {
+                    boolean bridged = recheck.length > 0 && seenIds.contains(recheck[0].id());
+                    for (IssueComment rc : recheck) {
+                        if (seenIds.add(rc.id())) {
+                            uniqueOut.add(rc);
+                            rawOut.add(rc);
+                        }
+                    }
+                    boolean intact = recheck.length == COMMENT_PAGE_SIZE
+                        && recheck[0].id() == prevPageFirstId
+                        && recheck[COMMENT_PAGE_SIZE - 1].id() == prevPageLastId;
+                    if (!intact) {
+                        continuityRetries++;
+                        if (recheck.length < COMMENT_PAGE_SIZE) {
+                            if (curPage - 1 == 1) {
+                                moreRemain = false;
+                                break;
+                            }
+                            curPage = 1;
+                            prevFullPageOnSameSince = 0;
+                            continue;
+                        }
+                        if (curPage - 1 == 1 || bridged) {
+                            prevPageFirstId = recheck[0].id();
+                            prevPageLastId = recheck[COMMENT_PAGE_SIZE - 1].id();
+                            prevFullPageOnSameSince = curPage - 1;
+                            continue;
+                        }
+                        curPage = 1;
+                        prevFullPageOnSameSince = 0;
+                        continue;
+                    }
+                }
+            }
+
+            pagesRead++;
+            for (IssueComment c : comments) {
+                rawOut.add(c);
+                if (seenIds.add(c.id()))
+                    uniqueOut.add(c);
+            }
+
+            if (comments.length < COMMENT_PAGE_SIZE) {
+                moreRemain = false;
                 break;
-            if (page == COMMENT_PAGES)
-                log.warn("more than {} comments updated since {}: the rest are not read", out.size(), sinceIso);
+            }
+            if (pagesRead == maxPages) {
+                moreRemain = true;
+                log.warn("read {} comments of {} updated since {} (last query since={}, page={}): more remain",
+                    uniqueOut.size(), repo, sinceIso, curSince, curPage);
+                break;
+            }
+
+            long pageMaxSec = -1L;
+            java.util.Set<Long> anchorsAtMax = new java.util.HashSet<>();
+            for (IssueComment c : comments) {
+                long sec = commentEpochSecMs(c);
+                if (sec > pageMaxSec) {
+                    pageMaxSec = sec;
+                    anchorsAtMax.clear();
+                    anchorsAtMax.add(c.id());
+                }
+                else if (sec >= 0 && sec == pageMaxSec)
+                    anchorsAtMax.add(c.id());
+            }
+
+            long reanchorThreshold = Math.max(curSinceSec, noReanchorAtSec);
+            if (curSinceSec >= 0 && pageMaxSec > reanchorThreshold) {
+                prevSinceSec = curSinceSec;
+                prevPage = curPage;
+                prevFirstId = comments[0].id();
+                prevLastId = comments[COMMENT_PAGE_SIZE - 1].id();
+                curSinceSec = pageMaxSec;
+                curSince = java.time.Instant.ofEpochMilli(curSinceSec).toString();
+                curPage = 1;
+                expectedAnchors = anchorsAtMax;
+                prevFullPageOnSameSince = 0;
+            }
+            else {
+                prevFullPageOnSameSince = curPage;
+                prevPageFirstId = comments[0].id();
+                prevPageLastId = comments[COMMENT_PAGE_SIZE - 1].id();
+                curPage++;
+            }
         }
 
-        return out;
+        return moreRemain ? rawOut : uniqueOut;
     }
 
-    private static final int COMMENT_PAGE_SIZE = 100;
+    private IssueComment[] fetchIssueCommentPage(String repo, String sinceIso, int page) {
+        URI uri = URI.create(props.apiUrl() + "/repos/" + repo + "/issues/comments?since="
+            + sinceIso + "&sort=updated&direction=asc&per_page=" + COMMENT_PAGE_SIZE + "&page=" + page);
 
-    /** A minute of a busy repo is a few comments; ten full pages only follow a long outage. */
-    private static final int COMMENT_PAGES = 10;
+        RestClient.RequestHeadersSpec<?> req = http.get()
+            .uri(uri)
+            .header("Accept", "application/vnd.github+json");
+
+        if (props.token() != null && !props.token().isBlank())
+            req = req.header("Authorization", "Bearer " + props.token());
+
+        RestClient.RequestHeadersSpec<?> r = req;
+        return recorded("comments", () -> r.retrieve().body(IssueComment[].class));
+    }
+
+    private static final int MAX_CONTINUITY_RETRIES = 3;
+
+    private static long parseEpochSecMs(String iso) {
+        if (iso == null)
+            return -1L;
+        try {
+            return java.time.Instant.parse(iso).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toEpochMilli();
+        }
+        catch (java.time.format.DateTimeParseException e) {
+            return -1L;
+        }
+    }
+
+    private static long commentEpochSecMs(IssueComment c) {
+        return parseEpochSecMs(c.updatedAt() != null ? c.updatedAt() : c.createdAt());
+    }
+
+    public static final int COMMENT_PAGE_SIZE = 100;
+
+    /** A minute of a busy repo is a few comments; ten full pages per slice cap a single batch before cursor advance. */
+    public static final int COMMENT_PAGES = 10;
+
+    /** Comments in one full {@link #COMMENT_PAGES}-page slice. */
+    public static final int COMMENT_BATCH_LIMIT = COMMENT_PAGE_SIZE * COMMENT_PAGES;
 
     /**
      * One repo comment from the poll: {@code htmlUrl} tells a PR comment from a plain issue's. {@code updatedAt} is

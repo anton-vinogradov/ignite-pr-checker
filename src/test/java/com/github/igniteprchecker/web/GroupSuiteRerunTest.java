@@ -1050,10 +1050,7 @@ class GroupSuiteRerunTest {
     }
 
     @Test
-    void gateway504AndPreQueueGetFailurePreserveConfirmedSuitesMark5xxUnconfirmedAndAvoidCrossAttemptBelowTop()
-        throws Exception {
-        // 1) TeamCity returning 504 on POST /app/rest/buildQueue becomes unconfirmed (not rejected),
-        //    and a pre-queue GET failure on Index marks Index not_sent while keeping Cache #777 queued.
+    void teamCity504OnBuildQueuePostMarksSuiteUnconfirmedWhilePreservingEarlierQueuedSuite() throws Exception {
         rules.put("Query", new SuiteRule("reject", 504));
         String tc504Json = mvc.perform(post("/api/rerun-suites")
                 .param("pr", String.valueOf(PR))
@@ -1066,10 +1063,10 @@ class GroupSuiteRerunTest {
         assertThat(tc504Node.at("/results/0/outcome").asText()).isEqualTo("queued");
         assertThat(tc504Node.at("/results/1/outcome").asText()).isEqualTo("unconfirmed");
         assertThat(tc504Node.at("/results/2/outcome").asText()).isEqualTo("not_sent");
+    }
 
-        rules.clear();
-        builds.clear();
-        buildQueueGetCalls.set(0);
+    @Test
+    void preQueueBuildQueueGetFailureMarksRemainingSuiteNotSentWhilePreservingEarlierQueuedSuite() throws Exception {
         failBuildQueueGetAfterCalls = 1; // Cache's GET succeeds, Spi's pre-POST GET fails with 503.
         String preQueueFailJson = mvc.perform(post("/api/rerun-suites")
                 .param("pr", String.valueOf(PR))
@@ -1082,8 +1079,10 @@ class GroupSuiteRerunTest {
         JsonNode preQueueNode = mapper.readTree(preQueueFailJson);
         assertThat(preQueueNode.at("/results/0/outcome").asText()).isEqualTo("queued");
         assertThat(preQueueNode.at("/results/1/outcome").asText()).isEqualTo("not_sent");
+    }
 
-        // 2) With top=true, a 403 refusal on attempt B must NOT claim alice's queued build from attempt A as belowTop.
+    @Test
+    void topRefusalDoesNotClaimAnotherTaggedAttemptQueuedBuildAsBelowTop() throws Exception {
         rules.put("Index", new SuiteRule("foreign_attempt_on_403", 403));
         String topRefusedJson = mvc.perform(post("/api/rerun-suites")
                 .param("pr", String.valueOf(PR))
@@ -1095,9 +1094,10 @@ class GroupSuiteRerunTest {
             .andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString(UTF_8);
         assertThat(mapper.readTree(topRefusedJson).at("/results/0/outcome").asText()).isEqualTo("rejected");
+    }
 
-        // 3) Browser receiving 504 JSON {error:'Gateway Timeout'} on initial POST saves the attempt as unconfirmed,
-        //    and pinned /check with headVerified=false preserves TeamCity facts while blocking confirmation until head is verified.
+    @Test
+    void browser504OnInitialPostSavesUnconfirmedStateAndPinnedUnverifiedHeadBlocksConfirm() throws Exception {
         JsonNode pageOut = PageScript.run("index.html", PageScript.SIGNED_IN + """
             let checks = 0;
             page.route('/api/rerun-suites', { status: 504, body: { error: 'Gateway Timeout' } }, 'POST');

@@ -300,6 +300,50 @@ function prCommandsCard(w) {
         '', title);
 }
 
+// Per-repository GitHub comment poll and outbox queue state, without exposing user logins or comment texts.
+function prCommandOutboxLabel(p) {
+    const rep = p.pendingReplies || 0, rea = p.pendingReactions || 0;
+    if (!rep && !rea) return '';
+    if (rep && !rea) return rep === 1 ? T('1 reply queued') : T`${rep} replies queued`;
+    if (!rep && rea) return rea === 1 ? T('1 reaction queued') : T`${rea} reactions queued`;
+    const repPart = rep === 1 ? T('1 reply') : T`${rep} replies`;
+    const reaPart = rea === 1 ? T('1 reaction') : T`${rea} reactions`;
+    return T`${repPart}, ${reaPart} queued`;
+}
+
+function prCommandPollRows(w) {
+    const polls = w.prCommandPolls || [];
+    if (!polls.length) return `<div class="muted">${T('not polled yet')}</div>`;
+    const now = Date.now();
+    return polls.map(p => {
+        const parts = [];
+        if (p.disabled) {
+            parts.push(`<span class="muted">${T('disabled')}</span>`);
+            if (p.lastSuccessAt) parts.push(T`last success ${agoShort(p.lastSuccessAt)}`);
+        } else {
+            const stale = Boolean(p.stale);
+            if (p.failed) {
+                parts.push(`<span class="${stale || !p.lastSuccessAt ? 'poll-bad' : 'poll-warn'}">${T('poll failed')}</span>`);
+                parts.push(p.lastSuccessAt ? T`last success ${agoShort(p.lastSuccessAt)}` : T('no successful poll yet'));
+            } else if (p.lastSuccessAt) {
+                parts.push(`<span class="${stale ? 'poll-bad' : 'poll-ok'}">${stale ? T('poll stale') : T('ok')}</span>`);
+                parts.push(T`last success ${agoShort(p.lastSuccessAt)}`);
+            } else {
+                parts.push(`<span class="muted">${passText(phrase('poll'), 0, w.prCommandsFirstPollAt)}</span>`);
+            }
+            if (p.truncated) parts.push(`<span class="poll-warn">${T('10-page cap hit — catching up')}</span>`);
+        }
+        const outbox = prCommandOutboxLabel(p);
+        if (outbox) {
+            const wait = p.oldestPendingAt > 0 ? T`${outbox} (oldest ${spanShort(now - p.oldestPendingAt)})` : outbox;
+            const late = p.oldestPendingAt > 0 && now - p.oldestPendingAt > 5 * 60000;
+            parts.push(late ? `<span class="poll-warn">${wait}</span>` : wait);
+        }
+        return `<div class="catrow"><span class="catname">${esc(p.repo)}</span>`
+            + `<span class="catval">${parts.join(' · ')}</span></div>`;
+    }).join('');
+}
+
 function renderGitProxy(proxy) {
     const engine = proxy.engine === 'caddy' ? 'Caddy' : esc(proxy.engine);
     $('proxyCards').innerHTML = card(T('Git proxy'), proxy.enabled ? T('On') : T('Off'),
@@ -465,6 +509,7 @@ function render(d) {
         + (total ? T` <span class="muted">· since app start: ${total}</span>` : '');
 
     renderCats($('tcCats'), tc.byCategory || {});
+    $('ghPollRepos').innerHTML = prCommandPollRows(w);
     renderCats($('ghCatsApp'), ghApp);
     renderCats($('ghCatsPat'), ghPat);
     renderCats($('jiraCats'), ji.byCategory || {});

@@ -963,6 +963,10 @@ There `/run-all` runs the client suite listed below.
   that the service rejects as the caller's mistake are listed in grey and never colour the dot.
 - The GitHub section shows the app account: whose `GITHUB_TOKEN` it is, or that GitHub refuses it, and then the health
   dot is red until a call under it works again. Calls under users' own tokens are counted apart from the app's.
+- **PR command poll by repository** in the GitHub section shows for each repository whether polling is disabled, when
+  its comment poll last succeeded, whether the last pass failed, whether it hit the 10-page comment cap and is catching
+  up, and how many replies and reactions wait in the outbox with the age of the oldest one. No user logins or comment
+  texts are exposed.
 - **Git proxy** shows whether Caddy's Git route is enabled and lists its configured public repositories.
   It reports no live request statistics or GitHub availability. Caddy controls HTTP routing;
   `GIT_PROXY_ENABLED` controls whether Ignite PR launches stay pinned to the chosen exact SHA.

@@ -37,10 +37,26 @@ class CommentPagesTest {
     void aFullPageIsFollowedByTheNext() {
         server.expect(requestTo(page(1))).andRespond(withSuccess(comments(1, 100), MediaType.APPLICATION_JSON));
         server.expect(requestTo(page(2))).andRespond(withSuccess(comments(101, 101), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(page(1))).andRespond(withSuccess(comments(1, 100), MediaType.APPLICATION_JSON));
 
         List<GithubClient.IssueComment> read = github.recentIssueComments(SINCE);
 
         assertThat(read).hasSize(101).last().extracting(GithubClient.IssueComment::id).isEqualTo(101L);
+        server.verify();
+    }
+
+    @Test
+    void aCommentDeletedFromPageOneBeforePageTwoIsReadDoesNotHideComment101() {
+        server.expect(requestTo(page(1))).andRespond(withSuccess(comments(1, 100), MediaType.APPLICATION_JSON));
+        // Comment 1 disappeared before page 2 was served, shifting comment 101 onto page 1 and leaving page 2 empty.
+        server.expect(requestTo(page(2))).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(page(1))).andRespond(withSuccess(comments(2, 101), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(page(2))).andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(page(1))).andRespond(withSuccess(comments(2, 101), MediaType.APPLICATION_JSON));
+
+        List<GithubClient.IssueComment> read = github.recentIssueComments(SINCE);
+
+        assertThat(read).extracting(GithubClient.IssueComment::id).contains(1L, 100L, 101L).hasSize(101);
         server.verify();
     }
 
