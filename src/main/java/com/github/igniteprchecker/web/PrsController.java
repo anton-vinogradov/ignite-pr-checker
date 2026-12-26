@@ -79,8 +79,13 @@ public class PrsController {
     private PrSummary listed(PrSummary p, boolean signedIn) {
         String triggeredBy = signedIn ? analyzer.triggeredBy(p.number()) : null;
         Caveats.Glance g = onTarget(p, analyzer.glance(p.number()));
-        if (g == null && published != null && published.supports("ignite"))
-            g = onTarget(p, publishedGlance(published, "ignite", p.number()));
+        Caveats.Glance pub = published != null && published.supports("ignite")
+            ? onTarget(p, publishedGlance(published, "ignite", p.number())) : null;
+        if (g == null)
+            g = pub;
+        else if (pub != null && !pub.covered() && g.covered()
+            && g.revision() != null && g.revision().equalsIgnoreCase(pub.revision()))
+            g = new Caveats.Glance(g.blockers(), g.watch(), false, g.revision(), g.targetBranch());
 
         return badge(p, triggeredBy, g, visas.runStep(p.number()).orElse(null));
     }

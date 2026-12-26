@@ -33,7 +33,7 @@ public final class AbandonedTestsCheck {
     static final String STEP = "Run abandoned tests checks";
 
     /** Why the check says nothing while its workflow run waits for a maintainer. */
-    static final String AWAITS_APPROVAL = "it waits for a maintainer to approve its workflow run";
+    public static final String AWAITS_APPROVAL = "it waits for a maintainer to approve its workflow run";
 
     /** The app of GitHub Actions' check suites. */
     private static final String GITHUB_ACTIONS = "github-actions";

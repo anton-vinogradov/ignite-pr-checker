@@ -2,6 +2,8 @@ package com.github.igniteprchecker.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -40,6 +42,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -124,7 +128,8 @@ class AbandonedTestsSurfacesTest {
             .contains(JOB_URL, "SslRenewalTest", "9a8b7c6");
         assertThat(guest.get("text").asText())
             .contains("No blockers found, 1 test class is in no test suite",
-                "1 test class is in no test suite, so CI never runs it: SslRenewalTest",
+                "1 test class is in no test suite: SslRenewalTest",
+                "Add it to a test suite or check whether it was excluded on purpose.",
                 "Next: add the test class to a suite or mark it @Ignore.");
         assertThat(guest.get("list").asText()).contains("pr-badge unproven").doesNotContain("pr-badge ok");
 
@@ -149,8 +154,8 @@ class AbandonedTestsSurfacesTest {
         assertThat(author.get("verdictText").asText()).isEqualTo("No blockers found — not proven clean");
         assertThat(author.get("verdictUnproven").asBoolean()).isTrue();
         assertThat(author.get("verdictLines").asText())
-            .contains("1 test class is in no test suite, so CI never runs it: SslRenewalTest")
-            .doesNotContain("new or changed");
+            .contains("1 test class is in no test suite: SslRenewalTest")
+            .doesNotContain("new or changed", "so CI never runs it");
         assertThat(author.get("prTestsShown").asBoolean()).isTrue();
         assertThat(author.get("prTestsText").asText()).contains("SslRenewalTest", "not in any suite");
     }
@@ -285,6 +290,202 @@ class AbandonedTestsSurfacesTest {
 
         assertThat(guest.get("text").asText()).contains("Mixed run", "b8142ae", "9a8b7c6", "SslRenewalTest");
         assertThat(guest.get("html").asText()).doesNotContain("rev-ok");
+    }
+
+    @Test
+    void lateGithubLogInPrTestRunsDoesNotEraseNewerBlockerOrBaselineSelection() {
+        PublicVerdicts reports = new PublicVerdicts(mapper, TC, GH, ThinClients.defaults(), CFG, null);
+        AnalysisCache cache = new AnalysisCache(CFG, mapper, reports);
+        GithubClient github = mock(GithubClient.class);
+        TcClient tc = mock(TcClient.class);
+        PrTestRuns prTests = new PrTestRuns(github, tc, cache);
+
+        cache.putResult(BUILD, cleanResult(SHA).withAbandonedTests(AbandonedTests.noData(SHA, false)));
+        when(github.prTestFiles(PR)).thenReturn(List.of());
+        when(github.listedHead(eq(PR), org.mockito.ArgumentMatchers.anyLong())).thenReturn(SHA);
+        when(github.checkRuns(SHA)).thenReturn(List.of(
+            new GithubClient.CheckRun(77L, "Check java code on JDK 17", "completed", "failure", JOB_URL)));
+        when(github.job(77L)).thenReturn(new GithubClient.Job("completed", List.of(
+            new GithubClient.Job.Step("Run abandoned tests checks.", "completed", "failure"))));
+
+        TestVerdict blocker = new TestVerdict(1L, "CacheSuite: org.apache.ignite.CacheTest.testPut",
+            "IgniteTests24Java8_Cache", 9590101L, "Cache 1", "occ-1", true, false, null, "FFF", 3);
+        when(github.jobLog(eq(77L), any())).thenAnswer(inv -> {
+            // While GitHub's job log is being read, a rerun finishes with a blocker and a newer baseline is selected.
+            AnalysisResult newer = new AnalysisResult(PR, BUILD, "pull/" + PR + "/head", 20_000L, List.of(blocker),
+                List.of(), List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 100, 200, 300, 295, List.of(),
+                List.of(), List.of(), 0, SHA, 0)
+                .withBaseline("master", List.of(), Set.of(), 400L, 9585555L, "ev2", Map.of(), Set.of())
+                .withAbandonedTests(AbandonedTests.noData(SHA, false));
+            cache.putResult(BUILD, newer);
+
+            Function<Stream<String>, ?> reader = inv.getArgument(1);
+            String log = "2026-10-01T09:20:01.5000000Z [ERROR] List of non-suited classes (1 items):\n"
+                + "2026-10-01T09:20:01.5000000Z [ERROR] \t" + RENEWAL + "\n";
+            return Optional.ofNullable(reader.apply(log.lines()));
+        });
+
+        prTests.of("tok", PR, BUILD, false);
+
+        AnalysisResult cached = cache.peekResult(BUILD).orElseThrow();
+        assertThat(cached.blockers()).containsExactly(blocker);
+        assertThat(cached.baselineBuildId()).isEqualTo(9585555L);
+        assertThat(cached.nonSuitedClasses()).containsExactly(RENEWAL);
+
+        PublicVerdicts.Report saved = reports.find("ignite", PR, null, null).orElseThrow();
+        assertThat(saved.blockers()).hasSize(1);
+        assertThat(saved.baselineBuildId()).isEqualTo(9585555L);
+        assertThat(saved.suiteCheck().classes()).containsExactly(RENEWAL);
+    }
+
+    @Test
+    void realPrTestRunsUpdatesPrGlanceWhenDiscoveringNonSuitedClass(@TempDir Path dir) {
+        PublicVerdicts reports = new PublicVerdicts(mapper, TC, GH, ThinClients.defaults(), CFG, null);
+        AnalysisCache cache = new AnalysisCache(CFG, mapper, reports);
+        GithubClient github = mock(GithubClient.class);
+        TcClient tc = mock(TcClient.class);
+        ChainCollector chains = mock(ChainCollector.class);
+        PrTestRuns prTests = new PrTestRuns(github, tc, cache);
+        MergedVerdicts merged = new MergedVerdicts(github, cache,
+            new PersistProperties(false, dir.toString(), null), mapper);
+        BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, chains, CFG, pool, pool, pool, pool, cache,
+            new RunDeltaStore(mapper), merged, null, prTests);
+        PrsController prs = new PrsController(github, analyzer, mock(AuthInterceptor.class), mock(YourPrs.class),
+            mock(StandingVisas.class), reports);
+
+        when(github.openPrs()).thenReturn(List.of(new PrSummary(PR, "IGNITE-29100 SSL",
+            "https://github.com/apache/ignite/pull/" + PR, null, null, null, SHA, null, null, "master")));
+        when(chains.findBuildId("tok", PR)).thenReturn(Optional.of(BUILD));
+        when(github.prTestFiles(PR)).thenReturn(List.of());
+        when(github.listedHead(eq(PR), org.mockito.ArgumentMatchers.anyLong())).thenReturn(SHA);
+
+        // First: analyzer sees NO_DATA (Check java code still running).
+        when(github.checkRuns(SHA)).thenReturn(List.of(
+            new GithubClient.CheckRun(77L, "Check java code on JDK 17", "queued", null, JOB_URL)));
+        cache.putResult(BUILD, cleanResult(SHA));
+        analyzer.analyze("tok", PR);
+        assertThat(prs.prs(new MockHttpServletRequest()))
+            .extracting(PrSummary::standing).containsExactly("CLEAN");
+
+        // Next: PrTestRuns.of alone sees the settled failure on a fresh check instance / expired unsettled entry.
+        PrTestRuns freshPrTests = new PrTestRuns(github, tc, cache);
+        when(github.checkRuns(SHA)).thenReturn(List.of(
+            new GithubClient.CheckRun(77L, "Check java code on JDK 17", "completed", "failure", JOB_URL)));
+        when(github.job(77L)).thenReturn(new GithubClient.Job("completed", List.of(
+            new GithubClient.Job.Step("Run abandoned tests checks.", "completed", "failure"))));
+        when(github.jobLog(eq(77L), any())).thenAnswer(inv -> {
+            Function<Stream<String>, ?> reader = inv.getArgument(1);
+            String log = "List of non-suited classes (1 items):\n\t" + RENEWAL + "\n";
+            return Optional.ofNullable(reader.apply(log.lines()));
+        });
+        freshPrTests.of("tok", PR, BUILD, false);
+
+        assertThat(reports.find("ignite", PR, null, null).orElseThrow().standing())
+            .isEqualTo(Caveats.Standing.UNPROVEN);
+        assertThat(prs.prs(new MockHttpServletRequest()))
+            .extracting(PrSummary::proven, PrSummary::standing)
+            .containsExactly(tuple(false, "UNPROVEN"));
+    }
+
+    @Test
+    void recomputeDuringTemporaryGithubFailurePreservesSettledCheckForSameRevisionOnly(@TempDir Path dir) {
+        PublicVerdicts reports = new PublicVerdicts(mapper, TC, GH, ThinClients.defaults(), CFG, null);
+        AnalysisCache cache = new AnalysisCache(CFG, mapper, reports);
+        GithubClient github = mock(GithubClient.class);
+        TcClient tc = mock(TcClient.class);
+        ChainCollector chains = mock(ChainCollector.class);
+        PrTestRuns prTests = mock(PrTestRuns.class);
+        MergedVerdicts merged = new MergedVerdicts(github, cache,
+            new PersistProperties(false, dir.toString(), null), mapper);
+        BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, chains, CFG, pool, pool, pool, pool, cache,
+            new RunDeltaStore(mapper), merged, null, prTests);
+
+        AnalysisResult settled = cleanResult(SHA).withAbandonedTests(
+            new AbandonedTests(AbandonedTests.State.CLASSES_FOUND, SHA, JOB_URL, List.of(RENEWAL), true));
+        cache.putResult(BUILD, settled);
+
+        // Simulate cache flush / restart followed by a recompute on the same SHA while GitHub returns NO_DATA.
+        cache.clear();
+        AnalysisResult transientNoData = new AnalysisResult(PR, BUILD, "pull/" + PR + "/head", 30_000L, List.of(),
+            List.of(), List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 100, 200, 300, 295, List.of(),
+            List.of(), List.of(), 0, SHA, 0)
+            .withBaseline("master", List.of(), Set.of(), 250L, 9580000L, "ev2", Map.of(), Set.of())
+            .withAbandonedTests(AbandonedTests.noData(SHA, false));
+        AnalysisResult storedSameSha = cache.putResult(BUILD, transientNoData);
+
+        assertThat(storedSameSha.nonSuitedClasses()).containsExactly(RENEWAL);
+        assertThat(cache.peekResult(BUILD).orElseThrow().nonSuitedClasses()).containsExactly(RENEWAL);
+        assertThat(analyzer.glance(PR).covered()).isFalse();
+
+        // A new RunAll on a different SHA does NOT inherit the old commit's non-suited classes.
+        AnalysisResult differentSha = new AnalysisResult(PR, BUILD + 10, "pull/" + PR + "/head", 40_000L, List.of(),
+            List.of(), List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 400, 500, 600, 590, List.of(),
+            List.of(), List.of(), 0, NEWER_SHA, 0)
+            .withAbandonedTests(AbandonedTests.noData(NEWER_SHA, false));
+        AnalysisResult storedNewSha = cache.putResult(BUILD + 10, differentSha);
+        assertThat(storedNewSha.nonSuitedClasses()).isEmpty();
+        assertThat(analyzer.glance(PR).covered()).isTrue();
+    }
+
+    @Test
+    void openPageRefreshesHiddenTestSuiteCardOnLateCheckAndShowsApprovalWaitWithoutContradictingRuns()
+        throws Exception {
+        AnalysisResult waitingApproval = cleanResult(SHA).withAbandonedTests(new AbandonedTests(
+            AbandonedTests.State.NO_DATA, SHA, null, List.of(), false, AbandonedTests.Reason.AWAITS_APPROVAL));
+        AnalysisResult settledFailed = cleanResult(SHA).withAbandonedTests(new AbandonedTests(
+            AbandonedTests.State.CLASSES_FOUND, SHA, JOB_URL, List.of(RENEWAL), true, null));
+
+        String firstServed = mapper.writeValueAsString(AnalyzeController.Served.of(waitingApproval));
+        String secondServed = mapper.writeValueAsString(AnalyzeController.Served.of(settledFailed));
+
+        JsonNode liveTab = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            let analyzeCalls = 0;
+            let prTestsCalls = 0;
+            page.route('/api/prs', { body: [{ number: %d, title: 'Suite edit', url: 'u', headSha: '%s',
+                blockers: 0, proven: true, standing: 'CLEAN' }] });
+            page.route('/api/pending', { body: { pending: false, checked: true } });
+            page.route('/api/analyze', () => {
+                analyzeCalls++;
+                return { body: analyzeCalls === 1 ? %s : %s };
+            });
+            page.route('/api/pr-tests', () => {
+                prTestsCalls++;
+                return prTestsCalls === 1
+                    ? { body: { buildId: %d, note: null, classes: [],
+                        suiteCheck: { state: 'UNKNOWN', sha: '%s', url: null,
+                            reason: 'it waits for a maintainer to approve its workflow run', elsewhere: [] } } }
+                    : { body: { buildId: %d, note: null, classes: [{ name: '%s', path: 'SslRenewalTest.java',
+                        added: false, notInSuite: true, atRun: null,
+                        runs: [{ testId: '1', name: 'Suite: %s.testOne', suite: 'S', suiteBuildId: 9590105,
+                            suiteName: 'Security', occurrenceId: 'occ-1', status: 'SUCCESS', durationMs: 500,
+                            masterRuns: null, muted: false }] }],
+                        suiteCheck: { state: 'FAILED', sha: '%s', url: '%s', reason: null, elsewhere: [] } } };
+            });
+            await page.load('?pr=%d');
+            const initialLines = page.el('verdictLines').textContent;
+            const initialHidden = page.el('prTestsCard').classList.contains('hidden');
+            await page.run('analyze')(%d, true);
+            await page.settle();
+            report({
+                initialLines,
+                initialHidden,
+                prTestsCalls,
+                afterHidden: page.el('prTestsCard').classList.contains('hidden'),
+                afterVerdict: page.el('verdictText').textContent,
+                afterPrTests: page.el('prTests').textContent
+            });
+            """.formatted(PR, SHA, firstServed, secondServed, BUILD, SHA, BUILD, RENEWAL, RENEWAL, SHA, JOB_URL,
+            PR, PR));
+
+        assertThat(liveTab.get("initialHidden").asBoolean()).isTrue();
+        assertThat(liveTab.get("initialLines").asText())
+            .contains("waiting for a maintainer to approve the GitHub Actions run");
+        assertThat(liveTab.get("prTestsCalls").asInt()).isEqualTo(2);
+        assertThat(liveTab.get("afterHidden").asBoolean()).isFalse();
+        assertThat(liveTab.get("afterVerdict").asText()).isEqualTo("No blockers found — not proven clean");
+        assertThat(liveTab.get("afterPrTests").asText())
+            .contains("1 passed", "Add it to a test suite or check whether it was excluded on purpose.")
+            .doesNotContain("CI never runs it");
     }
 
     private static AnalysisResult cleanResult(String sha) {

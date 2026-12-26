@@ -2,6 +2,7 @@ package com.github.igniteprchecker.analysis;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.github.igniteprchecker.analysis.model.AbandonedTests;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
@@ -15,6 +16,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -48,6 +51,7 @@ public class AnalysisCache implements SnapshotCache {
     private final ObjectMapper mapper;
 
     private final PublicVerdicts published;
+    private final List<Consumer<AnalysisResult>> listeners = new CopyOnWriteArrayList<>();
 
     public AnalysisCache(AnalysisProperties cfg, ObjectMapper mapper) {
         this(cfg, mapper, null);
@@ -121,14 +125,89 @@ public class AnalysisCache implements SnapshotCache {
             .map(r -> new TcClient.BaseRun(r.baselineBuildId(), r.baselineAt()));
     }
 
+    void onUpdate(Consumer<AnalysisResult> listener) {
+        if (listener != null)
+            listeners.add(listener);
+    }
+
     /** Restarts a cached result's TTL — per-build results are immutable, so this is always safe. */
     public void touchResult(long buildId) {
         results.touch(buildId);
     }
 
-    public void putResult(long buildId, AnalysisResult result) {
-        results.put(buildId, result);
-        publish(result);
+    public AnalysisResult putResult(long buildId, AnalysisResult result) {
+        AnalysisResult stored = results.compute(buildId, (prev, fresh) -> mergeResult(prev, fresh, result));
+        publish(stored);
+        notifyListeners(stored);
+        return stored;
+    }
+
+    /**
+     * Atomically applies a suite-inclusion check to the currently cached result for the same PR, build and revision,
+     * preserving any concurrent blocker or baseline updates.
+     */
+    public Optional<AnalysisResult> applyAbandonedTests(int pr, long buildId, String sha, AbandonedTests check) {
+        if (check == null || PublicVerdicts.revision(sha) == null)
+            return Optional.empty();
+
+        var applied = new AnalysisResult[1];
+        results.updateFresh(buildId, current -> {
+            if (current.prNumber() != pr || current.mergedAt() > 0 || !sameCommit(current.revision(), sha))
+                return current;
+            if (current.abandonedTests() != null && current.abandonedTests().settled())
+                return current;
+            if (check.equals(current.abandonedTests()))
+                return current;
+            AnalysisResult next = current.withAbandonedTests(check);
+            applied[0] = next;
+            return next;
+        });
+        if (applied[0] != null) {
+            publish(applied[0]);
+            notifyListeners(applied[0]);
+            return Optional.of(applied[0]);
+        }
+        return Optional.empty();
+    }
+
+    private AnalysisResult mergeResult(AnalysisResult prev, boolean fresh, AnalysisResult incoming) {
+        AnalysisResult candidate = preserveAbandonedTests(prev, incoming);
+        if (prev != null && fresh && prev.prNumber() == candidate.prNumber()) {
+            boolean sameTarget = Objects.equals(prev.targetBranch(), candidate.targetBranch());
+            boolean prevSelectedBase = prev.baselineBuildId() > 0 && prev.finishedAt() > 0
+                && prev.baselineAt() > prev.finishedAt();
+            if (sameTarget && prevSelectedBase && (prev.baselineAt() > candidate.baselineAt()
+                || prev.baselineAt() == candidate.baselineAt() && prev.baselineBuildId() > candidate.baselineBuildId()))
+                return preserveAbandonedTests(candidate, prev);
+            if (prev.computedAt() > candidate.computedAt() && !(candidate.mergedAt() > 0 && prev.mergedAt() == 0))
+                return preserveAbandonedTests(candidate, prev);
+        }
+        return candidate;
+    }
+
+    private AnalysisResult preserveAbandonedTests(AnalysisResult source, AnalysisResult target) {
+        if (target.abandonedTests() != null && target.abandonedTests().settled())
+            return target;
+        if (source != null && source.prNumber() == target.prNumber()
+            && source.abandonedTests() != null && source.abandonedTests().settled()
+            && sameCommit(source.revision(), target.revision()))
+            return target.withAbandonedTests(source.abandonedTests());
+        if (published != null && PublicVerdicts.revision(target.revision()) != null) {
+            Optional<AbandonedTests> saved = published.settledAbandonedTests("ignite", target.prNumber(),
+                target.buildId(), target.revision());
+            if (saved.isPresent())
+                return target.withAbandonedTests(saved.get());
+        }
+        return target;
+    }
+
+    private static boolean sameCommit(String a, String b) {
+        return a != null && b != null && a.equalsIgnoreCase(b);
+    }
+
+    private void notifyListeners(AnalysisResult result) {
+        for (Consumer<AnalysisResult> listener : listeners)
+            listener.accept(result);
     }
 
     void publish(AnalysisResult result) {

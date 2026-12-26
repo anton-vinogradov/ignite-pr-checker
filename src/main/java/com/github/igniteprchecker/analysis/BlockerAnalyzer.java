@@ -193,6 +193,21 @@ public class BlockerAnalyzer {
         this.cache = cache;
         this.deltas = deltas;
         this.merged = merged;
+        if (cache != null)
+            cache.onUpdate(this::onCachedResultUpdated);
+    }
+
+    private void onCachedResultUpdated(AnalysisResult r) {
+        if (r == null || r.prNumber() <= 0 || r.buildId() <= 0)
+            return;
+        int pr = r.prNumber();
+        analysedBuild.compute(pr, (k, held) -> {
+            if (held == null || held <= r.buildId()) {
+                prGlance.put(pr, Caveats.Glance.of(r));
+                return r.buildId();
+            }
+            return held;
+        });
     }
 
     BlockerAnalyzer(TcClient tc, ChainCollector chains, AnalysisProperties cfg, ExecutorService pool,
@@ -658,8 +673,8 @@ public class BlockerAnalyzer {
             if (target.mergedAt() > 0) {
                 TcModel.Build chain = cache.facts().chain(buildId, () -> tc.getBuildWithDeps(token, buildId));
                 List<TcModel.Build> builds = tc.branchBuilds(token, prNumber, TcDates.epochSeconds(chain.queuedDate()));
-                result = verdictAtMerge(token, prNumber, buildId, target.mergedAt(), builds, List.of(), target.branch());
-                cache.putResult(buildId, result);
+                result = cache.putResult(buildId,
+                    verdictAtMerge(token, prNumber, buildId, target.mergedAt(), builds, List.of(), target.branch()));
                 rememberVerdict(prNumber, result);
             }
             else
@@ -802,13 +817,13 @@ public class BlockerAnalyzer {
     private AnalysisResult store(AnalysisResult result) {
         int prNumber = result.prNumber();
         long buildId = result.buildId();
-        cache.putResult(buildId, result);
-        rememberVerdict(prNumber, result);
+        AnalysisResult stored = cache.putResult(buildId, result);
+        rememberVerdict(prNumber, stored);
         // A test left unchecked is not "fixed": the run-to-run comparison waits for a complete result.
-        if (result.incompleteSince() == 0)
-            deltas.onResult(prNumber, buildId, result.blockers(), result.brokenSuites().size(), result.targetBranch());
+        if (stored.incompleteSince() == 0)
+            deltas.onResult(prNumber, buildId, stored.blockers(), stored.brokenSuites().size(), stored.targetBranch());
 
-        return result;
+        return stored;
     }
 
     private AbandonedTestsCheck.Outcome suiteOutcome(String revision) {
@@ -828,16 +843,18 @@ public class BlockerAnalyzer {
     private AnalysisResult refreshSuiteCheck(AnalysisResult r) {
         if (prTests == null || r.mergedAt() > 0 || r.abandonedTests() != null && r.abandonedTests().settled())
             return r;
-        AbandonedTestsCheck.Outcome outcome = suiteOutcome(r.revision());
+        String sha = r.revision() == null ? "" : r.revision().split("\\+")[0];
+        if (PublicVerdicts.revision(sha) == null)
+            return r;
+        AbandonedTestsCheck.Outcome outcome = suiteOutcome(sha);
         if (outcome == null)
             return r;
         AbandonedTests next = AbandonedTests.of(outcome);
         if (next.equals(r.abandonedTests()))
             return r;
 
-        AnalysisResult updated = r.withAbandonedTests(next);
-        cache.putResult(updated.buildId(), updated);
-        return updated;
+        return cache.applyAbandonedTests(r.prNumber(), r.buildId(), sha, next)
+            .orElseGet(() -> cache.peekResult(r.buildId()).orElse(r.withAbandonedTests(next)));
     }
 
     /**

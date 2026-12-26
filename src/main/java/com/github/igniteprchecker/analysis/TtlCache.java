@@ -58,6 +58,32 @@ final class TtlCache<K, V> {
             (k, e) -> nowMs.getAsLong() < e.expiresAt() ? new Entry<>(value, e.expiresAt()) : e);
     }
 
+    /** Atomically computes and stores a fresh entry, passing the current value and whether it is still unexpired. */
+    V compute(K key, java.util.function.BiFunction<V, Boolean, V> remapper) {
+        long now = nowMs.getAsLong();
+        Entry<V> updated = map.compute(key, (k, existing) -> {
+            boolean fresh = existing != null && now < existing.expiresAt();
+            V next = remapper.apply(existing == null ? null : existing.value(), fresh);
+            if (next == null)
+                return null;
+            long exp = existing != null && fresh && next == existing.value() ? existing.expiresAt() : now + ttlMs;
+            return new Entry<>(next, exp);
+        });
+        return updated == null ? null : updated.value();
+    }
+
+    /** Atomically updates an unexpired entry in place, preserving its expiry. */
+    Optional<V> updateFresh(K key, java.util.function.UnaryOperator<V> updater) {
+        long now = nowMs.getAsLong();
+        Entry<V> updated = map.computeIfPresent(key, (k, existing) -> {
+            if (now >= existing.expiresAt())
+                return existing;
+            V next = updater.apply(existing.value());
+            return next == null || next == existing.value() ? existing : new Entry<>(next, existing.expiresAt());
+        });
+        return updated != null && now < updated.expiresAt() ? Optional.of(updated.value()) : Optional.empty();
+    }
+
     /** Restarts an existing entry's TTL (even an expired one) — for values that cannot go stale. */
     void touch(K key) {
         map.computeIfPresent(key, (k, e) -> new Entry<>(e.value(), nowMs.getAsLong() + ttlMs));

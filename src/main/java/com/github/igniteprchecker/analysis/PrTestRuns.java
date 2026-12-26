@@ -166,21 +166,23 @@ public class PrTestRuns {
             return now;
         });
         Head head = checked.join();
-        verdict.ifPresent(v -> rememberHeadCheck(v, head));
+        rememberHeadCheck(pr, buildId, head);
         Map<ClassFile, PrTests.AtRun> atRun = classes.isEmpty() || running || ran.byClass() == null ? Map.of()
             : atRun(token, buildId, head.sha(), unexplained(ran, head.check()));
 
         return answer(buildId, ran, head.check(), atRun);
     }
 
-    private void rememberHeadCheck(AnalysisResult v, Head head) {
-        if (cache == null || v.mergedAt() > 0 || v.revision() == null || head.sha() == null
-            || !v.revision().equalsIgnoreCase(head.sha()) || head.check() == null || !head.check().settled())
+    private void rememberHeadCheck(int pr, long buildId, Head head) {
+        if (head == null || head.check() == null || !head.check().settled())
             return;
-        if (v.abandonedTests() != null && v.abandonedTests().settled())
-            return;
+        recordSuiteCheck(pr, buildId, head.sha(), head.check());
+    }
 
-        cache.putResult(v.buildId(), v.withAbandonedTests(AbandonedTests.of(head.check())));
+    public void recordSuiteCheck(int pr, long buildId, String sha, AbandonedTestsCheck.Outcome check) {
+        if (cache == null || check == null || !check.settled() || PublicVerdicts.revision(sha) == null)
+            return;
+        cache.applyAbandonedTests(pr, buildId, sha, AbandonedTests.of(check));
     }
 
     /**

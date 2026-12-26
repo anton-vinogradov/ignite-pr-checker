@@ -1,5 +1,6 @@
 package com.github.igniteprchecker.analysis;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.github.igniteprchecker.analysis.model.AbandonedTests;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
@@ -253,6 +254,31 @@ public class PublicVerdicts implements SnapshotCache {
             .max(Comparator.comparingLong(Report::buildId));
     }
 
+    public synchronized Optional<AbandonedTests> settledAbandonedTests(String project, int pr, long build, String sha) {
+        if (revision(sha) == null)
+            return Optional.empty();
+        return find(project, pr, build, sha).map(Report::suiteCheck).filter(SuiteCheck::decided)
+            .map(sc -> new AbandonedTests(sc.state(), sc.sha() != null ? sc.sha() : sha, sc.url(), sc.classes(), true,
+                null));
+    }
+
+    public synchronized Optional<Report> applySuiteCheck(String project, int pr, long build, String sha,
+        AbandonedTests check) {
+        if (!supports(project) || check == null || revision(sha) == null)
+            return Optional.empty();
+        Report current = reports.get(build);
+        if (current == null || !current.matches(project, pr, sha))
+            return Optional.empty();
+        if (current.suiteCheck() != null && current.suiteCheck().decided())
+            return Optional.of(current);
+        SuiteCheck nextCheck = SuiteCheck.of(project, revision(sha), check);
+        if (Objects.equals(current.suiteCheck(), nextCheck))
+            return Optional.of(current);
+        Report updated = current.withSuiteCheck(nextCheck);
+        reports.put(build, updated);
+        return Optional.of(updated);
+    }
+
     public static String revision(String sha) {
         return sha != null && sha.matches("[0-9a-fA-F]{40}") ? sha : null;
     }
@@ -393,16 +419,22 @@ public class PublicVerdicts implements SnapshotCache {
     public record Item(String suiteName, long suiteBuildId, String name, String reason) {
     }
 
-    public record SuiteCheck(AbandonedTests.State state, String sha, String url, List<String> classes) {
+    public record SuiteCheck(AbandonedTests.State state, String sha, String url, List<String> classes,
+        @JsonInclude(JsonInclude.Include.NON_NULL) AbandonedTests.Reason reason) {
         static final SuiteCheck NOT_APPLICABLE =
-            new SuiteCheck(AbandonedTests.State.NOT_APPLICABLE, null, null, List.of());
+            new SuiteCheck(AbandonedTests.State.NOT_APPLICABLE, null, null, List.of(), null);
+
+        public SuiteCheck(AbandonedTests.State state, String sha, String url, List<String> classes) {
+            this(state, sha, url, classes, null);
+        }
 
         public SuiteCheck {
-            AbandonedTests clean = new AbandonedTests(state, sha, url, classes, true);
+            AbandonedTests clean = new AbandonedTests(state, sha, url, classes, true, reason);
             state = clean.state();
             sha = clean.sha();
             url = clean.url();
             classes = clean.classes();
+            reason = clean.reason();
         }
 
         static SuiteCheck of(String project, String revision, AbandonedTests check) {
@@ -411,7 +443,7 @@ public class PublicVerdicts implements SnapshotCache {
             if (check == null)
                 return null;
             return new SuiteCheck(check.state(), check.sha() != null ? check.sha() : revision, check.url(),
-                check.classes());
+                check.classes(), check.reason());
         }
 
         boolean decided() {

@@ -165,8 +165,13 @@ public class VisaService {
             : prTests.notInAnySuite(pr, targetBranch);
         if (check.isEmpty())
             return new Ending("", "", 0);
-        if (r != null && published != null && published.supports("ignite") && PublicVerdicts.revision(testedSha) != null)
-            published.remember("ignite", testedSha, r.buildId(), r.withAbandonedTests(AbandonedTests.of(check.get())));
+        if (r != null && PublicVerdicts.revision(testedSha) != null) {
+            AbandonedTests outcome = AbandonedTests.of(check.get());
+            if (prTests != null)
+                prTests.recordSuiteCheck(pr, r.buildId(), testedSha, check.get());
+            if (published != null && published.supports("ignite"))
+                published.applySuiteCheck("ignite", pr, r.buildId(), testedSha, outcome);
+        }
 
         return formatNotInAnySuite(check.get().classes(), check.get().url(), check.get().sha());
     }
