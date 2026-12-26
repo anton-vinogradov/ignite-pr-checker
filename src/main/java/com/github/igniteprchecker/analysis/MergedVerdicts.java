@@ -323,7 +323,7 @@ public class MergedVerdicts {
             r.branchWatermarkAt(), r.unstableSuites(), r.cancelledSuites(), r.unverified(), r.incompleteSince(),
             r.revision(), mergedAt, r.otherCodeRuns(), r.runsAtMerge(), r.targetBranch(), r.missingBaselineSuites(),
             r.sameOnTarget(), r.baselineAt(), r.baselineBuildId(), r.prEvidenceHash(), outdatedRules,
-            r.latestSuiteBuilds(), r.incompleteWave0Suites());
+            r.latestSuiteBuilds(), r.incompleteWave0Suites(), r.abandonedTests());
     }
 
     /**

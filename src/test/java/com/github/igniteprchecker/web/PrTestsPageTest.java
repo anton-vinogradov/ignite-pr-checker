@@ -429,7 +429,8 @@ class PrTestsPageTest {
         assertThat(out.get("verdictText").asText()).isEqualTo("No blockers found — not proven clean");
         assertThat(out.get("verdictUnproven").asBoolean()).isTrue();
         assertThat(out.get("verdictLines").asText())
-            .contains("1 new or changed test class is in no test suite, so CI never ran it");
+            .contains("1 test class is in no test suite, so CI never runs it: SslRenewalTest")
+            .doesNotContain("new or changed");
         assertThat(out.get("verdictHelp").asText())
             .contains("Add the missing test classes to a test suite or mark them @Ignore");
         assertThat(out.get("listRow").asText()).contains("pr-badge unproven").doesNotContain("pr-badge ok");

@@ -5,6 +5,7 @@ import com.github.igniteprchecker.analysis.Caveats;
 import com.github.igniteprchecker.analysis.MasterSuites;
 import com.github.igniteprchecker.analysis.PrTestRuns;
 import com.github.igniteprchecker.analysis.PublicVerdicts;
+import com.github.igniteprchecker.analysis.model.AbandonedTests;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenGroup;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
@@ -148,25 +149,36 @@ public class VisaService {
      * the headline notes the unrun classes instead of marking the PR clean.
      */
     Ending notInAnySuite(int pr) {
-        return notInAnySuite(pr, "master", null);
+        return notInAnySuite(pr, null, "master", null);
     }
 
-    private Ending notInAnySuite(int pr, String targetBranch, String testedSha) {
+    private Ending notInAnySuite(int pr, AnalysisResult r, String targetBranch, String testedSha) {
+        AbandonedTests saved = r == null ? null : r.abandonedTests();
+        if (saved != null && saved.settled()
+            && (testedSha == null || testedSha.isBlank() || testedSha.equalsIgnoreCase(saved.sha()))) {
+            return saved.hasClasses() ? formatNotInAnySuite(saved.classes(), saved.url(), saved.sha())
+                : new Ending("", "", 0);
+        }
         Optional<AbandonedTestsCheck.Outcome> check = prTests == null ? Optional.empty()
             : testedSha != null && !testedSha.isBlank() ? prTests.notInAnySuite(pr, targetBranch, testedSha)
             : "master".equals(targetBranch) ? prTests.notInAnySuite(pr)
             : prTests.notInAnySuite(pr, targetBranch);
         if (check.isEmpty())
             return new Ending("", "", 0);
+        if (r != null && published != null && published.supports("ignite") && PublicVerdicts.revision(testedSha) != null)
+            published.remember("ignite", testedSha, r.buildId(), r.withAbandonedTests(AbandonedTests.of(check.get())));
 
-        List<String> classes = check.get().classes().stream().map(c -> c.substring(c.lastIndexOf('.') + 1)).toList();
+        return formatNotInAnySuite(check.get().classes(), check.get().url(), check.get().sha());
+    }
+
+    private static Ending formatNotInAnySuite(List<String> rawClasses, String url, String commitSha) {
+        List<String> classes = rawClasses.stream().map(c -> c.substring(c.lastIndexOf('.') + 1)).toList();
         boolean one = classes.size() == 1;
         String what = one ? "1 test class is in no test suite" : classes.size() + " test classes are in no test suite";
         String says = ", so CI never runs " + (one ? "it" : "them") + ": ";
         String todo = ". Add " + (one ? "it" : "each") + " to a test suite or mark it ";
         String name = "Ignite's abandoned-tests check";
-        String url = check.get().url();
-        String sha = shortSha(check.get().sha());
+        String sha = shortSha(commitSha);
 
         return new Ending(
             "\n\n⚠️ **" + what + "**" + says + names(classes.stream().map(c -> "`" + c + "`").toList()) + " ("
@@ -187,7 +199,7 @@ public class VisaService {
         String target = ink.text(Caveats.comparisonBranch(r));
         TestGroups tests = new TestGroups(base, page, target);
         String testedSha = sha != null && !sha.isBlank() ? sha : r.revision();
-        Ending inNoSuite = notInAnySuite(pr, Caveats.comparisonBranch(r), testedSha);
+        Ending inNoSuite = notInAnySuite(pr, r, Caveats.comparisonBranch(r), testedSha);
         Found found = found(ink, r, broken, inNoSuite.count());
         // A mixed run says of itself which commits it tested: its suites may have run on the PR's head.
         boolean old = r.otherCodeRuns().isEmpty() && commitsAhead != null && commitsAhead > 0;
@@ -316,7 +328,8 @@ public class VisaService {
             return new Found("⚠️", "(!)", "No proven blockers yet, " + needsRerun(r.watch().size(), "test"),
                 Said.WATCH);
         }
-        if (standing == Caveats.Standing.CLEAN) {
+        if (standing == Caveats.Standing.CLEAN
+            || r.blockers().isEmpty() && r.watch().isEmpty() && Caveats.of(r, null).isEmpty()) {
             if (abandonedClasses > 0) {
                 String what = abandonedClasses == 1 ? "1 test class is in no test suite"
                     : abandonedClasses + " test classes are in no test suite";

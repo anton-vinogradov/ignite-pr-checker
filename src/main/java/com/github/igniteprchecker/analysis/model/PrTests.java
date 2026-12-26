@@ -62,7 +62,7 @@ public record PrTests(long buildId, List<TestClass> classes, String note, SuiteC
     public record SuiteCheck(State state, String sha, String url, String reason, List<String> elsewhere) {
         /** FAILED names classes in no suite; RUNNING, SKIPPED and UNKNOWN tell nothing of any class. */
         public enum State {
-            PASSED, FAILED, RUNNING, SKIPPED, UNKNOWN
+            PASSED, FAILED, RUNNING, SKIPPED, UNKNOWN, NOT_APPLICABLE
         }
     }
 }
