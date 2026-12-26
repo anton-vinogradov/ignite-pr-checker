@@ -60,8 +60,19 @@ public final class TcModel {
         ProblemOccurrences problemOccurrences,
         Revisions revisions,
         TestOccurrences testOccurrences,
-        CanceledInfo canceledInfo
+        CanceledInfo canceledInfo,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Comment comment
     ) {
+        public Build(long id, String status, String state, String branchName, String buildTypeId, String webUrl,
+            String queuedDate, String startDate, String finishDate, String startEstimate, String finishEstimate,
+            BuildType buildType, Triggered triggered, SnapshotDeps snapshotDependencies, RunningInfo runningInfo,
+            ProblemOccurrences problemOccurrences, Revisions revisions, TestOccurrences testOccurrences,
+            CanceledInfo canceledInfo) {
+            this(id, status, state, branchName, buildTypeId, webUrl, queuedDate, startDate, finishDate, startEstimate,
+                finishEstimate, buildType, triggered, snapshotDependencies, runningInfo, problemOccurrences, revisions,
+                testOccurrences, canceledInfo, null);
+        }
+
         /** A build without its cancellation, in the shape callers used before it was read. */
         public Build(long id, String status, String state, String branchName, String buildTypeId, String webUrl,
             String queuedDate, String startDate, String finishDate, String startEstimate, String finishEstimate,
@@ -69,8 +80,12 @@ public final class TcModel {
             ProblemOccurrences problemOccurrences, Revisions revisions, TestOccurrences testOccurrences) {
             this(id, status, state, branchName, buildTypeId, webUrl, queuedDate, startDate, finishDate, startEstimate,
                 finishEstimate, buildType, triggered, snapshotDependencies, runningInfo, problemOccurrences, revisions,
-                testOccurrences, null);
+                testOccurrences, null, null);
         }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Comment(String text) {
     }
 
     /**

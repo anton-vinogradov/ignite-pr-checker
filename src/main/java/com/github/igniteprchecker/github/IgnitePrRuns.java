@@ -49,15 +49,20 @@ public class IgnitePrRuns {
         return proxy != null && proxy.enabled();
     }
 
+    /** Reads the fresh head commit of {@code pr} when GitHub is wired for pinned runs. */
+    public String headRevision(int pr) {
+        return github == null ? null : github.prHeadSha(pr);
+    }
+
     /** The head and target were read together before the target's baseline was checked. */
     public Prepared prepareRunAll(int pr, GithubClient.PrTarget target) {
-        return enabled() ? pinned(pr, List.of(runAll), target.headSha()) : new Prepared(pr, Map.of());
+        return enabled() ? pinned(pr, List.of(runAll), target.headSha()) : new Prepared(pr, Map.of(), null);
     }
 
     /** Reads the fresh head once and prepares every suite on that commit; failures leave existing runs alone. */
     public Prepared prepare(int pr, List<String> suites) {
         if (!enabled())
-            return new Prepared(pr, Map.of());
+            return new Prepared(pr, Map.of(), null);
 
         return pinned(pr, suites, github.prHeadSha(pr));
     }
@@ -73,7 +78,7 @@ public class IgnitePrRuns {
                 List.of(PinnedRun.Pin.forRoot(ROOT, "refs/pull/" + pr + "/head", sha)), Map.of()));
         }
 
-        return new Prepared(pr, runs);
+        return new Prepared(pr, runs, sha);
     }
 
     public TcModel.Build queueRunAll(String token, Prepared prepared, boolean top) {
@@ -83,9 +88,29 @@ public class IgnitePrRuns {
 
     public TcModel.Build queueOwnReplacingQueued(String token, String username, Prepared prepared, String suite,
         boolean top) {
+        return queueOwnReplacingQueued(token, username, prepared, suite, top, COMMENT);
+    }
+
+    public TcModel.Build queueOwnReplacingQueued(String token, String username, Prepared prepared, String suite,
+        boolean top, String comment) {
+        String text = comment == null || comment.isBlank() ? COMMENT : comment;
+
         return prepared.runs().isEmpty()
-            ? tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top)
-            : tc.queuePinnedOwnReplacingQueued(token, username, prepared.runs().get(suite), top, COMMENT);
+            ? tc.triggerOwnBuildReplacingQueued(token, username, suite, prepared.pr(), top, text)
+            : tc.queuePinnedOwnReplacingQueued(token, username, prepared.runs().get(suite), top, text);
+    }
+
+    /** Queues {@code suite} without cancelling any already-queued build of the same suite. */
+    public TcModel.Build queueWithoutReplacing(String token, Prepared prepared, String suite, boolean top,
+        String comment) {
+        String text = comment == null || comment.isBlank() ? COMMENT : comment;
+        return prepared.runs().isEmpty()
+            ? tc.triggerSuiteWithoutReplacing(token, suite, prepared.pr(), top, text)
+            : tc.queuePinned(token, prepared.runs().get(suite), top, text);
+    }
+
+    public static String commentForAttempt(String attemptId) {
+        return attemptId == null || attemptId.isBlank() ? COMMENT : COMMENT + " [attempt:" + attemptId + "]";
     }
 
     public TcModel.Build queueReplacingQueued(String token, Prepared prepared, String suite, boolean top,
@@ -95,7 +120,11 @@ public class IgnitePrRuns {
     }
 
     /** All suites of one action, prepared on the same head; an empty map retains branch-based queueing. */
-    public record Prepared(int pr, Map<String, PinnedRun> runs) {
+    public record Prepared(int pr, Map<String, PinnedRun> runs, String revision) {
+        public Prepared(int pr, Map<String, PinnedRun> runs) {
+            this(pr, runs, null);
+        }
+
         public Prepared {
             runs = Map.copyOf(runs);
         }

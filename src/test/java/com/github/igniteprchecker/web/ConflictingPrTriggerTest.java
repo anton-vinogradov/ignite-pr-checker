@@ -50,6 +50,8 @@ class ConflictingPrTriggerTest {
         when(tc.triggerRunAll(anyString(), anyInt(), anyBoolean())).thenReturn(build("IgniteTests24Java8_RunAll"));
         when(tc.triggerOwnBuildReplacingQueued(anyString(), anyString(), anyString(), anyInt(), anyBoolean()))
             .thenReturn(build("IgniteTests24Java8_Cache"));
+        when(tc.triggerOwnBuildReplacingQueued(anyString(), anyString(), anyString(), anyInt(), anyBoolean(),
+            anyString())).thenReturn(build("IgniteTests24Java8_Cache"));
         when(tc.cancelOwnBuilds(anyString(), anyInt(), anyString(), any())).thenReturn(1);
 
         AnalysisProperties cfg = new AnalysisProperties(null, "IgniteTests24Java8_RunAll", null, null, null, null,

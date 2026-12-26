@@ -2,6 +2,9 @@ package com.github.igniteprchecker.web;
 
 import com.github.igniteprchecker.analysis.Warmer;
 import com.github.igniteprchecker.config.OutboundHttp;
+import com.github.igniteprchecker.tc.IncompleteBuildListException;
+import com.github.igniteprchecker.tc.PreQueueException;
+import com.github.igniteprchecker.tc.QueueUnconfirmedException;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcResponseException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -38,6 +41,12 @@ public class ApiExceptionHandler {
     static final String PREVIOUS_RUNALL_CANCELLED =
         "Your previous RunAll was cancelled, but queuing the new one failed";
 
+    static final String UNCONFIRMED_QUEUE =
+        "TeamCity did not confirm whether the build was queued — check TeamCity before trying again";
+
+    static final String INCOMPLETE_TC_LIST =
+        "TeamCity returned an incomplete build list — try again in a moment";
+
     static final String BAD_JSON = "bad JSON";
 
     static final String BAD_PARAMETERS = "bad parameters";
@@ -51,6 +60,33 @@ public class ApiExceptionHandler {
     public ApiExceptionHandler(TcClient tc, Warmer warmer) {
         this.tc = tc;
         this.warmer = warmer;
+    }
+
+    @ExceptionHandler(IncompleteBuildListException.class)
+    public ResponseEntity<Map<String, Object>> incompleteBuildList(IncompleteBuildListException e) {
+        log.warn("Incomplete TeamCity build list during suite check: {}", e.getMessage());
+
+        return ResponseEntity.status(502).body(Map.of("error", INCOMPLETE_TC_LIST, "incomplete", true));
+    }
+
+    @ExceptionHandler(PreQueueException.class)
+    public ResponseEntity<Map<String, Object>> preQueueFailed(PreQueueException e, HttpServletRequest req) {
+        if (e.getCause() instanceof TcResponseException refused)
+            return teamCityRefused(refused, req);
+        if (e.getCause() instanceof ResourceAccessException unreachable)
+            return noAnswer(unreachable);
+
+        throw (RuntimeException)e.getCause();
+    }
+
+    @ExceptionHandler(QueueUnconfirmedException.class)
+    public ResponseEntity<Map<String, Object>> unconfirmedQueue(QueueUnconfirmedException e) {
+        if (e.getCause() instanceof ResourceAccessException unreachable)
+            return noAnswer(unreachable);
+
+        log.warn("TeamCity did not confirm build queueing: {}", e.getMessage());
+
+        return ResponseEntity.status(502).body(Map.of("error", UNCONFIRMED_QUEUE));
     }
 
     @ExceptionHandler(ResourceAccessException.class)
@@ -132,9 +168,11 @@ public class ApiExceptionHandler {
     public ResponseEntity<Map<String, Object>> replacementNotQueued(ReplacementNotQueuedException e,
         HttpServletRequest req) {
         ResponseEntity<Map<String, Object>> alone;
-        if (e.getCause() instanceof TcResponseException refused)
+        Throwable cause = e.getCause() instanceof QueueUnconfirmedException u
+            && u.getCause() instanceof ResourceAccessException ? u.getCause() : e.getCause();
+        if (cause instanceof TcResponseException refused)
             alone = teamCityRefused(refused, req);
-        else if (e.getCause() instanceof ResourceAccessException unreachable)
+        else if (cause instanceof ResourceAccessException unreachable)
             alone = noAnswer(unreachable);
         else {
             log.warn("RunAll not queued after cancelling the previous one", e.getCause());
