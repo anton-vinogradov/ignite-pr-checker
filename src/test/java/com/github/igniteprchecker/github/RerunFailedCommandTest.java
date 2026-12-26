@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
@@ -64,7 +65,7 @@ class RerunFailedCommandTest {
     private static final String TOKEN = "commanders-token";
     private static final String CHECKER = "https://checker.example";
     private static final TeamcityProperties CI = new TeamcityProperties("https://ci2.example/");
-    private static final GithubClient.PullState OPEN = new GithubClient.PullState("PR", true, false, 0, HEAD);
+    private static final GithubClient.PullState OPEN = new GithubClient.PullState("PR", true, false, 0, HEAD, "master");
 
     private final GithubClient github = AppWriting.github();
     private final TcClient tc = mock(TcClient.class);
@@ -75,7 +76,7 @@ class RerunFailedCommandTest {
     private final VisaService visas = new VisaService(CI, CHECKER);
     private final StandingVisas standing = new StandingVisas(mapper,
         new SessionCodec(new SessionProperties(false, "test-secret"), mapper), tc, github, analyzer,
-        mock(JiraClient.class), visas, tracker, mock(Warmer.class), mock(PendingCommits.class));
+        mock(JiraClient.class), visas, tracker, mock(Warmer.class), new PendingCommits(tc, github));
 
     private final PrCommands commands = commands();
 
@@ -97,6 +98,7 @@ class RerunFailedCommandTest {
             .thenReturn(new GithubClient.PostedComment(502L, URL + 502));
         when(github.pullState(42)).thenReturn(Optional.of(OPEN));
         when(tc.findRunAllBuildForPr(TOKEN, 42)).thenReturn(Optional.of(chain(100)));
+        when(tc.latestRunAll(TOKEN, 42)).thenReturn(Optional.of(chain(100)));
         when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(broken("Cache"))));
         when(tc.queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), anyString())).thenReturn(build(201, "Cache", "queued"));
         comment(1);
@@ -130,12 +132,157 @@ class RerunFailedCommandTest {
     }
 
     @Test
-    void noNewRunWhenAllFailedSuitesAreAlreadyActive() {
+    void anExternalRetryUpdatesTheExistingVerdictOnceAfterRestart(@TempDir Path dir) throws Exception {
+        existingVerdict("starter");
         when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of("Cache"));
 
         commands.poll();
+        nothingQueued("already queued or running");
+        Path file = dir.resolve("commands.json");
+        commands.saveTo(file);
+        PrCommands restarted = commands();
+        restarted.loadFrom(file);
+        restarted.updateEtas();
+        verify(github, never()).appEdit(eq(42), anyString(), eq(501L), anyString());
 
-        nothingQueued("1 already queued or running");
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of());
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of()));
+        restarted.updateEtas();
+        restarted.updateEtas();
+
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), contains("✅ **No blockers"));
+        verify(github).appComment(eq(42), eq("alice"), contains(URL + 501));
+        verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
+    }
+
+    @Test
+    void noFailuresLeftUpdatesTheVerdictInTheSamePollWithoutASecondAnalysis() {
+        existingVerdict("starter");
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of()));
+
+        commands.poll();
+
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), contains("✅ **No blockers"));
+        commands.updateEtas();
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(github).appComment(eq(42), eq("alice"), message.capture());
+        assertThat(message.getValue()).startsWith("@Alice ").contains(URL + 501);
+        verify(analyzer).analyzeAfterNow(TOKEN, 42, 100);
+        verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
+    }
+
+    @Test
+    void aSecondRequestFromTheSameAuthorBeforeDeliveryGetsOneUpdate() {
+        existingVerdict("starter");
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of("Cache"));
+        commands.poll();
+
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of());
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of()));
+        comment(2);
+        commands.poll();
+        commands.updateEtas();
+
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), anyString());
+        verify(github).appComment(eq(42), eq("alice"), contains(URL + 501));
+    }
+
+    @Test
+    void aNewRetryAfterAnExternalFailureReplacesTheSameAuthorsPendingNotification() {
+        existingVerdict("starter");
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of("Cache"));
+        commands.poll();
+
+        when(tc.activeBuildTypesForPr(TOKEN, 42)).thenReturn(Set.of());
+        comment(2);
+        commands.poll();
+        verify(tc).queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), anyString());
+        when(tc.suiteRun(TOKEN, 201)).thenReturn(build(201, "Cache", "finished"));
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of()));
+        commands.updateEtas();
+        commands.updateEtas();
+
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), anyString());
+        verify(github).appComment(eq(42), eq("alice"), contains(URL + 501));
+    }
+
+    @Test
+    void aQueueFailureDoesNotPromiseAVerdictForAnUnconfirmedBuild() {
+        existingVerdict("starter");
+        when(tc.queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), anyString()))
+            .thenThrow(new IllegalStateException("unknown result"));
+
+        commands.poll();
+        commands.updateEtas();
+
+        verify(github).appComment(eq(42), eq("alice"), contains("Could not confirm 1 (Cache)"));
+        verify(github, never()).appEdit(eq(42), anyString(), eq(501L), anyString());
+    }
+
+    @Test
+    void aSuiteFinishingDuringAnalysisCanInvalidateACleanVerdict() {
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of()), verdict(List.of(broken("Cache"))));
+        when(tc.branchFinishedAfter(eq(TOKEN), eq(42), anyLong())).thenReturn(true, false);
+
+        commands.poll();
+        verify(github, never()).appComment(eq(42), eq("alice"), contains("✅ **No blockers"));
+        commands.updateEtas();
+
+        verify(github).appComment(eq(42), eq("alice"), contains("[Cache]"));
+        verify(tc, never()).queuePinned(anyString(), any(), anyBoolean(), anyString());
+    }
+
+    @Test
+    void anExternalSuccessDuringAnalysisRemovesOnlyThatSuiteFromTheRetry() {
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100))
+            .thenReturn(verdict(List.of(broken("Cache"), broken("SQL"))), verdict(List.of(broken("Cache"))));
+        when(tc.branchFinishedAfter(eq(TOKEN), eq(42), anyLong())).thenReturn(true, false);
+
+        commands.poll();
+
+        verify(tc).queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), anyString());
+        verify(tc, never()).queuePinned(eq(TOKEN), eq(pin("SQL")), anyBoolean(), anyString());
+    }
+
+    @Test
+    void changingResultsDeferTheVerdictWithoutQueuingFromAStaleList() {
+        when(tc.branchFinishedAfter(eq(TOKEN), eq(42), anyLong())).thenReturn(true, true, false);
+
+        commands.poll();
+        nothingQueued("results keep changing");
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of()));
+        commands.updateEtas();
+
+        verify(github).appComment(eq(42), eq("alice"), contains("✅ **No blockers"));
+    }
+
+    @Test
+    void aDeferredEditUsesTheLatestSuiteResults() {
+        existingVerdict("starter");
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of()), verdict(List.of(broken("Cache"))));
+        when(github.appEdit(eq(42), eq("alice"), eq(501L), contains("✅ **No blockers")))
+            .thenThrow(new GithubClient.WriteDeferred("rate limit"));
+
+        commands.poll();
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), contains("✅ **No blockers"));
+        commands.updateEtas();
+
+        verify(github).appEdit(eq(42), eq("alice"), eq(501L), contains("[Cache]"));
+        verify(github).appComment(eq(42), eq("alice"), contains(URL + 501));
+    }
+
+    @Test
+    void aNewerCancelledRunAllPreventsPublishingTheOlderCleanResult() {
+        when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of()));
+        when(tc.latestRunAll(TOKEN, 42)).thenReturn(Optional.of(new TcModel.Build(105, "UNKNOWN", "finished",
+            BRANCH, "RunAll", null, null, null, null, null, null, null, null, null, null, null, null, null,
+            new TcModel.CanceledInfo("Cancelled", null))));
+
+        commands.poll();
+        commands.updateEtas();
+
+        verify(github).appComment(eq(42), eq("alice"), contains("105 was cancelled"));
+        verify(github, never()).appComment(eq(42), eq("alice"), contains("✅ **No blockers"));
     }
 
     @Test
@@ -250,10 +397,13 @@ class RerunFailedCommandTest {
         // 1. On the same commit, a leaf compile failure is skipped.
         when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(leafCompile)));
         commands.poll();
-        nothingQueued("no failed suites eligible");
+        nothingQueued("fix what fails to compile");
 
         // 2. Once HEAD moves past RunAll's commit, the leaf compile failure is queued, while Build with victims is not.
-        when(github.pullState(42)).thenReturn(Optional.of(new GithubClient.PullState("PR", true, false, 0, newerHead)));
+        when(github.pullState(42)).thenReturn(Optional.of(
+            new GithubClient.PullState("PR", true, false, 0, newerHead, "master")));
+        when(github.commentUrl(42, 500L)).thenReturn(URL + 500);
+        when(github.compareAhead(HEAD, newerHead)).thenReturn(new GithubClient.Ahead(1, "bbbbbbb", false));
         when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(verdict(List.of(leafCompile, buildCompile, victim)));
         when(tc.queuePinned(eq(TOKEN), eq(pin("Compile", newerHead)), eq(true), anyString()))
             .thenReturn(build(205, "Compile", "queued", newerHead));
@@ -269,10 +419,11 @@ class RerunFailedCommandTest {
             List.of(), List.of(), 0, HEAD, 0, List.of(new RunRef("Compile", "Compile", 205, newerHead)), List.of());
         when(analyzer.analyzeAfterNow(TOKEN, 42, 100)).thenReturn(failedOnNewerHead);
         commands.updateEtas();
+        clearInvocations(github);
         comment(3);
         commands.poll();
         verify(tc, times(1)).queuePinned(eq(TOKEN), eq(pin("Compile", newerHead)), eq(true), anyString());
-        verify(github, times(2)).appComment(eq(42), eq("alice"), contains("no failed suites eligible"));
+        verify(github).appEdit(eq(42), eq("alice"), eq(500L), contains("fix what fails to compile"));
     }
 
     @Test

@@ -751,17 +751,20 @@ For an Ignite PR, the checker reads the target branch from GitHub and shows it b
   updates it and mentions you in a separate reply linking to the verdict. The verdict warns you if RunAll tested an
   older commit or if the results come from different commits (a mixed run). In either case, use `/run-all` to
   check the PR's current head.
-- Before posting `/rerun-failed`, wait for the latest RunAll and its re-runs to finish. It pins the suites to the PR's
-  current head: if RunAll tested an earlier commit, the verdict becomes a mixed run, and `/run-all` is still needed to
-  prove the PR clean. Resolve any merge conflicts first.
+- Before posting `/rerun-failed`, resolve any merge conflicts and wait for RunAll and its automatic re-runs to finish.
+  The checker pins retries to the PR's current head. If RunAll tested an earlier commit, the verdict covers a mixed
+  run. Use `/run-all` to check the entire PR on the current commit.
 - The checker skips **Fewer tests than master**, suites cancelled by a person, suites a failed Build kept from running,
   and suites that failed to compile on the current head. Once a newer commit is pushed, a leaf suite that failed to
-  compile can be retried. If more than 30 suites qualify, `/rerun-failed` queues none. It skips suites already queued
-  or running.
+  compile can be retried. If more than 30 suites qualify, `/rerun-failed` queues none.
 - Like `/run-all`, `/rerun-failed` uses your TeamCity account. It queues suites at the top if your permissions allow
-  it. The checker replies with the number queued. When the re-runs finish, it updates the RunAll verdict in place
-  and mentions you in a new comment with a link to it. If there is no verdict comment yet, it posts the verdict
-  and mentions you there. If a re-run was cancelled or the results are out of date, the comment says so.
+  it and tells you how many it queued. The checker waits for retries already queued or running, even if someone else
+  started all of them in TeamCity. If results keep changing during analysis, it waits without starting more builds.
+- If no suites qualify for a retry, the checker posts the current verdict as `/verdict` would. The verdict can still
+  report a problem such as a compilation error.
+- The checker updates the RunAll verdict in place and mentions you in a new comment with a link to it. If there is
+  no verdict comment yet, it posts the verdict and mentions you there. If a re-run was cancelled or the results are
+  out of date, the comment says so.
 - For `/run-all`, 🚀 means accepted, 😕 refused. Then a comment of the app account, which mentions you, tells the
   story of the run. It shows the queued build, then an estimate like `⏱ Queued — expected to finish ≈ 21:05 MSK`.
   Each change in ⚙ sends your browser's time zone. Until then, the checker uses UTC. It updates the comment when
