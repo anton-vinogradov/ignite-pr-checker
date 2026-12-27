@@ -224,9 +224,12 @@ class VerdictCardPageTest {
             .isEqualTo("Blockers since the previous RunAll: 1 new · 2 dropped out · 33 still blocking");
         assertThat(some.get("html").asText())
             .contains("title=\"Open the previous RunAll build in TeamCity\">previous RunAll</a>")
-            .contains("<span class=\"delta-new\" title=\"A.a — Cache\">1 new</span>")
-            .contains("<span class=\"delta-fixed\" title=\"No longer blockers: passed, moved to another list, or did not run.\n"
-                + "B.b — Cache\nC.c — PDS\">2 dropped out</span>");
+            .contains("<button class=\"delta-toggle delta-new\" type=\"button\" data-delta-toggle=\"new\" "
+                + "aria-expanded=\"false\" aria-controls=\"deltaPanel\" title=\"Show the changed blockers\">1 new"
+                + "<i class=\"delta-caret\" aria-hidden=\"true\"></i></button>")
+            .contains("<button class=\"delta-toggle delta-fixed\" type=\"button\" data-delta-toggle=\"fixed\" "
+                + "aria-expanded=\"false\" aria-controls=\"deltaPanel\" title=\"Show the changed blockers\">2 dropped out"
+                + "<i class=\"delta-caret\" aria-hidden=\"true\"></i></button>");
         assertThat(some.get("bars").asText()).as("two runs make no bars").isEmpty();
 
         assertThat(nothing.get("hidden").asBoolean()).as("all three zero, two runs: nothing to say").isTrue();
@@ -252,14 +255,22 @@ class VerdictCardPageTest {
                 fixed: [], persisting: 33 };
             page.route('/api/delta', { body: { delta, history: [] } });
             await page.load('?pr=13575');
-            const shown = { text: page.el('delta').textContent, hidden: page.el('deltaRow').classList.contains('hidden') };
+            const newBtn = page.el('deltaNewControl');
+            newBtn.dataset.deltaToggle = 'new';
+            newBtn.closest = () => newBtn;
+            await page.mouse('click', newBtn);
+            const shown = { text: page.el('delta').textContent, hidden: page.el('deltaRow').classList.contains('hidden'),
+                panelOpen: !page.el('deltaPanel').classList.contains('hidden') };
             page.route('/api/analyze', { body: verdict({ prNumber: 13461, buildId: 7001, blockers: [], standing: 'CLEAN',
                 caveats: [] }) });
             page.route('/api/delta', { status: 502, body: { error: 'Bad Gateway' } });
             await page.run('openPr')(13461, true);
             await page.settle();
             const next = { text: page.el('delta').textContent, bars: page.el('trend').innerHTML,
-                hidden: page.el('deltaRow').classList.contains('hidden'), results: page.el('results').classList.contains('hidden') };
+                hidden: page.el('deltaRow').classList.contains('hidden'),
+                panelHidden: page.el('deltaPanel').classList.contains('hidden'),
+                panelHtml: page.el('deltaPanel').innerHTML,
+                results: page.el('results').classList.contains('hidden') };
             page.route('/api/delta', { body: { delta, history: [] } });
             await page.run('loadDelta')(first);
             report({ shown, next, late: { text: page.el('delta').textContent, hidden: page.el('deltaRow').classList.contains('hidden') } });
@@ -267,10 +278,13 @@ class VerdictCardPageTest {
 
         assertThat(out.get("shown").get("text").asText()).isEqualTo("Blockers since the previous RunAll: 1 new · 33 still blocking");
         assertThat(out.get("shown").get("hidden").asBoolean()).isFalse();
+        assertThat(out.get("shown").get("panelOpen").asBoolean()).isTrue();
 
         JsonNode next = out.get("next");
         assertThat(next.get("results").asBoolean()).as("the next PR's results are on screen").isFalse();
         assertThat(next.get("hidden").asBoolean()).as("13575's comparison shown on 13461: " + next.get("text").asText()).isTrue();
+        assertThat(next.get("panelHidden").asBoolean()).isTrue();
+        assertThat(next.get("panelHtml").asText()).isEmpty();
         assertThat(next.get("text").asText()).isEmpty();
         assertThat(next.get("bars").asText()).isEmpty();
 
