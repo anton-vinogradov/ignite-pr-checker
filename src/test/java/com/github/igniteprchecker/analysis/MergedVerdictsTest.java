@@ -11,10 +11,14 @@ import static org.mockito.Mockito.when;
 
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.SuiteChange;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
+import com.github.igniteprchecker.config.GithubProperties;
+import com.github.igniteprchecker.config.TeamcityProperties;
 import com.github.igniteprchecker.github.GithubClient;
 import com.github.igniteprchecker.github.PrSummary;
+import com.github.igniteprchecker.github.ThinClients;
 import com.github.igniteprchecker.tc.TcClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -92,6 +96,42 @@ class MergedVerdictsTest {
         assertThat(restarted.atMerge(PR)).as("the page's head names the ticket from it, and when and at which commit "
             + "the PR was merged").contains(new GithubClient.PullState("IGNITE-28890 Fix it", false, true, MERGED_AT,
                 "5be1c0d", "master"));
+    }
+
+    @Test
+    void mergedSweepAndPublicReportPreserveSuiteChangesAndMergedTimestamp(@TempDir Path dir) {
+        AnalysisProperties igniteCfg = new AnalysisProperties(null, "IgniteTests24Java8_RunAll", null, null, null, null,
+            null);
+        PublicVerdicts publicVerdicts = new PublicVerdicts(mapper,
+            new TeamcityProperties("https://ci2.ignite.apache.org/"),
+            new GithubProperties("apache/ignite", null, 300, null, null),
+            ThinClients.defaults(), igniteCfg, null);
+        AnalysisCache publishingCache = new AnalysisCache(igniteCfg, mapper, publicVerdicts);
+        SuiteChange change = new SuiteChange("IgniteTests24Java8_Cache2", "Cache 2", 9590525L,
+            SuiteChange.Outcome.BROKEN, "execution timeout", null, 9592048L, SuiteChange.Outcome.PASSED, null, 1450,
+            1428, 22, null, "a".repeat(40));
+        AnalysisResult preMerge = new AnalysisResult(PR, 9391879L, "pull/" + PR + "/head", 1_000, List.of(), List.of(),
+            List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 0, 0, 1_791_000_000L, 0, List.of(), List.of(),
+            List.of(), 0, "a".repeat(40), 0).withSuiteChanges(List.of(change));
+        publishingCache.putResult(9391879L, preMerge);
+
+        openAre(13600);
+        when(github.prOutcome(PR)).thenReturn(merged());
+        MergedVerdicts merged = new MergedVerdicts(github, publishingCache, dir, mapper);
+        merged.load();
+        merged.sweep();
+        merged.settled(PR);
+
+        MergedVerdicts reloaded = new MergedVerdicts(github, publishingCache, dir, mapper);
+        reloaded.load();
+        AnalysisResult archived = reloaded.verdict(PR).orElseThrow();
+        assertThat(archived.mergedAt()).isEqualTo(MERGED_AT);
+        assertThat(archived.suiteChanges()).containsExactly(change);
+
+        PublicVerdicts.Report guestReport = publicVerdicts.find("ignite", PR, 9391879L, null).orElseThrow();
+        assertThat(guestReport.mergedAt()).isEqualTo(MERGED_AT);
+        assertThat(guestReport.suiteChanges()).hasSize(1);
+        assertThat(guestReport.suiteChanges().get(0).latestBuildId()).isEqualTo(9592048L);
     }
 
     @Test

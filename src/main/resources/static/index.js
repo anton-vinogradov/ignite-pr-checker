@@ -4263,7 +4263,7 @@ function suiteChangeOutcomeText(c) {
         case 'UNSTABLE':
             return T('crashed near the end — results stand');
         default:
-            return T('suite passed');
+            return T('result unconfirmed');
     }
 }
 
@@ -4285,7 +4285,7 @@ function suiteChangeInitialOutcomeText(c) {
         case 'PASSED':
             return T('suite passed');
         default:
-            return c?.initialReason ? tr(c.initialReason) : T('broke');
+            return c?.initialReason ? tr(c.initialReason) : T('result unconfirmed');
     }
 }
 
@@ -6328,6 +6328,8 @@ function syncVisaFold() {
     syncVerdictSplit();
 }
 
+const visaLineSeq = new Map();
+
 async function loadVisaLine(number) {
     loadPrPost(number); // the PR's group shares the row, and it needs no ticket in the PR title
     const res = lastResult;
@@ -6336,6 +6338,9 @@ async function loadVisaLine(number) {
         return;
     }
     const key = prTag(number, res.repo) + ':' + res.buildId;
+    const seq = (visaLineSeq.get(key) || 0) + 1;
+    visaLineSeq.set(key, seq);
+    while (visaLineSeq.size > VISA_LINES_KEPT) visaLineSeq.delete(visaLineSeq.keys().next().value);
     if (!visaLines.has(key)) visaLines.set(key, null);
     while (visaLines.size > VISA_LINES_KEPT) visaLines.delete(visaLines.keys().next().value);
     paintVisaLine();
@@ -6346,6 +6351,7 @@ async function loadVisaLine(number) {
     } catch (e) {
         line = undefined;
     }
+    if (visaLineSeq.get(key) !== seq) return;
     // A failed answer leaves the group as it was for this run, or takes its "…" away; the next poll asks again.
     if (line !== undefined) visaLines.set(key, line);
     else if (visaLines.get(key) === null) visaLines.set(key, false);
@@ -6637,7 +6643,10 @@ async function postVisa() {
     const refused = answer => {
         sayStatus(notDone(T('Visa not posted'), answer.error), { err: true, aloud: true });
         const was = visaLines.get(row);
-        if (answer.need === 'jira' && was) visaLines.set(row, { ...was, jiraReady: false });
+        if (answer.need === 'jira' && was) {
+            visaLineSeq.set(row, (visaLineSeq.get(row) || 0) + 1);
+            visaLines.set(row, { ...was, jiraReady: false });
+        }
         loadRuns(pr); // the runs, the phase and the visa row as they are now
     };
     let refocus = keepFocus(btn);
@@ -6660,6 +6669,7 @@ async function postVisa() {
         answer = await r.json().catch(() => ({}));
         if (!isOpen(pr, repo)) return;
         if (!r.ok) return refused(answer);
+        visaLineSeq.set(row, (visaLineSeq.get(row) || 0) + 1);
         visaLines.set(row, answer);
         const link = `<a href="${esc(answer.url)}" target="_self" rel="noopener" `
             + `title="${T('Opens the visa in JIRA.')}">${esc(answer.issue)}</a>`;
@@ -6691,12 +6701,16 @@ const PR_POST_OFF = {
 };
 // /api/pr-comment's last answer for each run, by "pr:build": null while the first answer is not in, false when it failed.
 const prPosts = new Map();
+const prPostSeq = new Map();
 let prRetryTimer = null; // paints the PR's group again when its wait for the verdict's TeamCity errors ends
 
 async function loadPrPost(number) {
     const res = lastResult;
     if (!res || res.prNumber !== number) return;
     const key = prTag(number, res.repo) + ':' + res.buildId;
+    const seq = (prPostSeq.get(key) || 0) + 1;
+    prPostSeq.set(key, seq);
+    while (prPostSeq.size > VISA_LINES_KEPT) prPostSeq.delete(prPostSeq.keys().next().value);
     if (!prPosts.has(key)) prPosts.set(key, null);
     while (prPosts.size > VISA_LINES_KEPT) prPosts.delete(prPosts.keys().next().value);
     let row;
@@ -6706,6 +6720,7 @@ async function loadPrPost(number) {
     } catch (e) {
         row = undefined;
     }
+    if (prPostSeq.get(key) !== seq) return;
     if (row !== undefined) prPosts.set(key, row);
     else if (prPosts.get(key) === null) prPosts.set(key, false);
     if (!isOpen(number, res.repo) || lastResult !== res) return;
@@ -6754,20 +6769,20 @@ function paintPrMention(mention) {
     }
     row.classList.remove('hidden');
     if (state === 'queued') {
-        row.textContent = T('Your @mention: queued (GitHub delayed delivery, the bot will send it automatically)');
+        row.textContent = T('Your @mention: queued (GitHub delayed the comment, the bot will post it automatically)');
         return;
     }
     if (state === 'published') {
         if (mention.url && /^https?:\/\//i.test(mention.url)) {
-            row.innerHTML = `<a href="${esc(mention.url)}" target="_self" rel="noopener">${esc(T('Your @mention: delivered ↗'))}</a>`;
+            row.innerHTML = `<a href="${esc(mention.url)}" target="_self" rel="noopener">${esc(T('Your @mention: posted ↗'))}</a>`;
         } else {
-            row.textContent = T('Your @mention: delivered');
+            row.textContent = T('Your @mention: posted');
         }
         return;
     }
     row.textContent = mention.reason === 'expired'
-        ? T('Your @mention: not delivered (expired after 24 h in the retry queue)')
-        : T('Your @mention: not delivered (GitHub rejected the comment)');
+        ? T('Your @mention: not posted (expired after 24 h in the retry queue)')
+        : T('Your @mention: not posted (GitHub rejected the comment)');
 }
 
 // Both a PR command and the starter's posting preference can schedule a comment.
@@ -6814,7 +6829,10 @@ async function postToPr() {
     // The server's no to the preview or to the comment: why, and an account that cannot write greys the button.
     const refused = answer => {
         sayStatus(notDone(T('Verdict not posted to the PR'), answer.error), { err: true, aloud: true });
-        if (answer.bot) prPosts.set(row, { ...c, bot: answer.bot });
+        if (answer.bot) {
+            prPostSeq.set(row, (prPostSeq.get(row) || 0) + 1);
+            prPosts.set(row, { ...c, bot: answer.bot });
+        }
         loadRuns(pr); // the runs, the phase and the row as they are now
     };
     let refocus = keepFocus(btn);
@@ -6838,6 +6856,7 @@ async function postToPr() {
         answer = await r.json().catch(() => ({}));
         if (!isOpen(pr, repo)) return;
         if (!r.ok) return refused(answer);
+        prPostSeq.set(row, (prPostSeq.get(row) || 0) + 1);
         prPosts.set(row, answer);
         const link = `<a href="${esc(answer.url)}" target="_self" rel="noopener" `
             + `title="${T('Opens the comment on GitHub.')}">PR #${esc(pr)}</a>`;

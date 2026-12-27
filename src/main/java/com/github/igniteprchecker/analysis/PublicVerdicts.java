@@ -211,6 +211,9 @@ public class PublicVerdicts implements SnapshotCache {
             if (previous.revision() != null && report.revision() == null)
                 report = report.withRevision(previous.revision());
             report = preserveSuiteCheck(previous, report);
+            if (previous.computedAt() == report.computedAt() && previous.incomplete() == report.incomplete()
+                && !previous.suiteChanges().isEmpty() && report.suiteChanges().isEmpty())
+                report = report.withSuiteChanges(previous.suiteChanges());
             if (previous.mergedAt() != null && previous.mergedAt() > 0
                 && (report.mergedAt() == null || report.mergedAt() <= 0))
                 return;
@@ -232,6 +235,7 @@ public class PublicVerdicts implements SnapshotCache {
         // A public snapshot can lack reasons or upstream grouping recovered from the same analysis. Keep the
         // revision TeamCity confirmed when the comment was published.
         if (previous != null && previous.computedAt() == report.computedAt()
+            && Objects.equals(previous.mergedAt(), report.mergedAt())
             && previous.incomplete() == report.incomplete() && (previous.revision() != null || report.revision() == null)
             && (previous.filtered().stream().anyMatch(t -> t.reason() != null)
                 && report.filtered().stream().noneMatch(t -> t.reason() != null)
@@ -544,6 +548,14 @@ public class PublicVerdicts implements SnapshotCache {
                 shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
                 baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
                 recoveredBuild, otherCodeRuns, rules, liveBuildId, check, suiteChanges);
+        }
+
+        private Report withSuiteChanges(List<SuiteChange> changes) {
+            return new Report(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused,
+                mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
+                shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
+                baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
+                recoveredBuild, otherCodeRuns, rules, liveBuildId, suiteCheck, changes);
         }
 
         boolean selectedBase() {

@@ -1708,7 +1708,7 @@ public class StandingVisas implements SnapshotCache {
             }
 
             GithubClient.PostedComment posted = github.appComment(pr, user, "@" + login + " " + body);
-            if (posted == null)
+            if (posted == null || posted.id() <= 0)
                 return CommentPost.of(CommentPost.NO_BOT);
 
             keepRunComment(buildId, new RunComment(null, pr, posted.id(), posted.htmlUrl(), null, key));
@@ -1727,6 +1727,11 @@ public class StandingVisas implements SnapshotCache {
         Owed owed = e == null ? null : e.handled().owed().get(pr);
 
         return owed != null && owed.buildId() == buildId && owed.comment() && e.options().ghComment();
+    }
+
+    /** Whether any enrolled user's settled verdict comment for {@code buildId} on {@code pr} is still owed. */
+    public boolean anyVerdictCommentDue(int pr, long buildId) {
+        return enrolled.keySet().stream().anyMatch(u -> verdictCommentDue(u, pr, buildId));
     }
 
     /**
@@ -2349,10 +2354,12 @@ public class StandingVisas implements SnapshotCache {
             GithubClient.PostedComment c = pressed != null && edited(repo, pr, user, pressed.commentId(), body)
                 ? new GithubClient.PostedComment(pressed.commentId(), pressed.url())
                 : github.appComment(repo, pr, user, body);
-            if (c != null)
+            if (c != null && c.id() > 0) {
                 keepRunComment(buildId, new RunComment(repo, pr, c.id(), c.htmlUrl(), fromPage, verdictKey(res)));
+                return c;
+            }
 
-            return c;
+            return null;
         }
     }
 

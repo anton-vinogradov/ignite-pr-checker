@@ -208,6 +208,7 @@ public class ChainCollector {
         Set<Long> newerChainSuites = new HashSet<>();
         Map<String, Long> fullRuns = new HashMap<>();
         Map<Long, TcModel.Build> rerunBuilds = new HashMap<>();
+        Map<Long, RerunFailures> rerunFailures = new HashMap<>();
         List<RunRef> newerRuns = new ArrayList<>();
         String chainRevision = revisionOf(build);
         if (chainRevision != null) {
@@ -236,6 +237,7 @@ public class ChainCollector {
                 .<Callable<SuiteResult>>map(dep -> () -> suiteResultOf(token, dep, masterCounts))
                 .toList();
             for (SuiteResult r : Parallel.run(pool, rTasks)) {
+                rerunFailures.put(r.run().id(), RerunFailures.of(r.tests()));
                 supersede(broken, unstable, r);
                 noteFullRun(fullRuns, r, masterCounts);
                 newerRuns.add(runRef(r.run()));
@@ -250,6 +252,7 @@ public class ChainCollector {
         for (SuiteResult r : Parallel.run(pool, reruns)) {
             if (finishedWithResult(r.run()))
                 rerunBuilds.put(r.run().id(), r.run());
+            rerunFailures.put(r.run().id(), RerunFailures.of(r.tests()));
             supersede(broken, unstable, r);
             noteFullRun(fullRuns, r, masterCounts);
             newerRuns.add(runRef(r.run()));
@@ -319,7 +322,7 @@ public class ChainCollector {
             TcDates.epochSeconds(build.queuedDate()), TcDates.epochSeconds(build.startDate()),
             TcDates.epochSeconds(build.finishDate()), unstable, cancelled, chainRevision, newerRuns,
             missing, cutoff, baseId, masterCounts,
-            wave0Suites(build, shrunk, initialFailures, subjectRunning, rerunBuilds));
+            wave0Suites(build, shrunk, initialFailures, subjectRunning, rerunBuilds, rerunFailures));
     }
 
     private static List<String> missingBaseline(List<TcModel.Build> suites, Map<String, Integer> counts) {
@@ -765,11 +768,17 @@ public class ChainCollector {
 
     static Wave0Suites wave0Suites(TcModel.Build chainBuild, List<ShrunkSuite> shrunkSuites) {
         return wave0Suites(chainBuild, shrunkSuites, List.of(),
-            chainBuild != null && !"finished".equalsIgnoreCase(chainBuild.state()), Map.of());
+            chainBuild != null && !"finished".equalsIgnoreCase(chainBuild.state()), Map.of(), Map.of());
     }
 
     static Wave0Suites wave0Suites(TcModel.Build chainBuild, List<ShrunkSuite> shrunkSuites,
         List<SuiteResult> initialFailures, boolean subjectRunning, Map<Long, TcModel.Build> rerunBuilds) {
+        return wave0Suites(chainBuild, shrunkSuites, initialFailures, subjectRunning, rerunBuilds, Map.of());
+    }
+
+    static Wave0Suites wave0Suites(TcModel.Build chainBuild, List<ShrunkSuite> shrunkSuites,
+        List<SuiteResult> initialFailures, boolean subjectRunning, Map<Long, TcModel.Build> rerunBuilds,
+        Map<Long, RerunFailures> rerunFailures) {
         if (chainBuild == null)
             return Wave0Suites.EMPTY;
         List<TcModel.Build> deps = depBuilds(chainBuild);
@@ -822,7 +831,8 @@ public class ChainCollector {
         });
 
         return new Wave0Suites(Map.copyOf(ids), Set.copyOf(incomplete), Map.copyOf(counts),
-            Map.copyOf(initialSuites), rerunBuilds == null ? Map.of() : Map.copyOf(rerunBuilds));
+            Map.copyOf(initialSuites), rerunBuilds == null ? Map.of() : Map.copyOf(rerunBuilds),
+            rerunFailures == null ? Map.of() : Map.copyOf(rerunFailures));
     }
 
     private static Wave0Suite wave0SuiteOf(String suite, TcModel.Build dep, SuiteResult sr, ShrunkSuite sh,
@@ -861,27 +871,46 @@ public class ChainCollector {
         return null;
     }
 
+    public record RerunFailures(Set<Long> testIds, int rawCount) {
+        public RerunFailures {
+            testIds = testIds == null ? Set.of() : Set.copyOf(testIds);
+        }
+
+        static RerunFailures of(List<FailedTest> tests) {
+            if (tests == null || tests.isEmpty())
+                return new RerunFailures(Set.of(), 0);
+            return new RerunFailures(tests.stream().map(FailedTest::testId).collect(Collectors.toSet()), tests.size());
+        }
+    }
+
     public record Wave0Suite(String suite, String suiteName, long buildId, SuiteChange.Outcome outcome, String reason,
         Integer failedTests, BrokenSuite broken, ShrunkSuite shrunk) {
     }
 
     public record Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete, Map<String, Integer> testCounts,
-        Map<String, Wave0Suite> initialSuites, Map<Long, TcModel.Build> rerunBuilds) {
-        static final Wave0Suites EMPTY = new Wave0Suites(Map.of(), null, Map.of(), Map.of(), Map.of());
+        Map<String, Wave0Suite> initialSuites, Map<Long, TcModel.Build> rerunBuilds,
+        Map<Long, RerunFailures> rerunFailures) {
+        static final Wave0Suites EMPTY = new Wave0Suites(Map.of(), null, Map.of(), Map.of(), Map.of(), Map.of());
 
         public Wave0Suites {
             buildIds = buildIds == null ? Map.of() : Map.copyOf(buildIds);
             testCounts = testCounts == null ? Map.of() : Map.copyOf(testCounts);
             initialSuites = initialSuites == null ? Map.of() : Map.copyOf(initialSuites);
             rerunBuilds = rerunBuilds == null ? Map.of() : Map.copyOf(rerunBuilds);
+            rerunFailures = rerunFailures == null ? Map.of() : Map.copyOf(rerunFailures);
+        }
+
+        public Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete, Map<String, Integer> testCounts,
+            Map<String, Wave0Suite> initialSuites, Map<Long, TcModel.Build> rerunBuilds) {
+            this(buildIds, incomplete, testCounts, initialSuites, rerunBuilds, Map.of());
         }
 
         public Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete, Map<String, Integer> testCounts) {
-            this(buildIds, incomplete, testCounts, Map.of(), Map.of());
+            this(buildIds, incomplete, testCounts, Map.of(), Map.of(), Map.of());
         }
 
         public Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete) {
-            this(buildIds, incomplete, Map.of(), Map.of(), Map.of());
+            this(buildIds, incomplete, Map.of(), Map.of(), Map.of(), Map.of());
         }
     }
 

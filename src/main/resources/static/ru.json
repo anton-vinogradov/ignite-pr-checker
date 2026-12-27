@@ -1902,6 +1902,7 @@
     "Tested commit {0}": "Проверенный коммит {0}",
     "This suite build ran on commit {0} (different from the rest of the RunAll)": "Эта сборка сьюты шла на коммите {0} (отличается от остального RunAll)",
     "suite passed": "прошла",
+    "result unconfirmed": "результат не подтверждён",
     "{0} tests ran": "запустилось тестов: {0}",
     "tests failed": "есть падения",
     "partial run — fewer tests": "неполный прогон — меньше тестов",
@@ -1915,10 +1916,10 @@
     "Excluded failures ({0})": "Исключённые падения ({0})",
     "Open “Not blamed on this PR”": "Открыть «Не вменено этому PR»",
     "Other excluded failures": "Другие исключённые падения",
-    "Your @mention: queued (GitHub delayed delivery, the bot will send it automatically)": "Упоминание @mention: в очереди (GitHub задержал отправку, бот доставит автоматически)",
-    "Your @mention: delivered": "Упоминание @mention: доставлено",
-    "Your @mention: delivered ↗": "Упоминание @mention: доставлено ↗",
-    "Your @mention: not delivered (expired after 24 h in the retry queue)": "Упоминание @mention: не доставлено (истекли 24 ч ожидания в очереди)",
-    "Your @mention: not delivered (GitHub rejected the comment)": "Упоминание @mention: не доставлено (GitHub отклонил отправку)"
+    "Your @mention: queued (GitHub delayed the comment, the bot will post it automatically)": "Упоминание @mention: в очереди (GitHub задержал комментарий, бот опубликует автоматически)",
+    "Your @mention: posted": "Упоминание @mention: опубликовано",
+    "Your @mention: posted ↗": "Упоминание @mention: опубликовано ↗",
+    "Your @mention: not posted (expired after 24 h in the retry queue)": "Упоминание @mention: не опубликовано (истекли 24 ч ожидания в очереди)",
+    "Your @mention: not posted (GitHub rejected the comment)": "Упоминание @mention: не опубликовано (GitHub отклонил комментарий)"
   }
 }

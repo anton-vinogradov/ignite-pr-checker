@@ -541,6 +541,7 @@ class RerunFailedCommandTest {
     @Test
     void aRemovedBuildGivesAnInconclusiveReplyAndReleasesTheWave() {
         commands.poll();
+        assertThat(commands.awaitsCommentUpdate(null, 42, 100)).isFalse();
         when(tc.suiteRun(TOKEN, 201)).thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
 
         commands.updateEtas();
@@ -549,6 +550,21 @@ class RerunFailedCommandTest {
 
         verify(github).appComment(eq(42), eq("alice"), contains("cancelled or removed"));
         verify(tc, times(2)).queuePinned(eq(TOKEN), eq(pin("Cache")), eq(true), anyString());
+    }
+
+    @Test
+    void deferredNoticeForRemovedBuildDoesNotPromiseAutomaticVerdictCommentUpdate() {
+        commands.poll();
+        when(tc.suiteRun(TOKEN, 201)).thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
+        when(github.appComment(eq(42), eq("alice"), contains("cancelled or removed")))
+            .thenThrow(new GithubClient.WriteDeferred("rate limit"));
+
+        commands.updateEtas();
+
+        assertThat(commands.awaitsCommentUpdate(null, 42, 100)).isFalse();
+        assertThat(commands.mentionFor(null, 42, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state)
+            .isEqualTo(PrCommands.MentionDelivery.QUEUED);
     }
 
     @Test

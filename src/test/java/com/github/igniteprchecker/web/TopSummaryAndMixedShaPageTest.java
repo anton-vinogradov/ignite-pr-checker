@@ -267,12 +267,123 @@ class TopSummaryAndMixedShaPageTest {
             .contains("Your @mention: queued");
         assertThat(out.at("/queued/clean").asBoolean()).isTrue();
         assertThat(out.at("/published/html").asText())
-            .contains("https://github.com/apache/ignite/pull/13575#issuecomment-4200", "Your @mention: delivered ↗");
+            .contains("https://github.com/apache/ignite/pull/13575#issuecomment-4200", "Your @mention: posted ↗");
         assertThat(out.at("/published/clean").asBoolean()).isTrue();
         assertThat(out.at("/expired/text").asText())
-            .contains("Your @mention: not delivered (expired after 24 h in the retry queue)");
+            .contains("Your @mention: not posted (expired after 24 h in the retry queue)");
         assertThat(out.at("/expired/clean").asBoolean()).isTrue();
         assertThat(out.get("otherViewerHidden").asBoolean()).isTrue();
+    }
+
+    @Test
+    void unknownSuiteChangeOutcomeNeverDefaultsToSuitePassed() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            page.route('/api/pr-title', { body: { title: 'IGNITE-29049 Unknown suite outcome' } });
+            page.route('/api/pr-comment', { body: { bot: 'ready', url: null } });
+            page.route('/api/analyze', { body: verdict({
+                blockers: [],
+                standing: 'CLEAN',
+                caveats: [],
+                suiteChanges: [{
+                    suite: 'IgniteTests24Java8_Cache2',
+                    suiteName: 'Cache 2',
+                    initialBuildId: 9590525,
+                    initialOutcome: 'BROKEN',
+                    latestBuildId: 9592048,
+                    latestOutcome: 'UNRECOGNIZED_FUTURE_CODE'
+                }]
+            }) });
+            await page.load('?pr=13575');
+            await page.settle();
+            report({ suiteChangesText: page.text('suiteChangesBox') });
+            """);
+
+        assertThat(out.get("suiteChangesText").asText())
+            .contains("result unconfirmed")
+            .doesNotContain("suite passed");
+    }
+
+    @Test
+    void outOfOrderPublicationResponsesDoNotOverwriteNewerVerdictChangedState() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            const sha = 'a'.repeat(40);
+            let prCommentCalls = 0;
+            let visaCalls = 0;
+            let resolveFirstComment;
+            let resolveFirstVisa;
+            let resolvePrTests;
+            page.route('/api/pr-title', { body: { title: 'IGNITE-29049 Out-of-order response' } });
+            page.route('/api/analyze', { body: verdict({
+                revision: sha,
+                blockers: [],
+                standing: 'CLEAN',
+                caveats: [],
+                abandonedTests: { state: 'NO_DATA', sha }
+            }) });
+            page.route('/api/pr-comment', () => {
+                prCommentCalls++;
+                if (prCommentCalls === 1)
+                    return new Promise(resolve => { resolveFirstComment = resolve; });
+                return { body: { bot: 'ready', url: '""" + COMMENT + """
+                ', current: false } };
+            });
+            page.route('/api/visa', () => {
+                visaCalls++;
+                if (visaCalls === 1)
+                    return new Promise(resolve => { resolveFirstVisa = resolve; });
+                return { body: { state: 'posted', issue: 'IGNITE-29049', yoursIn: 'IGNITE-29049', jiraReady: true,
+                    url: 'https://issues.apache.org/jira/browse/IGNITE-29049?focusedCommentId=1', current: false } };
+            });
+            page.route('/api/pr-tests', () => new Promise(resolve => { resolvePrTests = resolve; }));
+            await page.load('?pr=13575');
+            await page.settle();
+            resolvePrTests({ body: {
+                buildId: 9001,
+                runsKnown: true,
+                classes: [{ name: 'org.apache.ignite.NewUnlistedTest', path: 'NewUnlistedTest.java',
+                    added: true, notInSuite: true, runs: [] }],
+                suiteCheck: { state: 'FAILED', sha, url: 'https://github.com/apache/ignite/actions/runs/1',
+                    elsewhere: [] }
+            } });
+            await page.settle();
+            const afterSecond = {
+                prLine: page.text('prLine'),
+                prBtnHidden: page.el('prPost').classList.contains('hidden'),
+                prBtnText: page.text('prPost'),
+                visaLine: page.text('visaLine'),
+                visaBtnHidden: page.el('visaPost').classList.contains('hidden'),
+                visaBtnText: page.text('visaPost')
+            };
+            resolveFirstComment({ body: { bot: 'ready', url: '""" + COMMENT + """
+            ', current: true } });
+            resolveFirstVisa({ body: { state: 'posted', issue: 'IGNITE-29049', yoursIn: 'IGNITE-29049', jiraReady: true,
+                url: 'https://issues.apache.org/jira/browse/IGNITE-29049?focusedCommentId=1', current: true } });
+            await page.settle();
+            report({
+                afterSecond,
+                afterStaleFirst: {
+                    prLine: page.text('prLine'),
+                    prBtnHidden: page.el('prPost').classList.contains('hidden'),
+                    prBtnText: page.text('prPost'),
+                    visaLine: page.text('visaLine'),
+                    visaBtnHidden: page.el('visaPost').classList.contains('hidden'),
+                    visaBtnText: page.text('visaPost')
+                }
+            });
+            """);
+
+        assertThat(out.at("/afterSecond/prLine").asText()).isEqualTo("posted, verdict changed");
+        assertThat(out.at("/afterSecond/prBtnHidden").asBoolean()).isFalse();
+        assertThat(out.at("/afterSecond/prBtnText").asText()).isEqualTo("Update");
+        assertThat(out.at("/afterSecond/visaLine").asText()).isEqualTo("posted, verdict changed");
+        assertThat(out.at("/afterSecond/visaBtnHidden").asBoolean()).isFalse();
+        assertThat(out.at("/afterSecond/visaBtnText").asText()).isEqualTo("Update");
+        assertThat(out.at("/afterStaleFirst/prLine").asText()).isEqualTo("posted, verdict changed");
+        assertThat(out.at("/afterStaleFirst/prBtnHidden").asBoolean()).isFalse();
+        assertThat(out.at("/afterStaleFirst/prBtnText").asText()).isEqualTo("Update");
+        assertThat(out.at("/afterStaleFirst/visaLine").asText()).isEqualTo("posted, verdict changed");
+        assertThat(out.at("/afterStaleFirst/visaBtnHidden").asBoolean()).isFalse();
+        assertThat(out.at("/afterStaleFirst/visaBtnText").asText()).isEqualTo("Update");
     }
 
     @Test

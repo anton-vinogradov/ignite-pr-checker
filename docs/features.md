@@ -331,7 +331,7 @@ own tests, and what was not blamed on the PR.
   re-runs within the same RunAll with links to the initial and latest TeamCity builds, verified test counts under
   **Details**, `partial run — fewer tests` for short `-Dtest` runs, an expandable breakdown of excluded failures, and
   the blocker delta against the previous RunAll. **Publication** shows the PR comment status with a direct GitHub link,
-  notes when the bot will update a delayed comment automatically, shows your own `@mention` delivery state when you
+  notes when the bot will update a delayed comment automatically, shows whether your own `@mention` comment was posted when you
   triggered a PR command, flags an already-posted clean comment or visa as `posted, verdict changed` if `not in any suite`
   test classes are confirmed later on the same commit, and folds `JIRA · No visa` until clicked when the PR title names
   no ticket. Guests see a single-column `Read-only` report without action buttons or `@mention` state. In a `mixed` run,

@@ -70,6 +70,8 @@ class OutboxTest {
         });
         when(tc.triggerRunAll("tc", PR, false)).thenReturn(new TcModel.Build(9400000L, null, "queued",
             "pull/13800/head", null, null, null, null, null, null, null, null, null, null, null, null, null, null));
+        when(github.appComment(anyInt(), any(), anyString()))
+            .thenReturn(new GithubClient.PostedComment(500L, "https://github.com/apache/ignite/pull/" + PR + "#issuecomment-500"));
         when(github.appReact(PR, "author", 1L, "rocket")).thenThrow(new GithubClient.WriteDeferred("wait"))
             .thenReturn(true);
     }
