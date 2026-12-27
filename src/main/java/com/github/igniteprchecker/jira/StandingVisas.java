@@ -3800,7 +3800,13 @@ public class StandingVisas implements SnapshotCache {
             String.join(";", Caveats.keyOf(r)));
         // Existing master comments and visas already store this key without a branch.
         String branch = Caveats.comparisonBranch(r);
-        return TcClient.isMaster(branch) ? key : key + "\ntarget=" + branch;
+        if (!TcClient.isMaster(branch))
+            key += "\ntarget=" + branch;
+        List<String> nonSuited = r.nonSuitedClasses();
+        if (!nonSuited.isEmpty())
+            key += "\nnonSuited=" + nonSuited.stream().sorted().distinct()
+                .collect(java.util.stream.Collectors.joining(","));
+        return key;
     }
 
     /**

@@ -6,6 +6,7 @@ import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.ProblemKind;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
+import com.github.igniteprchecker.analysis.model.SuiteChange;
 import com.github.igniteprchecker.analysis.model.Upstream;
 import com.github.igniteprchecker.tc.TcClient;
 import com.github.igniteprchecker.tc.TcDates;
@@ -180,7 +181,8 @@ public class ChainCollector {
         List<BrokenSuite> broken = new ArrayList<>();
         List<BrokenSuite> unstable = new ArrayList<>();
         Set<Candidate> seen = new HashSet<>();
-        for (SuiteResult r : Parallel.run(pool, tasks)) {
+        List<SuiteResult> initialFailures = Parallel.run(pool, tasks);
+        for (SuiteResult r : initialFailures) {
             if (r.broken() != null)
                 broken.add(r.broken());
             if (r.unstable() != null)
@@ -205,6 +207,7 @@ public class ChainCollector {
         long liveBuildId = subjectRunning ? build.id() : 0;
         Set<Long> newerChainSuites = new HashSet<>();
         Map<String, Long> fullRuns = new HashMap<>();
+        Map<Long, TcModel.Build> rerunBuilds = new HashMap<>();
         List<RunRef> newerRuns = new ArrayList<>();
         String chainRevision = revisionOf(build);
         if (chainRevision != null) {
@@ -223,7 +226,11 @@ public class ChainCollector {
                 liveBuildId = Math.max(liveBuildId, chain.id());
             }
             TcModel.Build rBuild = chainWithDeps(token, chain.id());
-            depBuilds(rBuild).forEach(dep -> newerChainSuites.add(dep.id()));
+            for (TcModel.Build dep : depBuilds(rBuild)) {
+                newerChainSuites.add(dep.id());
+                if (finishedWithResult(dep))
+                    rerunBuilds.put(dep.id(), dep);
+            }
             List<Callable<SuiteResult>> rTasks = depBuilds(rBuild).stream()
                 .filter(dep -> "finished".equalsIgnoreCase(dep.state()) && failedStatus(dep))
                 .<Callable<SuiteResult>>map(dep -> () -> suiteResultOf(token, dep, masterCounts))
@@ -241,6 +248,8 @@ public class ChainCollector {
         List<Callable<SuiteResult>> reruns =
             singleSuiteReruns(token, later.failedSuites(), build, newerChainSuites, masterCounts, counted);
         for (SuiteResult r : Parallel.run(pool, reruns)) {
+            if (finishedWithResult(r.run()))
+                rerunBuilds.put(r.run().id(), r.run());
             supersede(broken, unstable, r);
             noteFullRun(fullRuns, r, masterCounts);
             newerRuns.add(runRef(r.run()));
@@ -309,7 +318,8 @@ public class ChainCollector {
             ran, reused, interrupted, cancelled.size(), live, liveBuildId,
             TcDates.epochSeconds(build.queuedDate()), TcDates.epochSeconds(build.startDate()),
             TcDates.epochSeconds(build.finishDate()), unstable, cancelled, chainRevision, newerRuns,
-            missing, cutoff, baseId, masterCounts, wave0Suites(build, shrunk));
+            missing, cutoff, baseId, masterCounts,
+            wave0Suites(build, shrunk, initialFailures, subjectRunning, rerunBuilds));
     }
 
     private static List<String> missingBaseline(List<TcModel.Build> suites, Map<String, Integer> counts) {
@@ -754,26 +764,45 @@ public class ChainCollector {
     }
 
     static Wave0Suites wave0Suites(TcModel.Build chainBuild, List<ShrunkSuite> shrunkSuites) {
+        return wave0Suites(chainBuild, shrunkSuites, List.of(),
+            chainBuild != null && !"finished".equalsIgnoreCase(chainBuild.state()), Map.of());
+    }
+
+    static Wave0Suites wave0Suites(TcModel.Build chainBuild, List<ShrunkSuite> shrunkSuites,
+        List<SuiteResult> initialFailures, boolean subjectRunning, Map<Long, TcModel.Build> rerunBuilds) {
         if (chainBuild == null)
             return Wave0Suites.EMPTY;
         List<TcModel.Build> deps = depBuilds(chainBuild);
         if (deps.isEmpty())
             return Wave0Suites.EMPTY;
 
-        Map<String, Long> ids = new HashMap<>();
-        Map<String, Integer> counts = new HashMap<>();
+        Map<Long, SuiteResult> failedById = new HashMap<>();
+        if (initialFailures != null) {
+            for (SuiteResult sr : initialFailures) {
+                if (sr != null && sr.run() != null)
+                    failedById.put(sr.run().id(), sr);
+            }
+        }
+        Map<Long, ShrunkSuite> shrunkById = new HashMap<>();
         Set<String> incomplete = new HashSet<>();
         if (shrunkSuites != null) {
             for (ShrunkSuite s : shrunkSuites) {
                 if (s.suite() != null)
                     incomplete.add(s.suite());
+                if (s.suiteBuildId() > 0)
+                    shrunkById.put(s.suiteBuildId(), s);
             }
         }
+
+        Map<String, Long> ids = new HashMap<>();
+        Map<String, Integer> counts = new HashMap<>();
+        Map<String, TcModel.Build> newestWave0Dep = new HashMap<>();
         for (TcModel.Build dep : deps) {
             String suite = dep.buildTypeId();
             if (suite == null)
                 continue;
             ids.merge(suite, dep.id(), Math::max);
+            newestWave0Dep.merge(suite, dep, (a, b) -> a.id() >= b.id() ? a : b);
             if (dep.testOccurrences() != null && dep.testOccurrences().count() > 0)
                 counts.merge(suite, dep.testOccurrences().count(), Math::max);
             if (!"finished".equalsIgnoreCase(dep.state())
@@ -784,19 +813,75 @@ public class ChainCollector {
                 incomplete.add(suite);
         }
 
-        return new Wave0Suites(Map.copyOf(ids), Set.copyOf(incomplete), Map.copyOf(counts));
+        Map<String, Wave0Suite> initialSuites = new HashMap<>();
+        newestWave0Dep.forEach((suite, dep) -> {
+            Wave0Suite info = wave0SuiteOf(suite, dep, failedById.get(dep.id()), shrunkById.get(dep.id()),
+                subjectRunning);
+            if (info != null)
+                initialSuites.put(suite, info);
+        });
+
+        return new Wave0Suites(Map.copyOf(ids), Set.copyOf(incomplete), Map.copyOf(counts),
+            Map.copyOf(initialSuites), rerunBuilds == null ? Map.of() : Map.copyOf(rerunBuilds));
     }
 
-    public record Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete, Map<String, Integer> testCounts) {
-        static final Wave0Suites EMPTY = new Wave0Suites(Map.of(), null, Map.of());
+    private static Wave0Suite wave0SuiteOf(String suite, TcModel.Build dep, SuiteResult sr, ShrunkSuite sh,
+        boolean subjectRunning) {
+        String name = dep.buildType() != null && dep.buildType().name() != null ? dep.buildType().name() : suite;
+        if (sr != null && sr.broken() != null)
+            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.BROKEN, null, null, sr.broken(), null);
+        if (sh != null) {
+            Integer failed = sr != null && !sr.tests().isEmpty() ? Integer.valueOf(sr.tests().size()) : null;
+            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.SHRUNK, null, failed, null, sh);
+        }
+        if (sr != null) {
+            Integer failed = sr.tests().isEmpty()
+                ? (dep.testOccurrences() != null ? dep.testOccurrences().failed() : null)
+                : Integer.valueOf(sr.tests().size());
+            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.FAILED_TESTS, null, failed,
+                sr.unstable(), null);
+        }
+        if (failedStatus(dep) && "finished".equalsIgnoreCase(dep.state())) {
+            Integer failed = dep.testOccurrences() != null ? dep.testOccurrences().failed() : null;
+            SuiteChange.Outcome outcome = failed != null && failed > 0
+                ? SuiteChange.Outcome.FAILED_TESTS : SuiteChange.Outcome.BROKEN;
+            String reason = outcome == SuiteChange.Outcome.BROKEN ? "suite failed" : null;
+            return new Wave0Suite(suite, name, dep.id(), outcome, reason, failed, null, null);
+        }
+        if ("finished".equalsIgnoreCase(dep.state()) && "SUCCESS".equals(dep.status()))
+            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.PASSED, null, null, null, null);
+        boolean cancelled = "finished".equalsIgnoreCase(dep.state())
+            ? !"SUCCESS".equals(dep.status()) && !failedStatus(dep)
+            : !subjectRunning;
+        if (cancelled) {
+            String reason = failedUpstream(dep) != null ? ProblemKind.DEPENDENCY.said()
+                : cancelledByTeamCity(dep) ? "cancelled by TeamCity" : "cancelled";
+            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.CANCELLED, reason, null, null, null);
+        }
+        return null;
+    }
+
+    public record Wave0Suite(String suite, String suiteName, long buildId, SuiteChange.Outcome outcome, String reason,
+        Integer failedTests, BrokenSuite broken, ShrunkSuite shrunk) {
+    }
+
+    public record Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete, Map<String, Integer> testCounts,
+        Map<String, Wave0Suite> initialSuites, Map<Long, TcModel.Build> rerunBuilds) {
+        static final Wave0Suites EMPTY = new Wave0Suites(Map.of(), null, Map.of(), Map.of(), Map.of());
 
         public Wave0Suites {
             buildIds = buildIds == null ? Map.of() : Map.copyOf(buildIds);
             testCounts = testCounts == null ? Map.of() : Map.copyOf(testCounts);
+            initialSuites = initialSuites == null ? Map.of() : Map.copyOf(initialSuites);
+            rerunBuilds = rerunBuilds == null ? Map.of() : Map.copyOf(rerunBuilds);
+        }
+
+        public Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete, Map<String, Integer> testCounts) {
+            this(buildIds, incomplete, testCounts, Map.of(), Map.of());
         }
 
         public Wave0Suites(Map<String, Long> buildIds, Set<String> incomplete) {
-            this(buildIds, incomplete, Map.of());
+            this(buildIds, incomplete, Map.of(), Map.of(), Map.of());
         }
     }
 

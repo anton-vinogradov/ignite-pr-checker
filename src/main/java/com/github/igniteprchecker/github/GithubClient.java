@@ -297,8 +297,15 @@ public class GithubClient implements SnapshotCache {
             .body(java.util.Map.of("body", body))
             .retrieve().body(java.util.Map.class));
 
-        return c == null ? null
-            : new PostedComment(((Number)c.get("id")).longValue(), String.valueOf(c.get("html_url")));
+        if (c == null)
+            return null;
+        Object id = c.get("id");
+        if (!(id instanceof Number n))
+            throw new IllegalStateException("GitHub did not confirm the posted comment id");
+        Object url = c.get("html_url");
+
+        return new PostedComment(n.longValue(),
+            url instanceof String s && !s.isBlank() ? s : commentUrl(repo, pr, n.longValue()));
     }
 
     /** Edits a comment of the app account in the PR, as {@link #appComment} posts one. False without the token. */
@@ -1290,7 +1297,12 @@ public class GithubClient implements SnapshotCache {
 
     /** Where a comment of a PR is seen on GitHub. */
     public String commentUrl(int prNumber, long commentId) {
-        return "https://github.com/" + props.repo() + "/pull/" + prNumber + "#issuecomment-" + commentId;
+        return commentUrl(props.repo(), prNumber, commentId);
+    }
+
+    /** Where a comment of a PR of {@code repo} is seen on GitHub. */
+    public String commentUrl(String repo, int prNumber, long commentId) {
+        return "https://github.com/" + repo + "/pull/" + prNumber + "#issuecomment-" + commentId;
     }
 
     /** The repo whose open PRs the checker lists and checks: {@code GITHUB_REPO}. */

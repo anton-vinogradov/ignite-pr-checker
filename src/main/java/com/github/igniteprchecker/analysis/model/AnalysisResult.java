@@ -101,7 +101,8 @@ public record AnalysisResult(
     /** Latest finished re-run per suite. Null for verdicts saved before these IDs were retained. */
     Map<String, Long> latestSuiteBuilds,
     Set<String> incompleteWave0Suites,
-    AbandonedTests abandonedTests
+    AbandonedTests abandonedTests,
+    List<SuiteChange> suiteChanges
 ) {
     public AnalysisResult {
         latestSuiteBuilds = latestSuiteBuilds == null ? null : Map.copyOf(latestSuiteBuilds);
@@ -113,6 +114,7 @@ public record AnalysisResult(
         unverified = unverified == null ? List.of() : unverified;
         otherCodeRuns = otherCodeRuns == null ? List.of() : otherCodeRuns;
         runsAtMerge = runsAtMerge == null ? List.of() : runsAtMerge;
+        suiteChanges = suiteChanges == null ? List.of() : List.copyOf(suiteChanges);
     }
 
     /** The broken and never-run suites grouped by what broke them (see {@link BrokenGroup}). */
@@ -133,12 +135,28 @@ public record AnalysisResult(
         long incompleteSince, String revision, long mergedAt, List<RunRef> otherCodeRuns, List<RunRef> runsAtMerge,
         String targetBranch, List<String> missingBaselineSuites, Set<String> sameOnTarget, long baselineAt,
         long baselineBuildId, String prEvidenceHash, boolean outdatedRules, Map<String, Long> latestSuiteBuilds,
+        Set<String> incompleteWave0Suites, AbandonedTests abandonedTests) {
+        this(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites, shrunkSuites,
+            suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt,
+            branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision, mergedAt,
+            otherCodeRuns, runsAtMerge, targetBranch, missingBaselineSuites, sameOnTarget, baselineAt, baselineBuildId,
+            prEvidenceHash, outdatedRules, latestSuiteBuilds, incompleteWave0Suites, abandonedTests, List.of());
+    }
+
+    public AnalysisResult(int prNumber, long buildId, String branchName, long computedAt, List<TestVerdict> blockers,
+        List<TestVerdict> watch, List<TestVerdict> filtered, List<BrokenSuite> brokenSuites,
+        List<ShrunkSuite> shrunkSuites, int suitesRan, int suitesReused, boolean interrupted, int canceledSuites,
+        boolean live, long liveBuildId, long queuedAt, long startedAt, long finishedAt, long branchWatermarkAt,
+        List<BrokenSuite> unstableSuites, List<CancelledSuite> cancelledSuites, List<TestVerdict> unverified,
+        long incompleteSince, String revision, long mergedAt, List<RunRef> otherCodeRuns, List<RunRef> runsAtMerge,
+        String targetBranch, List<String> missingBaselineSuites, Set<String> sameOnTarget, long baselineAt,
+        long baselineBuildId, String prEvidenceHash, boolean outdatedRules, Map<String, Long> latestSuiteBuilds,
         Set<String> incompleteWave0Suites) {
         this(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites, shrunkSuites,
             suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt, finishedAt,
             branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision, mergedAt,
             otherCodeRuns, runsAtMerge, targetBranch, missingBaselineSuites, sameOnTarget, baselineAt, baselineBuildId,
-            prEvidenceHash, outdatedRules, latestSuiteBuilds, incompleteWave0Suites, null);
+            prEvidenceHash, outdatedRules, latestSuiteBuilds, incompleteWave0Suites, null, List.of());
     }
 
     public AnalysisResult(int prNumber, long buildId, String branchName, long computedAt, List<TestVerdict> blockers,
@@ -179,7 +197,7 @@ public record AnalysisResult(
             shrunkSuites, suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt,
             finishedAt, branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision,
             mergedAt, otherCodeRuns, runsAtMerge, branch, missingSuites, matchingSuites, cutoff, baseBuildId, evidence,
-            outdatedRules, latest, incomplete, abandonedTests);
+            outdatedRules, latest, incomplete, abandonedTests, suiteChanges);
     }
 
     public AnalysisResult withAbandonedTests(AbandonedTests check) {
@@ -187,7 +205,17 @@ public record AnalysisResult(
             shrunkSuites, suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt,
             finishedAt, branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision,
             mergedAt, otherCodeRuns, runsAtMerge, targetBranch, missingBaselineSuites, sameOnTarget, baselineAt,
-            baselineBuildId, prEvidenceHash, outdatedRules, latestSuiteBuilds, incompleteWave0Suites, check);
+            baselineBuildId, prEvidenceHash, outdatedRules, latestSuiteBuilds, incompleteWave0Suites, check,
+            suiteChanges);
+    }
+
+    public AnalysisResult withSuiteChanges(List<SuiteChange> changes) {
+        return new AnalysisResult(prNumber, buildId, branchName, computedAt, blockers, watch, filtered, brokenSuites,
+            shrunkSuites, suitesRan, suitesReused, interrupted, canceledSuites, live, liveBuildId, queuedAt, startedAt,
+            finishedAt, branchWatermarkAt, unstableSuites, cancelledSuites, unverified, incompleteSince, revision,
+            mergedAt, otherCodeRuns, runsAtMerge, targetBranch, missingBaselineSuites, sameOnTarget, baselineAt,
+            baselineBuildId, prEvidenceHash, outdatedRules, latestSuiteBuilds, incompleteWave0Suites, abandonedTests,
+            changes);
     }
 
     /** A result read from runs of the chain's own code, in the shape callers used before other code was told apart. */

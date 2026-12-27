@@ -64,6 +64,9 @@
         .public-verdict summary { font-weight: 600; cursor: pointer; }
         .public-verdict ul { margin: 0; padding-left: 1.5rem; }
         .public-verdict li { font-size: 0.9rem; }
+        .public-changed { margin-top: 0.9rem; padding: 0.65rem 0.85rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card-bg); }
+        .public-changed > p { margin: 0 0 0.35rem; }
+        .suite-sha { font-size: 0.76rem; font-weight: 500; padding: 0.05rem 0.35rem; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--bg); color: var(--muted); vertical-align: middle; }
 
         #publicView { display: flex; flex-direction: column; }
         #publicView.login-first #loginView { order: -1; margin: 1rem auto 1.5rem; }
@@ -179,10 +182,43 @@
         .card.verdict.clean > h2 { color: var(--ok); }
         .card.verdict.watch, .card.verdict.unproven { border-left-color: var(--warn); }
         .card.verdict.watch > h2, .card.verdict.unproven > h2 { color: var(--warn); }
-        /* Where the verdict stands in JIRA and in the PR: a group for each on a row of their own at the end of the verdict card, under the steps, and under them the line a ? fills. The row goes while all are hidden. */
-        .visa-row { display: block; margin-top: 0.6rem; font-size: 0.85rem; }
+        /* Where the verdict stands in JIRA and in the PR, alongside what changed in the run: two columns on desktop, one when either side has nothing to show or on narrow screens. */
+        .verdict-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem 1.2rem; margin-top: 0.65rem; padding-top: 0.6rem; border-top: 1px solid var(--line); align-items: start; }
+        .verdict-split.single { grid-template-columns: minmax(0, 1fr); }
+        .verdict-split.empty { display: none; }
+        .verdict-col { min-width: 0; font-size: 0.85rem; }
+        .verdict-col-head { font-size: 0.76rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 0.35rem; }
+        .what-section + .what-section, .what-section:not(.hidden) ~ .delta { margin-top: 0.45rem; }
+        .what-list { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+        .what-item { padding: 0.22rem 0; }
+        .what-item + .what-item { border-top: 1px dashed var(--line); }
+        .what-line { display: flex; align-items: center; flex-wrap: wrap; gap: 0.2rem 0.45rem; }
+        .what-detail { margin-top: 0.25rem; padding: 0.35rem 0.55rem; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--bg); font-size: 0.82rem; color: var(--fg); }
+        .what-detail p { margin: 0; }
+        .what-detail p + p { margin-top: 0.2rem; }
+        .what-sublist { list-style: none; margin: 0.2rem 0 0.35rem; padding: 0; }
+        .what-sublist li + li { margin-top: 0.15rem; }
+        .visa-row { display: block; margin-top: 0.1rem; font-size: 0.85rem; }
         .visa-row:not(:has(> :not(.hidden))) { display: none; }
-        .visa-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; margin-right: 1.2rem; vertical-align: middle; color: var(--fg); }
+        .pub-line { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem 0.55rem; }
+        .pub-line + .pub-mention, .pub-line + .pub-jira, .pub-mention + .pub-jira { margin-top: 0.35rem; }
+        .pub-note { font-size: 0.82rem; }
+        .pub-ext-link { font-size: 0.82rem; white-space: nowrap; }
+        .pub-mention { font-size: 0.82rem; color: var(--muted); }
+        .pub-jira.folded:not(.open) .pub-fold-body { display: none; }
+        .pub-jira.folded.open .pub-fold-body { margin-top: 0.3rem; }
+        button.pub-fold-btn, button.what-toggle, button.steps-toggle { display: inline-flex; align-items: center; gap: 0.25rem; min-height: 1.55rem; padding: 0.06rem 0.45rem; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--card-bg); color: var(--fg); font-size: 0.82rem; line-height: 1.3; cursor: pointer; }
+        button.pub-fold-btn:hover, button.pub-fold-btn[aria-expanded="true"],
+        button.what-toggle:hover, button.what-toggle[aria-expanded="true"],
+        button.steps-toggle:hover { background: var(--card-bg); border-color: var(--line-strong); text-decoration: underline; text-underline-offset: 0.16em; }
+        button.pub-fold-btn[aria-expanded="true"] .delta-caret,
+        button.what-toggle[aria-expanded="true"] .delta-caret { transform: rotate(90deg); }
+        html[data-theme="terminal"] button.pub-fold-btn, html[data-theme="terminal"] button.what-toggle, html[data-theme="terminal"] button.steps-toggle { border: none; background: transparent; min-height: 0; padding: 0 0.05rem; }
+        html[data-theme="terminal"] button.pub-fold-btn::before, html[data-theme="terminal"] button.what-toggle::before, html[data-theme="terminal"] button.steps-toggle::before { content: "["; color: var(--muted); }
+        html[data-theme="terminal"] button.pub-fold-btn::after, html[data-theme="terminal"] button.what-toggle::after, html[data-theme="terminal"] button.steps-toggle::after { content: "]"; color: var(--muted); }
+        .steps-bar { display: flex; justify-content: flex-end; max-width: 56rem; margin-top: 0.2rem; }
+        .steps-box.collapsed .steps, .steps-box.collapsed .step-panel { display: none; }
+        .visa-group { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; margin-right: 0.6rem; vertical-align: middle; color: var(--fg); }
         .visa-state { color: var(--muted); }
         /* A button that cannot post now stays in the tab order: a click on it says why. */
         .visa-group .act[aria-disabled="true"], .visa-group .act[aria-disabled="true"]:hover { color: var(--muted); border-style: dashed; border-color: var(--line); background: var(--btn-bg); cursor: help; }
@@ -406,7 +442,7 @@
         .baseline-notice p { margin: 0.2rem 0 0; line-height: 1.45; }
         .baseline-notice a, .baseline-notice button { display: inline-block; margin-top: 0.35rem; }
         .check-status:not(.hidden) ~ .status-row:has(> .no-run-summary) { display: none; }
-        .result-head > .steps { padding-block: 0.65rem; border-block: 1px solid var(--line); }
+        .result-head .steps { padding-block: 0.65rem; border-block: 1px solid var(--line); }
         .steps, .step-panel, #runsRow, #freshness { font-variant-numeric: tabular-nums; }
         .step-detail { min-height: 1.4em; }
         .result-scope { margin: 0 0 0.4rem; color: var(--muted); font-size: 0.82rem; font-weight: 600; }
@@ -445,6 +481,7 @@
             #freshness .hint { white-space: normal; }
             #freshText .nowrap { white-space: normal; }
             .group-by { flex-wrap: wrap; }
+            .verdict-split { grid-template-columns: minmax(0, 1fr); }
             /* Four steps in a row leave each a few letters on a phone: they stand two to a row, without the lines
                between them, which would run from the second step to nothing. */
             .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 0.7rem; }
@@ -776,8 +813,11 @@
                         <a id="baselineLink" class="hidden"></a>
                         <button id="baselineRetry" type="button" class="linklike hidden">Retry</button>
                     </aside>
-                    <ol id="steps" class="steps hidden" aria-label="Run progress"></ol>
-                    <div id="stepPanel" class="step-panel hidden"></div>
+                    <div id="stepsBox" class="steps-box hidden">
+                        <div class="steps-bar"><button id="stepsToggle" class="steps-toggle" type="button" aria-expanded="true" aria-controls="steps">Hide steps</button></div>
+                        <ol id="steps" class="steps hidden" aria-label="Run progress"></ol>
+                        <div id="stepPanel" class="step-panel hidden"></div>
+                    </div>
                     <div id="freshness" class="muted"><span id="freshText"></span><button id="refreshBtn" class="refresh hidden" type="button"
                         title="Compute the verdict again now">Refresh run results</button><span id="freshMore"></span></div>
                     <div class="status-row"><span id="status" class="muted"></span><button id="statusRetry" class="act hidden" type="button"
@@ -806,9 +846,24 @@
                             <span id="settling" class="pending-note" role="status" aria-live="polite"></span>
                         </div>
                         <div id="verdictLines" class="verdict-lines"></div>
-                        <div id="deltaRow" class="delta hidden"><span id="delta"></span><span id="trend" class="trend"></span></div>
-                        <div id="deltaPanel" class="delta-panel hidden"></div>
-                        <div id="visaRow" class="visa-row"><span id="visaPostGroup" class="visa-group hidden" role="group" aria-labelledby="visaLead"><span id="visaLead">Verdict to JIRA:</span><span id="visaLine" class="visa-state hidden"></span><button id="visaPost" class="act hidden" type="button">Post</button><button id="visaPostWhy" class="help hidden" type="button" aria-label="About the verdict in JIRA">?</button></span><span id="prPostGroup" class="visa-group hidden" role="group" aria-labelledby="prLead"><span id="prLead">to PR:</span><span id="prLine" class="visa-state hidden"></span><button id="prPost" class="act hidden" type="button">Post</button><button id="prPostWhy" class="help hidden" type="button" aria-label="About the verdict in the PR">?</button></span><span id="postHint" class="post-hint hidden" role="status"></span></div>
+                        <div id="verdictSplit" class="verdict-split empty">
+                            <div id="whatChangedBox" class="verdict-col hidden">
+                                <div class="verdict-col-head">What changed</div>
+                                <div id="suiteChangesBox" class="what-section hidden"></div>
+                                <div id="excludedSummaryBox" class="what-section hidden"></div>
+                                <div id="deltaRow" class="delta hidden"><span id="delta"></span><span id="trend" class="trend"></span></div>
+                                <div id="deltaPanel" class="delta-panel hidden"></div>
+                            </div>
+                            <div id="publicationBox" class="verdict-col hidden">
+                                <div class="verdict-col-head">Publication</div>
+                                <div id="visaRow" class="visa-row">
+                                    <div id="prPubRow" class="pub-line hidden"><span id="prPostGroup" class="visa-group hidden" role="group" aria-labelledby="prLead"><span id="prLead">to PR:</span><span id="prLine" class="visa-state hidden"></span><button id="prPost" class="act hidden" type="button">Post</button><button id="prPostWhy" class="help hidden" type="button" aria-label="About the verdict in the PR">?</button></span><span id="prAutoUpdateNote" class="muted pub-note hidden"></span><a id="prOpenComment" class="pub-ext-link hidden" href="#" target="_self" rel="noopener">Open comment on GitHub ↗</a></div>
+                                    <div id="prMentionRow" class="pub-mention hidden" role="status"></div>
+                                    <div id="visaFold" class="pub-jira hidden"><button id="visaFoldBtn" class="pub-fold-btn hidden" type="button" aria-expanded="false" aria-controls="visaFoldBody"><span id="visaFoldLabel">JIRA · No visa</span><i class="delta-caret" aria-hidden="true"></i></button><div id="visaFoldBody" class="pub-fold-body"><span id="visaPostGroup" class="visa-group hidden" role="group" aria-labelledby="visaLead"><span id="visaLead">Verdict to JIRA:</span><span id="visaLine" class="visa-state hidden"></span><button id="visaPost" class="act hidden" type="button">Post</button><button id="visaPostWhy" class="help hidden" type="button" aria-label="About the verdict in JIRA">?</button></span></div></div>
+                                    <span id="postHint" class="post-hint hidden" role="status"></span>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                     <div id="blockersCard" class="card blockers hidden">
                         <h2 id="blockersTitle"><span id="blockersHead">Blockers</span>
@@ -875,7 +930,7 @@
                         </details>
                     </div>
                     <div id="filteredCard" class="card">
-                        <details>
+                        <details id="filteredDetails">
                             <summary>Not blamed on this PR <span id="filteredCount"></span> <button class="help meaning-help" type="button" title="These tests also failed on the comparison branch, are flaky, or passed in a later run." aria-label="What this means">?</button></summary>
                             <p class="muted filtered-line">Nothing to do for this PR. Re-run only to double-check the flaky ones.
                                 <span class="sect-act hidden" id="filteredActs"><button class="act" type="button" data-top="false">Rerun</button><button class="act" type="button" data-top="true">Rerun at top</button></span><span id="filteredActsNote" class="act-note hidden"></span></p>

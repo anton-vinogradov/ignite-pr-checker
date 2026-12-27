@@ -10,6 +10,7 @@ import com.github.igniteprchecker.analysis.model.CancelledSuite;
 import com.github.igniteprchecker.analysis.model.ProblemKind;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
+import com.github.igniteprchecker.analysis.model.SuiteChange;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
 import com.github.igniteprchecker.config.AnalysisProperties;
@@ -133,6 +134,10 @@ public class PublicVerdicts implements SnapshotCache {
             .map(ref -> new RunRef(null, BrokenGroup.nameOf(ref.suiteName(), ref.suite()), ref.buildId(),
                 revision(ref.revision())))
             .toList();
+        List<SuiteChange> suiteChanges = r.suiteChanges().stream()
+            .filter(c -> c != null && c.initialBuildId() > 0 && c.latestBuildId() > c.initialBuildId())
+            .map(c -> c.forPublicReport(BrokenGroup.nameOf(c.suiteName(), c.suite()), revision(c.latestRevision())))
+            .toList();
 
         return new Report(project, r.prNumber(), build, revision(sha), r.computedAt(), r.finishedAt(),
             Caveats.standing(r, null), r.suitesRan(), r.suitesReused(), !r.otherCodeRuns().isEmpty(), interrupted,
@@ -146,7 +151,7 @@ public class PublicVerdicts implements SnapshotCache {
             r.baselineBuildId(), r.baselineAt(), r.prEvidenceHash(), r.mergedAt(), failedBuild, List.copyOf(skipped),
             unstable, revision(igniteSha), rerunId != null && rerunId > 0 ? rerunId : null, recoveredBuild,
             otherCodeRuns, r.outdatedRules() ? null : TestVerdict.RULES, r.live() ? r.liveBuildId() : null,
-            SuiteCheck.of(project, revision(sha), r.abandonedTests()));
+            SuiteCheck.of(project, revision(sha), r.abandonedTests()), suiteChanges);
     }
 
     private static String failedRootOnly(AnalysisResult r, List<BrokenGroup> groups, List<Item> cancelled,
@@ -230,7 +235,8 @@ public class PublicVerdicts implements SnapshotCache {
             && previous.incomplete() == report.incomplete() && (previous.revision() != null || report.revision() == null)
             && (previous.filtered().stream().anyMatch(t -> t.reason() != null)
                 && report.filtered().stream().noneMatch(t -> t.reason() != null)
-                || !previous.skippedSuites().isEmpty() && report.skippedSuites().isEmpty()))
+                || !previous.skippedSuites().isEmpty() && report.skippedSuites().isEmpty()
+                || !previous.suiteChanges().isEmpty() && report.suiteChanges().isEmpty()))
             return;
 
         reports.remove(report.buildId());
@@ -460,7 +466,22 @@ public class PublicVerdicts implements SnapshotCache {
         String targetBranch, List<String> missingBaselineSuites, long baselineBuildId, long baselineAt,
         String prEvidenceHash, Long mergedAt, String failedBuild, List<Item> skippedSuites, List<Item> unstableSuites,
         String igniteSha, Long rerunId, String recoveredBuild, List<RunRef> otherCodeRuns, Integer rules,
-        Long liveBuildId, SuiteCheck suiteCheck) {
+        Long liveBuildId, SuiteCheck suiteCheck, List<SuiteChange> suiteChanges) {
+        public Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
+            Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
+            boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch,
+            List<Item> unverified, List<Item> brokenSuites, List<Item> shrunkSuites, List<Item> cancelledSuites,
+            List<Item> filtered, String tcBase, String targetBranch, List<String> missingBaselineSuites,
+            long baselineBuildId, long baselineAt, String prEvidenceHash, Long mergedAt, String failedBuild,
+            List<Item> skippedSuites, List<Item> unstableSuites, String igniteSha, Long rerunId, String recoveredBuild,
+            List<RunRef> otherCodeRuns, Integer rules, Long liveBuildId, SuiteCheck suiteCheck) {
+            this(project, pr, buildId, revision, computedAt, finishedAt, standing, suitesRan, suitesReused, mixed,
+                interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites, shrunkSuites,
+                cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId, baselineAt,
+                prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
+                recoveredBuild, otherCodeRuns, rules, liveBuildId, suiteCheck, List.of());
+        }
+
         public Report(String project, int pr, long buildId, String revision, long computedAt, long finishedAt,
             Caveats.Standing standing, int suitesRan, int suitesReused, boolean mixed, boolean interrupted,
             boolean onlyMasterFailures, boolean incomplete, List<Item> blockers, List<Item> watch,
@@ -474,7 +495,7 @@ public class PublicVerdicts implements SnapshotCache {
                 cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId, baselineAt,
                 prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
                 recoveredBuild, otherCodeRuns, rules, liveBuildId,
-                "ignite".equals(project) ? null : SuiteCheck.NOT_APPLICABLE);
+                "ignite".equals(project) ? null : SuiteCheck.NOT_APPLICABLE, List.of());
         }
 
         public Report {
@@ -501,6 +522,7 @@ public class PublicVerdicts implements SnapshotCache {
             skippedSuites = skippedSuites == null ? List.of() : List.copyOf(skippedSuites);
             unstableSuites = unstableSuites == null ? List.of() : List.copyOf(unstableSuites);
             otherCodeRuns = otherCodeRuns == null ? List.of() : List.copyOf(otherCodeRuns);
+            suiteChanges = suiteChanges == null ? List.of() : List.copyOf(suiteChanges);
         }
 
         @JsonProperty(value = "outdatedRules", access = JsonProperty.Access.READ_ONLY)
@@ -513,7 +535,7 @@ public class PublicVerdicts implements SnapshotCache {
                 mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
                 shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
                 baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
-                recoveredBuild, otherCodeRuns, rules, liveBuildId, suiteCheck);
+                recoveredBuild, otherCodeRuns, rules, liveBuildId, suiteCheck, suiteChanges);
         }
 
         private Report withSuiteCheck(SuiteCheck check) {
@@ -521,7 +543,7 @@ public class PublicVerdicts implements SnapshotCache {
                 mixed, interrupted, onlyMasterFailures, incomplete, blockers, watch, unverified, brokenSuites,
                 shrunkSuites, cancelledSuites, filtered, tcBase, targetBranch, missingBaselineSuites, baselineBuildId,
                 baselineAt, prEvidenceHash, mergedAt, failedBuild, skippedSuites, unstableSuites, igniteSha, rerunId,
-                recoveredBuild, otherCodeRuns, rules, liveBuildId, check);
+                recoveredBuild, otherCodeRuns, rules, liveBuildId, check, suiteChanges);
         }
 
         boolean selectedBase() {

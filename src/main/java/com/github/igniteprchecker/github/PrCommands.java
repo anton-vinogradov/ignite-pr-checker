@@ -1,5 +1,7 @@
 package com.github.igniteprchecker.github;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.config.TeamcityProperties;
 import com.github.igniteprchecker.jira.ClientVerdict;
@@ -115,6 +117,9 @@ public class PrCommands implements SnapshotCache {
     /** How long a reaction or reply that GitHub did not take is tried again: a day later it would only confuse. */
     private static final long OUTBOX_MS = 24 * 3600_000L;
 
+    /** Maximum number of initiator @mention delivery records retained in memory and on disk. */
+    private static final int MENTIONS_KEPT = 500;
+
     /** How long after the start the first poll is due. */
     public static final long FIRST_POLL_MS = 30_000;
 
@@ -166,6 +171,8 @@ public class PrCommands implements SnapshotCache {
     private final ConcurrentMap<Long, Long> hinted = new ConcurrentHashMap<>();
     /** Reactions and replies GitHub did not take when they were made, by what they are; tried again at each poll. */
     private final ConcurrentMap<String, Reply> outbox = new ConcurrentHashMap<>();
+    /** Latest @mention delivery state per (repo, pr, command initiator username); persisted across restarts. */
+    private final ConcurrentMap<MentionKey, MentionRecord> mentions = new ConcurrentHashMap<>();
     private final AtomicInteger handledTotal = new AtomicInteger();
     private volatile long lastPollAt;
     private final RepoPollState mainPoll = new RepoPollState();
@@ -268,6 +275,7 @@ public class PrCommands implements SnapshotCache {
         handled.values().removeIf(t -> t < cleanupNow - HANDLED_MEMORY_MS);
         hinted.values().removeIf(t -> t < cleanupNow - HANDLED_MEMORY_MS);
         explained.values().removeIf(t -> t < cleanupNow - EXPLAINED_MEMORY_MS);
+        mentions.values().removeIf(m -> m.updatedAt() < cleanupNow - HANDLED_MEMORY_MS);
     }
 
     private void markPollInactive(long now) {
@@ -866,9 +874,13 @@ public class PrCommands implements SnapshotCache {
     private boolean deliverManualWave(long commentId, ManualWave wave, FailedSuiteReruns.Outcome outcome) {
         int pr = wave.batch().pr();
         String key = "rerun-result:" + commentId;
-        if (outcome.verdict() == null)
-            return sent(new Reply(key, pr, wave.user(), 0, null, "@" + wave.login() + " " + outcome.text(),
+        if (outcome.verdict() == null) {
+            boolean done = sent(new Reply(key, pr, wave.user(), 0, null, "@" + wave.login() + " " + outcome.text(),
                 wave.queuedAt(), null));
+            if (!done)
+                recordMention(null, pr, wave.user(), MentionDelivery.QUEUED, null, clock.getAsLong(), null);
+            return done;
+        }
 
         return deliverVerdict(key, wave.user(), wave.login(), outcome.starter(), outcome.verdict(), outcome.text(),
             "Your `/rerun-failed` finished. ");
@@ -886,21 +898,30 @@ public class PrCommands implements SnapshotCache {
 
                 return true;
             }
+            if (StandingVisas.CommentPost.POSTED.equals(result.outcome())) {
+                recordMention(null, pr, user, MentionDelivery.PUBLISHED, result.url(), clock.getAsLong(), null);
 
-            return StandingVisas.CommentPost.POSTED.equals(result.outcome());
+                return true;
+            }
+
+            recordMention(null, pr, user, MentionDelivery.QUEUED, null, clock.getAsLong(), null);
+            return false;
         }
         catch (GithubClient.WriteDeferred e) {
             log.info("{} on PR {} waits: {}", key, pr, e.getMessage());
+            recordMention(null, pr, user, MentionDelivery.QUEUED, null, clock.getAsLong(), null);
 
             return false;
         }
         catch (org.springframework.web.client.HttpClientErrorException e) {
             log.warn("{} on PR {} dropped: GitHub answered {}", key, pr, e.getStatusCode().value());
+            recordMention(null, pr, user, MentionDelivery.EXHAUSTED, null, clock.getAsLong(), "rejected");
 
             return true;
         }
         catch (RuntimeException e) {
             log.warn("{} on PR {} failed, tried again at the next poll: {}", key, pr, e.toString());
+            recordMention(null, pr, user, MentionDelivery.QUEUED, null, clock.getAsLong(), null);
 
             return false;
         }
@@ -1451,8 +1472,11 @@ public class PrCommands implements SnapshotCache {
 
     /** Makes the write now, or keeps it for the next polls when GitHub does not take it. */
     private void write(Reply r) {
-        if (!outbox.containsKey(r.key()) && !sent(r))
+        if (!outbox.containsKey(r.key()) && !sent(r)) {
             outbox.put(r.key(), r);
+            if (r.reaction() == null)
+                recordMention(r.repo(), r.pr(), r.user(), MentionDelivery.QUEUED, null, r.since(), null);
+        }
     }
 
     /**
@@ -1462,7 +1486,8 @@ public class PrCommands implements SnapshotCache {
     private void sendOutbox(long now) {
         for (Reply r : List.copyOf(outbox.values())) {
             if (r.since() < now - OUTBOX_MS) {
-                outbox.remove(r.key(), r);
+                if (outbox.remove(r.key(), r) && r.reaction() == null)
+                    recordMention(r.repo(), r.pr(), r.user(), MentionDelivery.EXHAUSTED, null, now, "expired");
                 log.warn("{} on PR {} dropped: GitHub did not take it for a day", r.key(), r.pr());
             }
             else if (github.writes() && sent(r))
@@ -1480,8 +1505,13 @@ public class PrCommands implements SnapshotCache {
                 github.appReact(r.pr(), r.user(), r.commentId(), r.reaction());
             else if (r.reaction() != null)
                 github.appReact(r.repo(), r.pr(), r.user(), r.commentId(), r.reaction());
-            else
-                comment(r.of(), r.user(), r.body());
+            else {
+                if (!github.writes())
+                    return false;
+                GithubClient.PostedComment posted = comment(r.of(), r.user(), r.body());
+                recordMention(r.repo(), r.pr(), r.user(), MentionDelivery.PUBLISHED,
+                    posted == null ? null : posted.htmlUrl(), clock.getAsLong(), null);
+            }
 
             return true;
         }
@@ -1492,6 +1522,9 @@ public class PrCommands implements SnapshotCache {
         }
         catch (org.springframework.web.client.HttpClientErrorException e) {
             log.warn("{} on PR {} dropped: GitHub answered {}", r.key(), r.pr(), e.getStatusCode().value());
+            if (r.reaction() == null)
+                recordMention(r.repo(), r.pr(), r.user(), MentionDelivery.EXHAUSTED, null, clock.getAsLong(),
+                    "rejected");
 
             return true;
         }
@@ -1555,10 +1588,17 @@ public class PrCommands implements SnapshotCache {
                     narration = current(run).narrationId();
                     if (narration == 0) {
                         GithubClient.PostedComment n = comment(run.of(), run.username(), body);
-                        if (n == null)
+                        if (n == null) {
+                            if (!run.onPage())
+                                recordMention(run.repo(), run.pr(), run.username(), MentionDelivery.QUEUED, null,
+                                    clock.getAsLong(), null);
                             return false;
+                        }
 
                         watching.computeIfPresent(run.commentId(), (k, r) -> r.postedAs(n.id()));
+                        if (!run.onPage())
+                            recordMention(run.repo(), run.pr(), run.username(), MentionDelivery.PUBLISHED, n.htmlUrl(),
+                                clock.getAsLong(), null);
 
                         return true;
                     }
@@ -1570,6 +1610,9 @@ public class PrCommands implements SnapshotCache {
         }
         catch (GithubClient.WriteDeferred e) {
             log.info("the story of RunAll {} on PR {} waits: {}", run.buildId(), run.of(), e.getMessage());
+            if (!run.onPage() && current(run).narrationId() == 0)
+                recordMention(run.repo(), run.pr(), run.username(), MentionDelivery.QUEUED, null,
+                    clock.getAsLong(), null);
 
             return false;
         }
@@ -1582,6 +1625,9 @@ public class PrCommands implements SnapshotCache {
         catch (RuntimeException e) {
             log.warn("the story of RunAll {} on PR {} not shown, tried again later: {}", run.buildId(), run.pr(),
                 e.toString());
+            if (!run.onPage() && current(run).narrationId() == 0)
+                recordMention(run.repo(), run.pr(), run.username(), MentionDelivery.QUEUED, null,
+                    clock.getAsLong(), null);
 
             return false;
         }
@@ -2083,13 +2129,22 @@ public class PrCommands implements SnapshotCache {
             }
 
             long ready = postVerdict(now, text);
-            if (ready == 0)
+            if (ready == 0) {
+                if (!now.onPage())
+                    recordMention(now.repo(), now.pr(), now.username(), MentionDelivery.QUEUED, null,
+                        clock.getAsLong(), null);
                 return;
+            }
 
             verdictBodies.remove(now.commentId());
             CommandRun told = watching.computeIfPresent(now.commentId(), (k, r) -> r.readyAs(ready));
             if (told == null)
                 return;
+            if (!told.onPage() && standing.ghLoginOf(told.username()) != null) {
+                String url = standing.runCommentUrl(told.repo(), told.pr(), told.verdictBuildId(), 0).orElse(null);
+                recordMention(told.repo(), told.pr(), told.username(), MentionDelivery.PUBLISHED, url,
+                    clock.getAsLong(), null);
+            }
 
             log.info("the verdict of build {} on PR {} is posted", told.buildId(), told.of());
             finishStory(told);
@@ -2308,12 +2363,20 @@ public class PrCommands implements SnapshotCache {
             // Post to PR can already have put a preliminary verdict in the thread while the waves were running.
             long ready = verdict.isPresent() && standing.ghOn(now.username())
                 ? withNote(now, actor, verdict.getAsLong()) : postRunAllVerdict(now, actor);
-            if (ready == 0)
+            if (ready == 0) {
+                if (!now.onPage())
+                    recordMention(null, now.pr(), now.username(), MentionDelivery.QUEUED, null,
+                        clock.getAsLong(), null);
                 return;
+            }
 
             now = watching.computeIfPresent(now.commentId(), (k, r) -> r.readyAs(ready));
             if (now == null)
                 return;
+            if (!now.onPage() && standing.provenGhLogin(now.username()) != null) {
+                recordMention(null, now.pr(), now.username(), MentionDelivery.PUBLISHED,
+                    github.commentUrl(now.pr(), ready), clock.getAsLong(), null);
+            }
         }
         finishStory(now);
     }
@@ -2508,6 +2571,88 @@ public class PrCommands implements SnapshotCache {
             && r.ending() == null && r.readyId() == 0);
     }
 
+    /** Whether an automatic command follow-up is scheduled to update the PR comment of {@code build}. */
+    private String normalizeRepo(String repo) {
+        return repo == null || repo.isBlank() || repo.equals(github.repo()) ? null : repo;
+    }
+
+    public boolean awaitsCommentUpdate(String repo, int pr, long build) {
+        String keyRepo = normalizeRepo(repo);
+        if (keyRepo == null) {
+            return awaitsComment(pr, build)
+                || verdictRequests.values().stream().anyMatch(r -> r.pr() == pr && r.run() == build)
+                || manualWaves.values().stream().anyMatch(w -> w.batch().pr() == pr && w.batch().run() == build);
+        }
+        return watching.values().stream().anyMatch(r -> keyRepo.equals(normalizeRepo(r.repo())) && r.pr() == pr
+            && r.verdictBuildId() == build && r.ending() == null && r.readyId() == 0
+            && (!r.onPage() || commentStillDue(r)));
+    }
+
+    /**
+     * Latest {@code @mention} delivery state for {@code viewerUsername} on {@code (repo, pr)} alone. Returns empty for
+     * every viewer who did not initiate a command on that PR, so users never see one another's mention states.
+     */
+    public Optional<MentionDelivery> mentionFor(String repo, int pr, String viewerUsername) {
+        if (!isCommandUser(viewerUsername))
+            return Optional.empty();
+        String keyRepo = normalizeRepo(repo);
+        Optional<Reply> queuedReply = outbox.values().stream()
+            .filter(r -> r.reaction() == null && Objects.equals(keyRepo, normalizeRepo(r.repo())) && r.pr() == pr
+                && viewerUsername.equals(r.user()))
+            .min(java.util.Comparator.comparingLong(Reply::since));
+        if (queuedReply.isPresent())
+            return Optional.of(new MentionDelivery(MentionDelivery.QUEUED, null, queuedReply.get().since(), null));
+
+        boolean awaitingStoryWrite = watching.values().stream()
+            .anyMatch(r -> !r.onPage() && Objects.equals(keyRepo, normalizeRepo(r.repo())) && r.pr() == pr
+                && viewerUsername.equals(r.username()) && r.ending() == null && r.readyId() == 0
+                && (r.narrationId() == 0 || verdictBodies.containsKey(r.commentId())
+                    || keyRepo == null && standing.verdictCommentDue(viewerUsername, pr, r.buildId())));
+        if (awaitingStoryWrite)
+            return Optional.of(new MentionDelivery(MentionDelivery.QUEUED, null, clock.getAsLong(), null));
+
+        MentionRecord stored = mentions.get(new MentionKey(keyRepo, pr, viewerUsername));
+        return stored == null ? Optional.empty() : Optional.of(stored.delivery());
+    }
+
+    private static boolean isCommandUser(String user) {
+        return user != null && !user.isBlank() && !user.startsWith("@");
+    }
+
+    private void recordMention(String repo, int pr, String user, String state, String url, long at, String reason) {
+        if (!isCommandUser(user) || pr <= 0)
+            return;
+        String keyRepo = normalizeRepo(repo);
+        MentionRecord rec = new MentionRecord(keyRepo, pr, user, state, url, at, reason);
+        mentions.put(rec.key(), rec);
+        if (mentions.size() > MENTIONS_KEPT) {
+            mentions.values().stream()
+                .min(java.util.Comparator.comparingLong(MentionRecord::updatedAt))
+                .ifPresent(oldest -> mentions.remove(oldest.key(), oldest));
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record MentionDelivery(String state, String url, long updatedAt, String reason) {
+        public static final String QUEUED = "queued";
+        public static final String PUBLISHED = "published";
+        public static final String EXHAUSTED = "exhausted";
+    }
+
+    private record MentionKey(String repo, int pr, String user) {
+    }
+
+    private record MentionRecord(String repo, int pr, String user, String state, String url, long updatedAt,
+        String reason) {
+        MentionKey key() {
+            return new MentionKey(repo, pr, user);
+        }
+
+        MentionDelivery delivery() {
+            return new MentionDelivery(state, url, updatedAt, reason);
+        }
+    }
+
     public List<ClientSpec> clientProjects() {
         return clientRuns == null ? List.of() : clientProjects.all();
     }
@@ -2589,7 +2734,7 @@ public class PrCommands implements SnapshotCache {
 
     public record RepoPoll(String repo, boolean disabled, boolean stale, long lastSuccessAt, long lastFailureAt,
         boolean failed, boolean truncated, int pendingReplies, int pendingReactions, long oldestPendingAt,
-        @com.fasterxml.jackson.annotation.JsonIgnore long enabledSince) {
+        @JsonIgnore long enabledSince) {
         public RepoPoll(String repo, boolean disabled, boolean stale, long lastSuccessAt, long lastFailureAt,
             boolean failed, boolean truncated, int pendingReplies, int pendingReactions, long oldestPendingAt) {
             this(repo, disabled, stale, lastSuccessAt, lastFailureAt, failed, truncated,
@@ -2656,6 +2801,9 @@ public class PrCommands implements SnapshotCache {
         Map<String, PersistedRepoPoll> savedPolls = new HashMap<>();
         savedPolls.put(mainRepoName(), mainPoll.snapshot());
         clientPolls.forEach((repo, st) -> savedPolls.put(repo, st.snapshot()));
+        List<MentionRecord> savedMentions = mentions.values().stream()
+            .sorted(java.util.Comparator.comparingLong(MentionRecord::updatedAt))
+            .toList();
         Snapshots.writeAtomic(mapper, file, new Persisted(sinceMs, new HashMap<>(handled), handledTotal.get(),
             newestPerPr, null, null, null, null, new HashMap<>(hinted), runAlls,
             outbox.values().stream().filter(r -> r.repo() == null).toList(), new HashMap<>(explained),
@@ -2667,7 +2815,7 @@ public class PrCommands implements SnapshotCache {
                 .filter(r -> r.repo() != null && !pythonRepo.equals(r.repo())).toList(),
             outbox.values().stream()
                 .filter(r -> r.repo() != null && !pythonRepo.equals(r.repo())).toList(), new HashMap<>(manualWaves),
-            new HashMap<>(verdictRequests), savedPolls));
+            new HashMap<>(verdictRequests), savedPolls, savedMentions));
     }
 
     /**
@@ -2732,6 +2880,13 @@ public class PrCommands implements SnapshotCache {
                     clientPoll(repo).restore(rp);
             });
         }
+        mentions.clear();
+        if (p.mentions() != null) {
+            for (MentionRecord m : p.mentions()) {
+                if (m != null && m.state() != null)
+                    recordMention(m.repo(), m.pr(), m.user(), m.state(), m.url(), m.updatedAt(), m.reason());
+            }
+        }
     }
 
     /**
@@ -2771,7 +2926,7 @@ public class PrCommands implements SnapshotCache {
         List<CommandRun> clientRuns, List<Reply> clientOutbox, List<CommandRun> pageRuns,
         Map<String, Long> clientSinceByRepo, List<CommandRun> otherClientRuns, List<Reply> otherClientOutbox,
         Map<Long, ManualWave> manualWaves, Map<Long, VerdictRequest> verdictRequests,
-        Map<String, PersistedRepoPoll> repoPolls) {
+        Map<String, PersistedRepoPoll> repoPolls, List<MentionRecord> mentions) {
     }
 
     /**

@@ -68,7 +68,7 @@ function showProjectError(repo) {
     selectedRepo = repo;
     stopRunsPoll();
     $('prTitle').textContent = projectError(repo);
-    for (const id of ['actions', 'results', 'runsRow', 'pendingRow', 'settlingRow', 'steps', 'stepPanel']) $(id).classList.add('hidden');
+    for (const id of ['actions', 'results', 'runsRow', 'pendingRow', 'settlingRow', 'stepsBox', 'steps', 'stepPanel']) $(id).classList.add('hidden');
     paintTab();
     sayStatus(projectError(repo), { err: true });
 }
@@ -410,7 +410,9 @@ function publicVerdictHtml(response, info, repo, pr) {
     const igniteCommit = repo && v.igniteSha ? ' · ' + T('Ignite master') + ' <code>' + esc(v.igniteSha.slice(0, 7)) + '</code>' : '';
     // Saved Ignite reports from before release-branch support always compared with master.
     const compared = v.targetBranch || 'master';
-    let html = '<p>' + build + ' · ' + commit + igniteCommit + comparisonLabel(compared, repo, v.baselineBuildId, v.tcBase) + '</p>';
+    const shaByBuild = mixedShaByBuild(v);
+    let html = '<p><span class="tag">' + esc(T('Read-only')) + '</span> · ' + build + ' · ' + commit + igniteCommit
+        + comparisonLabel(compared, repo, v.baselineBuildId, v.tcBase) + '</p>';
     const timing = [];
     if (v.finishedAt) timing.push(T('Run finished {0}', fmtDay(v.finishedAt * 1000)));
     if (v.computedAt) timing.push(T('Verdict saved {0}', fmtDay(v.computedAt)));
@@ -473,6 +475,7 @@ function publicVerdictHtml(response, info, repo, pr) {
             : noDataLimitText(suiteCheck);
         html += '<p class="muted">' + esc(limit) + '</p>';
     }
+    html += publicWhatChangedHtml(v, shaByBuild);
     const broken = master ? matchingSuiteHeading(v.targetBranch) : T('Broken suites');
     for (const [key, label, open] of [['blockers', T('Blockers'), true], ['brokenSuites', broken, true],
         ['watch', T('Tests to watch'), true], ['unverified', T('Unverified failures'), true],
@@ -481,14 +484,31 @@ function publicVerdictHtml(response, info, repo, pr) {
         ['unstableSuites', T('Crashed near the end of the run'), false]]) {
         const rows = v[key];
         if (!rows?.length) continue;
-        const body = key === 'brokenSuites' ? publicBrokenSuites(rows, v.tcBase)
-            : key === 'skippedSuites' ? publicSkippedSuites(rows, v.tcBase)
-            : publicSuites(rows, v.tcBase, false, v.targetBranch);
+        const body = key === 'brokenSuites' ? publicBrokenSuites(rows, v.tcBase, shaByBuild)
+            : key === 'skippedSuites' ? publicSkippedSuites(rows, v.tcBase, shaByBuild)
+            : publicSuites(rows, v.tcBase, false, v.targetBranch, shaByBuild);
         html += publicGroup(label, rows.length, body, open);
         if (key === 'blockers' && blockersFirst) html += abandonedNotice;
     }
-    if (v.filtered?.length) html += publicFiltered(v.filtered, v.tcBase, v.targetBranch);
+    if (v.filtered?.length) html += publicFiltered(v.filtered, v.tcBase, v.targetBranch, shaByBuild);
     return html;
+}
+
+function publicWhatChangedHtml(v, shaByBuild) {
+    const changes = Array.isArray(v?.suiteChanges) ? v.suiteChanges : [];
+    if (!changes.length) return '';
+    const items = changes.map(c => {
+        const name = esc(c.suiteName || c.suite || T('Unknown suite'));
+        const first = publicBuildLink(v.tcBase, c.initialBuildId, '#' + c.initialBuildId);
+        const latest = publicBuildLink(v.tcBase, c.latestBuildId, '#' + c.latestBuildId)
+            + suiteShaBadge(shaByBuild, c.latestBuildId);
+        const counts = suiteChangeCountsText(c);
+        const outcome = suiteChangeOutcomeText(c);
+        const detail = counts && c.latestOutcome !== 'SHRUNK' ? esc(outcome + ' (' + counts + ')') : esc(outcome);
+        return '<li><b>' + name + ':</b> ' + first + ' → ' + latest + ' — ' + detail + '</li>';
+    }).join('');
+    return '<section class="public-changed"><p><b>' + esc(T('What changed in this run')) + '</b></p><ul>'
+        + items + '</ul></section>';
 }
 
 function publicNextLine(v, info, confirmed, master, outdated, retargeted, abandonedCount = 0) {
@@ -557,7 +577,7 @@ function publicGroup(label, count, content, open = false) {
         + content + '</details>';
 }
 
-function publicFiltered(rows, base, target) {
+function publicFiltered(rows, base, target, shaByBuild = null) {
     const branch = customTarget(target);
     const reasons = new Map([
         ['MASTER_FLAKY', branch ? T('Flaky on {0}', branch) : T('Flaky on master')],
@@ -572,18 +592,18 @@ function publicFiltered(rows, base, target) {
     let html;
     if (groups.length === 1 && !groups[0][0]) {
         html = '<p class="muted">' + T('This report has no saved reasons for these failures.') + '</p>'
-            + publicSuites(rows, base, true);
+            + publicSuites(rows, base, true, target, shaByBuild);
     } else {
         html = '<p class="muted">' + esc(branch ? T('These reasons use the history of {0} at the time of analysis.', branch)
             : T('These reasons reflect the history available at the time of analysis. '
                 + 'Some failures may have been fixed on master since then.')) + '</p>';
         for (const [label, tests] of groups)
-            html += publicGroup(label || T('Reason unavailable'), tests.length, publicSuites(tests, base, true));
+            html += publicGroup(label || T('Reason unavailable'), tests.length, publicSuites(tests, base, true, target, shaByBuild));
     }
     return publicGroup(T('Not blamed on this PR'), rows.length, html);
 }
 
-function publicSuites(rows, base, filtered = false, target) {
+function publicSuites(rows, base, filtered = false, target = null, shaByBuild = null) {
     const branch = customTarget(target);
     const reason = text => branch && text ? text.split(' · ').map(part =>
         part === 'no master history' || part === 'no history on ' + branch
@@ -598,7 +618,7 @@ function publicSuites(rows, base, filtered = false, target) {
     for (const entries of groups.values()) {
         const { suiteBuildId, suiteName } = entries[0];
         html += '<p><b>' + publicBuildLink(base, suiteBuildId, suiteName || T('Unknown suite')) + '</b>'
-            + (filtered ? ' (' + entries.length + ')' : '') + '</p>';
+            + (filtered ? ' (' + entries.length + ')' : '') + suiteShaBadge(shaByBuild, suiteBuildId) + '</p>';
         const items = entries.map(row => [row.name, filtered ? null : reason(row.reason)]
             .filter(Boolean).map(esc).join(' — ')).filter(Boolean);
         if (items.length) html += '<ul><li>' + items.join('</li><li>') + '</li></ul>';
@@ -606,7 +626,7 @@ function publicSuites(rows, base, filtered = false, target) {
     return html;
 }
 
-function publicBrokenSuites(rows, base) {
+function publicBrokenSuites(rows, base, shaByBuild = null) {
     const byCause = new Map();
     for (const row of rows) {
         const cause = tr(row.reason) || '';
@@ -619,17 +639,19 @@ function publicBrokenSuites(rows, base) {
         const cause = tr(entries[0].reason) || '';
         if (entries.length === 1 || !cause) {
             const { suiteBuildId, suiteName } = entries[0];
-            html += '<p><b>' + publicBuildLink(base, suiteBuildId, suiteName || T('Unknown suite')) + '</b></p>';
+            html += '<p><b>' + publicBuildLink(base, suiteBuildId, suiteName || T('Unknown suite')) + '</b>'
+                + suiteShaBadge(shaByBuild, suiteBuildId) + '</p>';
             if (cause) html += '<ul><li>' + esc(cause) + '</li></ul>';
         } else {
-            const links = entries.map(r => publicBuildLink(base, r.suiteBuildId, r.suiteName || T('Unknown suite')));
+            const links = entries.map(r => publicBuildLink(base, r.suiteBuildId, r.suiteName || T('Unknown suite'))
+                + suiteShaBadge(shaByBuild, r.suiteBuildId));
             html += '<p><b>' + esc(cause) + ' (' + entries.length + '):</b> ' + links.join(', ') + '</p>';
         }
     }
     return html;
 }
 
-function publicSkippedSuites(rows, base) {
+function publicSkippedSuites(rows, base, shaByBuild = null) {
     const byCause = new Map();
     for (const row of rows) {
         const cause = tr(row.reason) || '';
@@ -638,7 +660,8 @@ function publicSkippedSuites(rows, base) {
     }
     let html = '';
     for (const [cause, entries] of byCause) {
-        const links = entries.map(r => publicBuildLink(base, r.suiteBuildId, r.suiteName || T('Unknown suite')));
+        const links = entries.map(r => publicBuildLink(base, r.suiteBuildId, r.suiteName || T('Unknown suite'))
+            + suiteShaBadge(shaByBuild, r.suiteBuildId));
         html += '<p>' + (cause ? '<b>' + esc(cause) + ' (' + entries.length + '):</b> ' : '')
             + links.join(', ') + '</p>';
     }
@@ -697,6 +720,7 @@ function shrunkHeading(branch) {
 // is not the same as a title that names none (''). `closing` is what /api/pr-title says of a merged or closed PR.
 function setPrTitle(number, title, url, closing = null, targetBranch = null) {
     const previousTarget = shownTitle?.[4];
+    const previousIssueKey = lastIssueKey;
     shownTitle = [number, title, url, closing, targetBranch];
     shownPrState = prStateTag(closing);
     lastIssueKey = title == null ? null : ((title.match(ISSUE_KEY) || [''])[0]).toUpperCase();
@@ -715,6 +739,8 @@ function setPrTitle(number, title, url, closing = null, targetBranch = null) {
     if (isOpen(number, null) && (previousTarget !== targetBranch || closing)) updateBaseline();
     if (previousTarget !== targetBranch && lastResult && isOpen(lastResult.prNumber, lastResult.repo))
         renderVerdictHead(lastResult);
+    if (previousIssueKey !== lastIssueKey && lastResult && isOpen(lastResult.prNumber, lastResult.repo))
+        paintVisaLine();
 }
 
 // "Merged" beside the number of a merged PR, and "Closed" beside that of a PR closed without a merge. /api/pr-title
@@ -1223,6 +1249,10 @@ function openPr(number, push, repo = repoFromUrl()) {
     sayStatus('');
     hideRerunAnswers();
     clearDelta();
+    clearWhatChanged();
+    visaFoldOpen = false;
+    stepsCollapsed = false;
+    stepsManualKey = '';
     lastRuns = [];
     clearFreshness();
     $('runsRow').classList.add('hidden'); // until this PR's runs are loaded
@@ -2558,6 +2588,18 @@ function stepBuilds(steps, phase) {
 
 let stepsHtml = ''; // what the steps and the open panel show, so that a poll with nothing new leaves them alone
 let openStep = null; // the step whose builds are open in the panel under the steps
+let stepsCollapsed = false;
+let stepsManualKey = '';
+
+function syncStepsCollapse() {
+    const box = $('stepsBox');
+    const hidden = $('steps').classList.contains('hidden');
+    box.classList.toggle('hidden', hidden);
+    box.classList.toggle('collapsed', !hidden && stepsCollapsed);
+    const btn = $('stepsToggle');
+    btn.setAttribute('aria-expanded', String(!stepsCollapsed));
+    btn.textContent = stepsCollapsed ? T('Show steps') : T('Hide steps');
+}
 
 function toggleStep(i) {
     openStep = openStep === i ? null : i;
@@ -2568,6 +2610,10 @@ function toggleStep(i) {
 // builds, so Cancel my runs and the chips' ? stand in whichever of the two is on screen.
 function paintSteps(steps, phase) {
     $('steps').classList.toggle('hidden', !steps);
+    const activeKey = `${selectedPr || 0}:${lastResult?.buildId || runsNow.find(b => b.runAll)?.buildId || 0}`;
+    if (steps && steps.some(s => s.state === 'now') && stepsManualKey !== activeKey)
+        stepsCollapsed = false;
+    syncStepsCollapse();
     const alongsideVerdict = steps && !$('settlingRow').classList.contains('hidden');
     $('runsRow').classList.toggle('hidden', !!alongsideVerdict || runsNow.length === 0);
     $('runsHelp')?.classList.toggle('hidden', !!alongsideVerdict);
@@ -2794,7 +2840,11 @@ function goHome(push) {
     sayStatus('');
     clearFreshness();
     clearDelta();
-    for (const id of ['results', 'runsRow', 'pendingRow', 'settlingRow', 'steps', 'stepPanel']) $(id).classList.add('hidden');
+    clearWhatChanged();
+    visaFoldOpen = false;
+    stepsCollapsed = false;
+    stepsManualKey = '';
+    for (const id of ['results', 'runsRow', 'pendingRow', 'settlingRow', 'stepsBox', 'steps', 'stepPanel']) $(id).classList.add('hidden');
     paintPrimary();
     syncPane();
     $('prFilter').focus();
@@ -2971,7 +3021,8 @@ function renderBroken(el, suites) {
 function brokenRow(s, rerun = true, above = []) {
     const url = tcBase && s.suiteBuildId ? `${tcBase}buildConfiguration/${encodeURIComponent(s.suite)}/${s.suiteBuildId}` : '';
     const head = esc(s.suiteName || s.suite)
-        + (url ? `<a class="ext" href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '');
+        + (url ? `<a class="ext" href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '')
+        + suiteShaBadge(mixedShaByBuild(lastResult), s.suiteBuildId);
     const btns = rerun ? suiteRowActs(s.suite, above) : '';
     // The count belongs under the cause: on its own "ran 33 of master's 67" reads as
     // "tests disappeared" and hides the timeout that emptied the suite. When the count was all
@@ -3240,10 +3291,12 @@ function renderCancelled(el, suites, buildId) {
         ? new Set([...el.querySelectorAll('details[open]')].map(d => d.dataset.who)) : new Set();
     const own = suites.filter(s => !s.cancelledBy);
     const above = suitesOfBroken(own);
+    const shaByBuild = mixedShaByBuild(lastResult);
     const rows = own.map(s => {
         const url = tcBase && s.suiteBuildId ? `${tcBase}buildConfiguration/${encodeURIComponent(s.suite)}/${s.suiteBuildId}` : '';
         const head = esc(s.suiteName || s.suite)
-            + (url ? `<a class="ext" href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '');
+            + (url ? `<a class="ext" href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '')
+            + suiteShaBadge(shaByBuild, s.suiteBuildId);
         const btns = suiteRowActs(s.suite, above);
         return `<li><div class="suite-head"><span class="suite-name">${head}`
             + `<span class="suite-live" data-btid="${esc(s.suite || '')}"></span></span>${btns}</div>`
@@ -3265,10 +3318,12 @@ function renderCancelled(el, suites, buildId) {
 // Suites that ran far fewer tests than master — each with its counts and a re-run button.
 function renderShrunk(el, suites) {
     const above = suitesOfBroken(suites);
+    const shaByBuild = mixedShaByBuild(lastResult);
     el.innerHTML = suites.map(s => {
         const url = tcBase && s.suiteBuildId ? `${tcBase}buildConfiguration/${encodeURIComponent(s.suite)}/${s.suiteBuildId}` : '';
         const head = esc(s.suiteName || s.suite)
-            + (url ? `<a class="ext" href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '');
+            + (url ? `<a class="ext" href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">TC</a>` : '')
+            + suiteShaBadge(shaByBuild, s.suiteBuildId);
         const btns = suiteRowActs(s.suite, above);
         const target = customTarget(lastResult?.targetBranch);
         return `<li><div class="suite-head"><span class="suite-name">${head}${suiteAiBtn(s, 'shrunk')}`
@@ -3526,6 +3581,7 @@ function paintDelta(triggerEl = null) {
             [...$('deltaPanel').querySelectorAll('a')].find(a => a.href === focusedLink)?.focus?.({ preventScroll: true });
     }
     $('deltaPanel').classList.toggle('hidden', !open);
+    syncWhatChangedVisibility();
 }
 
 function toggleDelta(kind, triggerEl = null) {
@@ -3585,6 +3641,7 @@ function clearDelta() {
     $('deltaRow').classList.add('hidden');
     $('deltaPanel').innerHTML = '';
     $('deltaPanel').classList.add('hidden');
+    syncWhatChangedVisibility();
 }
 
 // The line in the verdict card that compares the blockers with the PR's previous RunAll, with the bars per run.
@@ -3827,6 +3884,9 @@ function renderFreshness(res) {
     const build = T`RunAll build ${esc(res.buildId)}`;
     const buildLabel = res.repo ? clientRunLabel(res) : tcBase
         ? `<a href="${esc(tcBase + 'build/' + res.buildId)}" target="_self" rel="noopener" title="${T('Open this RunAll build in TeamCity')}">${build}</a>` : build;
+    const shaLabel = !res.repo && FULL_SHA.test(res.revision || '')
+        ? ` · SHA <code title="${esc(T('Tested commit {0}', shortSha(res.revision)))}">${esc(shortSha(res.revision))}</code>`
+        : '';
     const liveTag = res.live
         ? ' · ' + (res.liveBuildId && tcBase
             ? `<a class="live-tag" href="${esc(tcBase + 'build/' + res.liveBuildId)}" target="_self" rel="noopener" title="${T('Includes results from a RunAll that is still running — click to open that run in TeamCity')}">${T('● includes an unfinished run')}</a>`
@@ -3835,7 +3895,7 @@ function renderFreshness(res) {
     const target = customTarget(res.targetBranch);
     const computed = target ? T('When the checker compared this run with {0}.', esc(target))
         : T('When the checker last computed this verdict from the run and master\'s history.');
-    $('freshText').innerHTML = buildLabel + runWhen(res) + ` · <span class="hint" title="${computed}">`
+    $('freshText').innerHTML = buildLabel + shaLabel + runWhen(res) + ` · <span class="hint" title="${computed}">`
         + T`updated ${esc(ago(res.computedAt))}` + '</span>';
     $('freshMore').innerHTML = comparisonLabel(res.baselineBuildId ? res.targetBranch : target, res.repo, res.baselineBuildId, tcBase) + suitesRanLabel(res) + liveTag;
     $('refreshBtn').classList.toggle('hidden', !!res.mergedAt || !res.repo && !res.live && !res.incompleteSince);
@@ -3936,6 +3996,7 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     if (mixedRuns(res).length) paintMixed(res);
     else if ($('pendingRow').classList.contains('mixed')) noLongerMixed(res);
     renderVerdictHead(res);
+    renderWhatChanged(res);
     syncListBadge();
     $('filteredCount').textContent = countLabel(res.filtered);
     // Suites a failed Build kept from running are told under the Build, among the broken suites.
@@ -4117,6 +4178,225 @@ function caveatsOf(res, standing) {
 // a verdict is a mixed run. A thin client run has only one suite.
 function mixedRuns(res) {
     return (!res.repo || res.composite) && res.otherCodeRuns ? res.otherCodeRuns : [];
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+
+function mixedShaByBuild(res) {
+    const map = new Map();
+    if (!res) return map;
+    const runs = res.project ? (Array.isArray(res.otherCodeRuns) ? res.otherCodeRuns : []) : mixedRuns(res);
+    if (!runs.length) return map;
+    const base = FULL_SHA.test(res.revision || '') ? res.revision.toLowerCase() : null;
+    for (const run of runs) {
+        if (!Number.isSafeInteger(run?.buildId) || run.buildId <= 0 || !FULL_SHA.test(run?.revision || '')) continue;
+        if (base && run.revision.toLowerCase() === base) continue;
+        map.set(run.buildId, run.revision);
+    }
+    return map;
+}
+
+function suiteShaBadge(shaByBuild, buildId) {
+    if (!shaByBuild || !Number.isSafeInteger(buildId) || buildId <= 0 || !shaByBuild.has(buildId)) return '';
+    const short = shortSha(shaByBuild.get(buildId));
+    const tip = T('This suite build ran on commit {0} (different from the rest of the RunAll)', short);
+    return ` <code class="suite-sha" title="${esc(tip)}">${esc(short)}</code>`;
+}
+
+let openSuiteChanges = new Set();
+let excludedSummaryOpen = false;
+let whatChangedKey = '';
+
+function clearWhatChanged() {
+    openSuiteChanges.clear();
+    excludedSummaryOpen = false;
+    whatChangedKey = '';
+    $('suiteChangesBox').innerHTML = '';
+    $('suiteChangesBox').classList.add('hidden');
+    $('excludedSummaryBox').innerHTML = '';
+    $('excludedSummaryBox').classList.add('hidden');
+    $('whatChangedBox').classList.add('hidden');
+    syncVerdictSplit();
+}
+
+function isRerunFiltered(t) {
+    if (!t) return false;
+    return t.filterReason === 'PASSED_LATER' || t.filterReason === 'CLASS_RECOVERED'
+        || t.reason === 'not failing in the last finished run (passed on re-run)'
+        || t.reason === 'Class passed on re-run';
+}
+
+function excludedCategoryOf(t, branch) {
+    const code = t?.filterReason;
+    if (code === 'PASSED_LATER' || t?.reason === 'not failing in the last finished run (passed on re-run)')
+        return T('Passed on a later run');
+    if (code === 'CLASS_RECOVERED' || t?.reason === 'Class passed on re-run')
+        return T('Class passed on re-run');
+    if (code === 'BRANCH_FLAKY' || /flaky on branch:/i.test(t?.reason || ''))
+        return T('Flaky on this PR branch');
+    if (code === 'MASTER_FAILING')
+        return branch ? T('Failed consistently on {0}', branch) : T('Failed consistently on master');
+    if (code === 'MASTER_FLAKY')
+        return branch ? T('Flaky on {0}', branch) : T('Flaky on master');
+    if (code === 'MASTER_FAILURE' || /^pre-existing:/i.test(t?.reason || ''))
+        return branch ? T('Also failed on {0}', branch) : T('Also failed on master');
+    if (code === 'OTHER_PRS' || /^flaky on other PR branches:/i.test(t?.reason || ''))
+        return T('Also failed in other PRs');
+    return T('Other excluded failures');
+}
+
+function suiteChangeOutcomeText(c) {
+    switch (c?.latestOutcome) {
+        case 'PASSED':
+            return T('suite passed');
+        case 'NO_BLOCKERS':
+            return T('no blockers');
+        case 'FAILED_TESTS':
+            return Number.isInteger(c.latestFailed) && c.latestFailed > 0
+                ? T('{0} failed', c.latestFailed) : T('tests failed');
+        case 'SHRUNK':
+            return T('partial run — fewer tests');
+        case 'BROKEN':
+            return c.latestReason ? T('broke ({0})', tr(c.latestReason)) : T('broke');
+        case 'CANCELLED':
+            return T('cancelled');
+        case 'UNSTABLE':
+            return T('crashed near the end — results stand');
+        default:
+            return T('suite passed');
+    }
+}
+
+function suiteChangeInitialOutcomeText(c) {
+    switch (c?.initialOutcome) {
+        case 'FAILED_TESTS':
+            return Number.isInteger(c.initialFailed) && c.initialFailed > 0
+                ? T('{0} failed', c.initialFailed) : T('tests failed');
+        case 'SHRUNK':
+            return c.initialReason ? tr(c.initialReason) : T('partial run — fewer tests');
+        case 'BROKEN':
+            return c.initialReason ? T('broke ({0})', tr(c.initialReason)) : T('broke');
+        case 'CANCELLED':
+            return T('cancelled');
+        case 'UNSTABLE':
+            return T('crashed near the end — results stand');
+        case 'NO_BLOCKERS':
+            return T('no blockers');
+        case 'PASSED':
+            return T('suite passed');
+        default:
+            return c?.initialReason ? tr(c.initialReason) : T('broke');
+    }
+}
+
+function suiteChangeCountsText(c) {
+    if (!c) return '';
+    if (c.latestOutcome === 'SHRUNK' && c.latestReason) return tr(c.latestReason);
+    const parts = [];
+    if (Number.isInteger(c.latestPassed) && c.latestPassed >= 0)
+        parts.push(T('{0} passed', c.latestPassed));
+    else if (Number.isInteger(c.latestTotal) && c.latestTotal > 0 && !Number.isInteger(c.latestPassed))
+        parts.push(T('{0} tests ran', c.latestTotal));
+    if (Number.isInteger(c.latestFailed) && c.latestFailed > 0)
+        parts.push(T('{0} failed', c.latestFailed));
+    if (Number.isInteger(c.latestIgnored) && c.latestIgnored > 0)
+        parts.push(T('{0} ignored', c.latestIgnored));
+    return parts.join(', ');
+}
+
+function suiteChangeBuildLink(suite, buildId) {
+    if (!Number.isSafeInteger(buildId) || buildId <= 0) return '';
+    const url = suite && tcBase ? runUrlOf(suite, buildId) : (tcBase ? `${tcBase}build/${buildId}` : '');
+    const label = '#' + buildId;
+    return url
+        ? `<a href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this run in TeamCity')}">${esc(label)}</a>`
+        : esc(label);
+}
+
+function renderSuiteChangesBox(res) {
+    const el = $('suiteChangesBox');
+    const changes = Array.isArray(res?.suiteChanges) ? res.suiteChanges : [];
+    el.classList.toggle('hidden', !changes.length);
+    if (!changes.length) {
+        el.innerHTML = '';
+        return;
+    }
+    const shaByBuild = mixedShaByBuild(res);
+    const items = changes.map((c, idx) => {
+        const key = String(c.suite || c.suiteName || idx);
+        const open = openSuiteChanges.has(key);
+        const panelId = 'suiteChangeDetail' + idx;
+        const first = suiteChangeBuildLink(c.suite, c.initialBuildId);
+        const latest = suiteChangeBuildLink(c.suite, c.latestBuildId) + suiteShaBadge(shaByBuild, c.latestBuildId);
+        const outcome = esc(suiteChangeOutcomeText(c));
+        const counts = suiteChangeCountsText(c);
+        const latestSummary = counts ? `${suiteChangeOutcomeText(c)} (${counts})` : suiteChangeOutcomeText(c);
+        const extra = c.latestOutcome === 'NO_BLOCKERS'
+            ? `<p class="muted">${esc(T('Failed tests in this run were not blamed on this PR.'))}</p>` : '';
+        return `<li class="what-item"><div class="what-line"><b>${esc(c.suiteName || c.suite)}:</b> `
+            + `<span>${first} → ${latest}</span><span>— ${outcome}</span>`
+            + `<button class="what-toggle" type="button" data-suite-change="${esc(key)}" aria-expanded="${open}" aria-controls="${panelId}">${esc(T('Details'))}<i class="delta-caret" aria-hidden="true"></i></button></div>`
+            + `<div id="${panelId}" class="what-detail${open ? '' : ' hidden'}">`
+            + `<p>${esc(T('Initial run #{0}: {1}', c.initialBuildId, suiteChangeInitialOutcomeText(c)))}</p>`
+            + `<p>${esc(T('Latest run #{0}: {1}', c.latestBuildId, latestSummary))}</p>${extra}</div></li>`;
+    }).join('');
+    el.innerHTML = `<div class="muted">${esc(T('Suite re-runs in this RunAll'))}</div><ul class="what-list">${items}</ul>`;
+}
+
+function renderExcludedSummaryBox(res, showWhatChanged) {
+    const el = $('excludedSummaryBox');
+    const filtered = Array.isArray(res?.filtered) ? res.filtered : [];
+    if (!showWhatChanged || !filtered.length) {
+        el.classList.add('hidden');
+        el.innerHTML = '';
+        return;
+    }
+    const branch = customTarget(res?.targetBranch);
+    const counts = new Map();
+    for (const t of filtered) {
+        const label = excludedCategoryOf(t, branch);
+        counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    const rows = [...counts.entries()].sort((a, b) => b[1] - a[1])
+        .map(([label, n]) => `<li>${esc(label)} (${n})</li>`).join('');
+    el.classList.remove('hidden');
+    el.innerHTML = `<div class="what-line"><button class="what-toggle" type="button" data-excluded-toggle="1" `
+        + `aria-expanded="${excludedSummaryOpen}" aria-controls="excludedSummaryBody">${esc(T('Excluded failures ({0})', filtered.length))}<i class="delta-caret" aria-hidden="true"></i></button></div>`
+        + `<div id="excludedSummaryBody" class="what-detail${excludedSummaryOpen ? '' : ' hidden'}">`
+        + `<ul class="what-sublist">${rows}</ul>`
+        + `<button class="linklike" type="button" data-open-filtered="1">${esc(T('Open “Not blamed on this PR”'))}</button></div>`;
+}
+
+function renderWhatChanged(res) {
+    const key = res ? `${resKey(res)}:${res.buildId}` : '';
+    if (key !== whatChangedKey) {
+        whatChangedKey = key;
+        openSuiteChanges.clear();
+        excludedSummaryOpen = false;
+    }
+    renderSuiteChangesBox(res);
+    syncWhatChangedVisibility();
+}
+
+function syncWhatChangedVisibility() {
+    const res = lastResult;
+    const hasSuiteChanges = Array.isArray(res?.suiteChanges) && res.suiteChanges.length > 0;
+    const hasRerunFiltered = (res?.filtered || []).some(isRerunFiltered);
+    const hasDelta = !$('deltaRow').classList.contains('hidden');
+    const show = !!(res && (hasSuiteChanges || hasRerunFiltered || hasDelta));
+    renderExcludedSummaryBox(res, show);
+    $('whatChangedBox').classList.toggle('hidden', !show);
+    syncVerdictSplit();
+}
+
+function syncVerdictSplit() {
+    const whatShown = !$('whatChangedBox').classList.contains('hidden');
+    const pubHasContent = ['prPubRow', 'prMentionRow', 'visaFold', 'postHint']
+        .some(id => !$(id).classList.contains('hidden'));
+    $('publicationBox').classList.toggle('hidden', !pubHasContent);
+    const split = $('verdictSplit');
+    split.classList.toggle('empty', !whatShown && !pubHasContent);
+    split.classList.toggle('single', whatShown !== pubHasContent);
 }
 
 // A verdict that asks for no action needs confirmation that its run tested the PR's head.
@@ -4638,6 +4918,7 @@ function renderPrTests(t, res) {
         : T`(${classes.length} class${classes.length === 1 ? '' : 'es'})`;
     const slow = runs.filter(r => r.durationMs > SLOW_TEST_MS).length;
     const abandoned = classes.filter(c => c.notInSuite).length + elsewhere.length;
+    const discoveredAbandoned = abandoned > 0 && res?.abandonedTests?.state !== 'CLASSES_FOUND';
     $('prTestsCard').classList.toggle('watch', abandoned > 0);
     const warns = [notInSuiteWarn(abandoned, check),
         slow ? esc(T`⚠ ${slow} test${slow === 1 ? '' : 's'} ran longer than 60 s.`) : ''].filter(Boolean);
@@ -4648,6 +4929,7 @@ function renderPrTests(t, res) {
         syncListBadge();
         paintTab();
         paintPrimary();
+        if (discoveredAbandoned) loadVisaLine(res.prNumber);
     }
     const key = res ? res.prNumber + '|' + res.buildId : prTestsOpen.key;
     if (prTestsOpen.key !== key) prTestsOpen = { key, names: new Set() };
@@ -4834,8 +5116,9 @@ function prTestRow(r, verdicts, res) {
 function suiteRunLink(r) {
     const name = esc(r.suiteName || r.suite);
     const url = runUrlOf(r.suite, r.suiteBuildId);
-    return url ? `<a href="${esc(url)}" target="_self" rel="noopener" title="${T('Opens this suite\'s run in TeamCity.')}">${name}</a>`
-        : name;
+    const badge = suiteShaBadge(mixedShaByBuild(lastResult), r.suiteBuildId);
+    return (url ? `<a href="${esc(url)}" target="_self" rel="noopener" title="${T('Opens this suite\'s run in TeamCity.')}">${name}</a>`
+        : name) + badge;
 }
 
 // The cards that judge failed tests: where a test's row stands in each, what the card's line under a PR's test says,
@@ -5475,10 +5758,13 @@ function renderList(el, tests, withReason, above, oneRunSaid = false) {
         g.buildId = Math.max(g.buildId, t.suiteBuildId || 0);
         g.items.push(t);
     }
+    const shaByBuild = mixedShaByBuild(lastResult);
     el.innerHTML = [...groups.values()].map(g => {
-        const newest = runUrlOf(g.btId, lastResult?.latestSuiteBuilds?.[g.btId] || g.buildId);
+        const shownBuildId = lastResult?.latestSuiteBuilds?.[g.btId] || g.buildId;
+        const newest = runUrlOf(g.btId, shownBuildId);
         const head = esc(g.name)
-            + (newest ? `<a class="ext" href="${esc(newest)}" target="_self" rel="noopener" title="${T('Open the newest run of this suite in TeamCity.')}">TC</a>` : '');
+            + (newest ? `<a class="ext" href="${esc(newest)}" target="_self" rel="noopener" title="${T('Open the newest run of this suite in TeamCity.')}">TC</a>` : '')
+            + suiteShaBadge(shaByBuild, shownBuildId);
         const byReason = withReason ? reasonGroups(g.items, oneRunSaid) : [['', g.items]];
         const shared = byReason.length === 1 && byReason[0][0] ? `<li class="reason-head">${esc(tr(byReason[0][0]))}</li>` : '';
         const rows = byReason.map(([reason, items]) => {
@@ -5940,6 +6226,41 @@ document.addEventListener('click', e => {
         toggleDelta(deltaBtn.dataset.deltaToggle, deltaBtn);
         return;
     }
+    const scBtn = e.target.closest('button[data-suite-change]');
+    if (scBtn?.dataset?.suiteChange) {
+        e.preventDefault();
+        e.stopPropagation?.();
+        const key = scBtn.dataset.suiteChange;
+        if (openSuiteChanges.has(key)) openSuiteChanges.delete(key);
+        else openSuiteChanges.add(key);
+        renderSuiteChangesBox(lastResult);
+        [...$('suiteChangesBox').querySelectorAll('button[data-suite-change]')]
+            .find(b => b.dataset.suiteChange === key)?.focus?.({ preventScroll: true });
+        return;
+    }
+    const exBtn = e.target.closest('button[data-excluded-toggle]');
+    if (exBtn?.dataset?.excludedToggle) {
+        e.preventDefault();
+        e.stopPropagation?.();
+        excludedSummaryOpen = !excludedSummaryOpen;
+        syncWhatChangedVisibility();
+        $('excludedSummaryBox').querySelector('button[data-excluded-toggle]')?.focus?.({ preventScroll: true });
+        return;
+    }
+    const openFiltered = e.target.closest('button[data-open-filtered]');
+    if (openFiltered?.dataset?.openFiltered) {
+        e.preventDefault();
+        e.stopPropagation?.();
+        const card = $('filteredCard');
+        card.classList.remove('hidden');
+        const fold = $('filteredDetails') || card.querySelector(':scope > details');
+        if (fold) fold.open = true;
+        card.setAttribute('tabindex', '-1');
+        card.addEventListener('blur', () => card.removeAttribute('tabindex'), { once: true });
+        card.scrollIntoView?.({ block: 'start' });
+        card.focus?.({ preventScroll: true });
+        return;
+    }
     const help = e.target.closest('button.meaning-help');
     if (!help) return;
     e.preventDefault();
@@ -5980,6 +6301,32 @@ const PR_GROUP = { group: 'prPostGroup', line: 'prLine', btn: 'prPost', why: 'pr
     painted: null };
 // The group whose ? or grey button filled the line under the row, and with which of its texts: 'hint' or 'off'.
 let postHintOf = null;
+let visaFoldOpen = false;
+
+$('stepsToggle').onclick = () => {
+    stepsCollapsed = !stepsCollapsed;
+    stepsManualKey = `${selectedPr || 0}:${lastResult?.buildId || runsNow.find(b => b.runAll)?.buildId || 0}`;
+    syncStepsCollapse();
+};
+
+$('visaFoldBtn').onclick = () => {
+    visaFoldOpen = !visaFoldOpen;
+    syncVisaFold();
+};
+
+function syncVisaFold() {
+    const fold = $('visaFold');
+    const shown = !!VISA_GROUP.model;
+    const noTicket = shown && lastIssueKey === '';
+    fold.classList.toggle('hidden', !shown);
+    fold.classList.toggle('folded', noTicket);
+    fold.classList.toggle('open', noTicket && visaFoldOpen);
+    const btn = $('visaFoldBtn');
+    btn.classList.toggle('hidden', !noTicket);
+    btn.setAttribute('aria-expanded', String(noTicket && visaFoldOpen));
+    $('visaFoldLabel').textContent = T('JIRA · No visa');
+    syncVerdictSplit();
+}
 
 async function loadVisaLine(number) {
     loadPrPost(number); // the PR's group shares the row, and it needs no ticket in the PR title
@@ -6015,6 +6362,7 @@ function paintVisaLine() {
     clearTimeout(visaRetryTimer);
     visaRetryTimer = why === 'retry' ? setTimeout(paintVisaLine, retryLeftMs(res) + 1000) : null;
     paintPostGroup(VISA_GROUP, res && isOpen(res.prNumber, res.repo) ? visaGroup(res, v, why) : null);
+    syncVisaFold();
     paintPrPost(res);
 }
 
@@ -6028,7 +6376,10 @@ function paintPostGroup(g, model) {
     $(g.group).classList.toggle('hidden', !model);
     paintPostHint();
     $(g.line).innerHTML = model ? model.html : '';
-    if (!model) return;
+    if (!model) {
+        syncVerdictSplit();
+        return;
+    }
     $(g.line).classList.toggle('hidden', !model.html);
     const btn = $(g.btn);
     btn.classList.toggle('hidden', !model.btn);
@@ -6038,6 +6389,7 @@ function paintPostGroup(g, model) {
     btn.title = plainText(model.off || model.does || '');
     $(g.why).classList.toggle('hidden', !model.hint);
     $(g.why).title = plainText(model.hint || '');
+    syncVerdictSplit();
 }
 
 // A group's model from what the page knows of it: `say` where the comment stands, and `does`, what a press of the
@@ -6086,6 +6438,7 @@ function paintPostHint() {
     if (!html) postHintOf = null;
     $('postHint').classList.toggle('hidden', !html);
     if ($('postHint').innerHTML !== (html || '')) $('postHint').innerHTML = html || '';
+    syncVerdictSplit();
 }
 
 // The states of a visa that are a word in the group; of the others the ? tells, next to the button.
@@ -6373,7 +6726,48 @@ function paintPrPost(res) {
     const why = res && isOpen(res.prNumber, res.repo) ? prPostReason(res, c) : null;
     clearTimeout(prRetryTimer);
     prRetryTimer = why === 'retry' ? setTimeout(() => paintPrPost(lastResult), retryLeftMs(res) + 1000) : null;
-    paintPostGroup(PR_GROUP, why === null ? null : prGroup(res, c, why));
+    const model = why === null ? null : prGroup(res, c, why);
+    paintPostGroup(PR_GROUP, model);
+    $('prPubRow').classList.toggle('hidden', !model);
+    const autoNote = $('prAutoUpdateNote');
+    const showAutoNote = !!(model && c?.url && c.current === false && c.autoUpdate === true);
+    autoNote.classList.toggle('hidden', !showAutoNote);
+    autoNote.textContent = showAutoNote ? T('· bot will update') : '';
+    const ext = $('prOpenComment');
+    const hasUrl = !!(model && c?.url && /^https?:\/\//i.test(c.url));
+    ext.classList.toggle('hidden', !hasUrl);
+    if (hasUrl) {
+        ext.href = c.url;
+        ext.textContent = T('Open comment on GitHub ↗');
+    } else ext.removeAttribute('href');
+    paintPrMention(model ? c?.mention : null);
+    syncVerdictSplit();
+}
+
+function paintPrMention(mention) {
+    const row = $('prMentionRow');
+    const state = mention?.state;
+    if (!state || !['queued', 'published', 'exhausted'].includes(state)) {
+        row.classList.add('hidden');
+        row.innerHTML = '';
+        return;
+    }
+    row.classList.remove('hidden');
+    if (state === 'queued') {
+        row.textContent = T('Your @mention: queued (GitHub delayed delivery, the bot will send it automatically)');
+        return;
+    }
+    if (state === 'published') {
+        if (mention.url && /^https?:\/\//i.test(mention.url)) {
+            row.innerHTML = `<a href="${esc(mention.url)}" target="_self" rel="noopener">${esc(T('Your @mention: delivered ↗'))}</a>`;
+        } else {
+            row.textContent = T('Your @mention: delivered');
+        }
+        return;
+    }
+    row.textContent = mention.reason === 'expired'
+        ? T('Your @mention: not delivered (expired after 24 h in the retry queue)')
+        : T('Your @mention: not delivered (GitHub rejected the comment)');
 }
 
 // Both a PR command and the starter's posting preference can schedule a comment.
