@@ -1222,6 +1222,7 @@ function openPr(number, push, repo = repoFromUrl()) {
     $('actions').classList.remove('hidden');
     sayStatus('');
     hideRerunAnswers();
+    clearDelta();
     lastRuns = [];
     clearFreshness();
     $('runsRow').classList.add('hidden'); // until this PR's runs are loaded
@@ -2792,6 +2793,7 @@ function goHome(push) {
     $('actions').classList.add('hidden');
     sayStatus('');
     clearFreshness();
+    clearDelta();
     for (const id of ['results', 'runsRow', 'pendingRow', 'settlingRow', 'steps', 'stepPanel']) $(id).classList.add('hidden');
     paintPrimary();
     syncPane();
@@ -3379,23 +3381,156 @@ function renderTrend(history) {
     return true;
 }
 
+let deltaState = null; // { pr, buildId, delta, hasTrend }
+let deltaOpen = false;
+let deltaOpener = null; // 'new' | 'fixed' | null
+
+function hasDeltaList(d) {
+    return !!(d && ((d.appeared && d.appeared.length) || (d.fixed && d.fixed.length)));
+}
+
+function normDeltaTestName(name) {
+    return String(name || '').replace(AGENT_WORK_DIR, '');
+}
+
+function sameDeltaTest(a, b) {
+    if (!a || !b) return false;
+    if (a.name && b.name) return normDeltaTestName(a.name) === normDeltaTestName(b.name);
+    return a.testId != null && b.testId != null && String(a.testId) !== '' && String(a.testId) === String(b.testId);
+}
+
 // "Blockers since the previous RunAll: 2 new · 412 dropped out · 33 still blocking"; nothing when all three are zero.
 function deltaText(d) {
-    // Per suite since #226: "dropped out" on Clang reads wrong next to the same name still failing on Linux unless
-    // the tooltip says which suite each entry is.
-    const names = list => list.map(t => shortTestName(t.name) + ' — ' + (t.suiteName || t.suite)).slice(0, 12).join('\n');
+    const open = deltaOpen && hasDeltaList(d);
+    const tip = open ? T('Hide the changed blockers') : T('Show the changed blockers');
+    const btn = (kind, cls, label) => `<button class="delta-toggle ${cls}" type="button" data-delta-toggle="${kind}"`
+        + ` aria-expanded="${open}" aria-controls="deltaPanel" title="${esc(tip)}">${label}<i class="delta-caret" aria-hidden="true"></i></button>`;
     const parts = [];
-    if (d.appeared.length) parts.push(`<span class="delta-new" title="${esc(names(d.appeared))}">${T`${d.appeared.length} new`}</span>`);
+    if (d.appeared.length) parts.push(btn('new', 'delta-new', T`${d.appeared.length} new`));
     else if (d.fixed.length || d.persisting) parts.push(T('no new'));
-    if (d.fixed.length)
-        parts.push(`<span class="delta-fixed" title="${esc(T('No longer blockers: passed, moved to another list, or did not run.') + '\n'
-            + names(d.fixed))}">${T`${d.fixed.length} dropped out`}</span>`);
+    if (d.fixed.length) parts.push(btn('fixed', 'delta-fixed', T`${d.fixed.length} dropped out`));
     if (d.persisting) parts.push(T`${d.persisting} still blocking`);
     if (!parts.length) return '';
     const prev = tcBase
         ? `<a href="${esc(tcBase + 'build/' + d.prevBuildId)}" target="_self" rel="noopener" title="${T('Open the previous RunAll build in TeamCity')}">${T('previous RunAll')}</a>`
         : T('previous RunAll');
     return T`Blockers since the ${prev}: ${parts.join(' · ')}`;
+}
+
+function deltaAppearedItem(t, res) {
+    const cur = (res?.blockers || []).find(b => b.suite === t.suite && sameDeltaTest(b, t));
+    const fullName = cur?.name || t.name || '';
+    const suite = cur?.suiteName || t.suiteName || t.suite || '';
+    const url = cur ? testRunUrl(cur.suite, cur) : '';
+    const tc = url
+        ? `<a class="ext" href="${esc(url)}" target="_self" rel="noopener" title="${T('Open this test in TeamCity.')}">TC</a>`
+        : '';
+    const strip = cur ? runStrip(cur.branchRuns, cur.codeRuns, 1) : '';
+    const tags = cur ? doubtTags(cur, null) : '';
+    const why = cur?.reason ? `<div class="delta-why muted">${esc(tr(cur.reason))}</div>` : '';
+    return `<li class="delta-item"><div class="delta-line"><span class="delta-test" title="${esc(fullName)}">${esc(shortTestName(fullName))}</span>`
+        + `<span class="delta-suite muted">${esc(suite)}</span>${strip}${tags}${tc}</div>${why}</li>`;
+}
+
+function deltaFixedWhere(t, res) {
+    if (!res) return '';
+    const match = list => (list || []).find(x => x.suite === t.suite && sameDeltaTest(x, t));
+    const w = match(res.watch);
+    if (w) return T('In “Recently started failing”') + (w.reason ? ' — ' + tr(w.reason) : '');
+    const u = match(res.unverified);
+    if (u) return T('In “Could not be checked”') + (u.reason ? ' — ' + tr(u.reason) : '');
+    const f = match(res.filtered);
+    if (f) return T('In “Not blamed on this PR”') + (f.reason ? ' — ' + tr(f.reason) : '');
+    if ((res.cancelledSuites || []).some(s => s.suite === t.suite)) return T('Suite never ran in this RunAll');
+    if ((res.brokenSuites || []).some(s => s.suite === t.suite)) return T('Suite broke in this RunAll');
+    return '';
+}
+
+function deltaFixedItem(t, res) {
+    const fullName = t.name || '';
+    const suite = t.suiteName || t.suite || '';
+    const where = deltaFixedWhere(t, res);
+    const whereHtml = where ? `<div class="delta-why muted">${esc(where)}</div>` : '';
+    const still = (res?.blockers || []).filter(b => b.suite !== t.suite && sameDeltaTest(b, t));
+    const stillHtml = still.map(b => {
+        const sName = b.suiteName || b.suite || '';
+        const bUrl = testRunUrl(b.suite, b);
+        const bTc = bUrl
+            ? `<a class="ext" href="${esc(bUrl)}" target="_self" rel="noopener" title="${T('Open this test in TeamCity.')}">TC</a>`
+            : '';
+        const bWhy = b.reason ? `<span class="delta-still-why muted">— ${esc(tr(b.reason))}</span>` : '';
+        return `<div class="delta-still"><span class="delta-still-lead">${T`Still blocking in ${esc(sName)}`}</span>`
+            + `${runStrip(b.branchRuns, b.codeRuns, 1)}${doubtTags(b, null)}${bTc}${bWhy}</div>`;
+    }).join('');
+    return `<li class="delta-item"><div class="delta-line"><span class="delta-test" title="${esc(fullName)}">${esc(shortTestName(fullName))}</span>`
+        + `<span class="delta-suite muted">${esc(suite)}</span></div>${whereHtml}${stillHtml}</li>`;
+}
+
+function deltaPanelHtml(d, res) {
+    if (!hasDeltaList(d)) return '';
+    const blocks = [];
+    if (d.appeared.length) {
+        blocks.push('<div id="deltaGroupNew" class="delta-group">'
+            + `<div class="delta-head"><span class="delta-title delta-new">${T`New blockers (${d.appeared.length})`}</span></div>`
+            + `<ul class="delta-list">${d.appeared.map(t => deltaAppearedItem(t, res)).join('')}</ul></div>`);
+    }
+    if (d.fixed.length) {
+        blocks.push('<div id="deltaGroupFixed" class="delta-group">'
+            + `<div class="delta-head"><span class="delta-title delta-fixed">${T`Stopped blocking (${d.fixed.length})`}</span>`
+            + `<span class="delta-note muted">${T('No longer blockers: passed, moved to another list, or did not run.')}</span></div>`
+            + `<ul class="delta-list">${d.fixed.map(t => deltaFixedItem(t, res)).join('')}</ul></div>`);
+    }
+    return blocks.join('');
+}
+
+function paintDelta(triggerEl = null) {
+    if (!deltaState) return;
+    const { delta: d, hasTrend } = deltaState;
+    if (!hasDeltaList(d)) {
+        deltaOpen = false;
+        deltaOpener = null;
+    }
+    const open = deltaOpen && hasDeltaList(d);
+    const tip = open ? T('Hide the changed blockers') : T('Show the changed blockers');
+    const focusedEl = document.activeElement;
+    const focusedKind = ($('delta').contains(focusedEl) ? focusedEl?.dataset?.deltaToggle : null)
+        || (focusedEl && focusedEl === triggerEl ? triggerEl?.dataset?.deltaToggle : null);
+    const text = d ? deltaText(d) : '';
+    $('delta').innerHTML = text ? text + (hasTrend ? T(' · per RunAll:') : '') : hasTrend ? T('Blockers per RunAll:') : '';
+    $('deltaRow').classList.toggle('hidden', !hasTrend && !text);
+    if (triggerEl) {
+        triggerEl.setAttribute?.('aria-expanded', String(open));
+        triggerEl.title = tip;
+    }
+    if (focusedKind) {
+        const nextBtn = $('delta').querySelector(`button[data-delta-toggle="${focusedKind}"]`) || focusedEl;
+        nextBtn?.setAttribute?.('aria-expanded', String(open));
+        if (nextBtn) nextBtn.title = tip;
+        nextBtn?.focus?.({ preventScroll: true });
+    }
+    $('deltaPanel').innerHTML = open ? deltaPanelHtml(d, lastResult) : '';
+    $('deltaPanel').classList.toggle('hidden', !open);
+}
+
+function toggleDelta(kind, triggerEl = null) {
+    const d = deltaState?.delta;
+    if (!d || (kind === 'new' ? !d.appeared?.length : !d.fixed?.length)) return;
+    deltaOpen = !deltaOpen;
+    deltaOpener = deltaOpen ? kind : null;
+    paintDelta(triggerEl);
+    if (deltaOpen && kind === 'fixed')
+        $('deltaGroupFixed')?.scrollIntoView?.({ block: 'nearest' });
+}
+
+function closeDelta(refocus = false) {
+    if (!deltaOpen) return;
+    const kind = deltaOpener;
+    const insidePanel = $('deltaPanel').contains(document.activeElement);
+    deltaOpen = false;
+    deltaOpener = null;
+    paintDelta();
+    if (refocus && insidePanel && kind)
+        $('delta').querySelector(`button[data-delta-toggle="${kind}"]`)?.focus?.({ preventScroll: true });
 }
 
 // The same RunAll can acquire a different set of suite runs or a different comparison branch run.
@@ -3421,10 +3556,17 @@ function stillShown(res) {
     return sameInputs(lastResult, res);
 }
 
-function clearDelta() {
+function clearDelta(keepOpen = false) {
+    deltaState = null;
+    if (!keepOpen) {
+        deltaOpen = false;
+        deltaOpener = null;
+    }
     $('delta').innerHTML = '';
     $('trend').innerHTML = '';
     $('deltaRow').classList.add('hidden');
+    $('deltaPanel').innerHTML = '';
+    $('deltaPanel').classList.add('hidden');
 }
 
 // The line in the verdict card that compares the blockers with the PR's previous RunAll, with the bars per run.
@@ -3435,11 +3577,16 @@ async function loadDelta(res) {
         const body = await r.json().catch(() => null);
         if (!body || !stillShown(res)) return;
         const hasTrend = renderTrend(body.history);
-        const d = body.delta;
+        const raw = body.delta;
         // only meaningful when the delta's latest run is the one on screen
-        const text = d && d.latestBuildId === res.buildId && d.prevBuildId ? deltaText(d) : '';
-        $('delta').innerHTML = text ? text + (hasTrend ? T(' · per RunAll:') : '') : hasTrend ? T('Blockers per RunAll:') : '';
-        $('deltaRow').classList.toggle('hidden', !hasTrend && !text);
+        const d = raw && raw.latestBuildId === res.buildId && raw.prevBuildId
+            ? { ...raw, appeared: raw.appeared || [], fixed: raw.fixed || [] } : null;
+        deltaState = { pr: res.prNumber, buildId: res.buildId, delta: d, hasTrend };
+        if (!hasDeltaList(d)) {
+            deltaOpen = false;
+            deltaOpener = null;
+        }
+        paintDelta();
     } catch (e) { /* the delta line is a bonus; never block the result */ }
 }
 
@@ -3840,7 +3987,10 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     setBlockerView(tabsOn && blockerView === 'causes' ? 'causes' : 'suites');
     if (tabsOn) updateCauseCount();
     if (kept) restoreOpen(kept);
-    if (asksTests) clearDelta();
+    const sameRun = !!(prev && prev.prNumber === res.prNumber && prev.buildId === res.buildId
+        && (prev.targetBranch || '') === (res.targetBranch || '') && !res.repo);
+    if (!sameRun) clearDelta();
+    else if (asksTests) clearDelta(true);
     if (!res.repo) loadDelta(res);
     paintPrimary();
     if (asksTests && !res.repo) loadPending(res);
@@ -5762,6 +5912,13 @@ document.addEventListener('click', e => {
         else if (act === 'dismiss') dismissPendingRerun(noteKey);
         return;
     }
+    const deltaBtn = e.target.closest('button[data-delta-toggle]');
+    if (deltaBtn?.dataset?.deltaToggle) {
+        e.preventDefault();
+        e.stopPropagation?.();
+        toggleDelta(deltaBtn.dataset.deltaToggle, deltaBtn);
+        return;
+    }
     const help = e.target.closest('button.meaning-help');
     if (!help) return;
     e.preventDefault();
@@ -7135,8 +7292,22 @@ $('prFilter').addEventListener('keydown', e => {
     openPr(first, true, selectedRepo);
 });
 document.addEventListener('keydown', e => {
-    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || $('analyzeView').classList.contains('hidden')
-        || postDialogDone) return;
+    if (postDialogDone) return;
+    const deltaBtn = e.target?.closest?.('button[data-delta-toggle]');
+    if (deltaBtn?.dataset?.deltaToggle && !e.ctrlKey && !e.metaKey && !e.altKey
+        && (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar')) {
+        e.preventDefault();
+        if (!e.repeat) toggleDelta(deltaBtn.dataset.deltaToggle, deltaBtn);
+        return;
+    }
+    if (e.key === 'Escape' && deltaOpen && !$('moreRunActions').open) {
+        const t = e.target;
+        if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
+        e.preventDefault();
+        closeDelta(true);
+        return;
+    }
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || $('analyzeView').classList.contains('hidden')) return;
     const t = e.target;
     if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
     e.preventDefault();

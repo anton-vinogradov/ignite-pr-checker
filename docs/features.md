@@ -158,7 +158,7 @@ On the master board the row of a problem suite names the same causes with tags: 
 | `by alice` | Someone else started this run. **Cancel my runs** leaves it alone. | — |
 | `● includes an unfinished run` | The verdict folds in the finished suites of a RunAll that is still running. It never reads green. | Wait for the run. |
 | `6 suites ran, 141 reused from earlier runs` | How many suites of the chain ran, and how many TeamCity reused from earlier runs of the same commit. Shown when some were reused, or while the run still goes. | — |
-| `Blockers since the previous RunAll: 2 new · 3 dropped out · 5 still blocking` | Blockers compared with the PR's previous RunAll, suite by suite. `dropped out`: no longer a blocker, because it passed, moved to another list or did not run. Zero new reads `no new`. A zero `dropped out` or `still blocking` is left out. With all three zero, there is no line. From three RunAlls on, a bar per run stands beside it. | — |
+| `Blockers since the previous RunAll: 2 new · 3 dropped out · 5 still blocking` | Blockers compared with the PR's previous RunAll, suite by suite. Pressing the new or dropped-out count opens the full list. `dropped out`: no longer a blocker, because it passed, moved to another list or did not run. Zero new reads `no new`. A zero `dropped out` or `still blocking` is left out. With all three zero, there is no line. From three RunAlls on, a bar per run stands beside it. | — |
 | `⚠ The verdict is for older code` | The run tested an older commit than the PR's head; the line names both commits. While a new RunAll is queued or running, it says so instead of offering the button. On a merged PR the line only names the commit the run tested and the commit the PR was merged at, with no button. | **Run RunAll**. |
 | `⚠ Mixed run` | The verdict counts runs of some suites on another commit than the rest of the RunAll. The line says which suites re-ran on which commit, which commit is the PR's head, and that only a RunAll of the PR's head can prove it clean. It stands in place of `⚠ The verdict is for older code`. While a new RunAll is queued or running, it says so instead of offering the button. On a merged PR it names the commit the PR was merged at, with no button. | **Run RunAll**. |
 | `Auto re-run`: `wave 1 of 2`, `deciding` | The step of auto re-runs is under way. Auto re-runs are still settling this run: the verdict may change. A client's PR has no steps, and its status line says `♻︎ Auto re-run 1/1` or `The checker is processing the results` instead. | Wait. **🔔 Notify me** tells you when it is final. |
@@ -390,9 +390,10 @@ own tests, and what was not blamed on the PR.
 ## Iterating on a fix
 
 - **Blockers since the previous RunAll**: `2 new · 3 dropped out · 5 still blocking` in the verdict card, the blockers
-  compared with the PR's previous RunAll (test names in the tooltips); from three runs on, a bar per RunAll beside it,
-  red while blockers remain. A blocker is a test in a suite, so a test that dropped out on Linux counts as dropped out
-  there while Windows still fails it.
+  compared with the PR's previous RunAll; pressing the new or dropped-out count opens the full list, split into new
+  blockers and tests that stopped blocking. From three runs on, a bar per RunAll stands beside it, red while blockers
+  remain. A blocker is a test in a suite, so a test that dropped out on Linux counts as dropped out there while Windows
+  still fails it, and its row names the suites where it still blocks.
 - **Run** and **Run at top** queue a new RunAll for the PR, at the end or at the top of the ci2 queue. They always ask
   first and say how big the chain is. If your own RunAll of the PR is still going, OK cancels it and queues the new
   one; someone else's RunAll stays. ci2 lets only some accounts reorder its queue: for anyone else TeamCity queues the
