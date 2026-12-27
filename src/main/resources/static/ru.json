@@ -413,7 +413,7 @@
     "In “Recently started failing”": "В карточке «Недавно начали падать»",
     "In “Could not be checked”": "В карточке «Не удалось проверить»",
     "In “Not blamed on this PR”": "В карточке «Не вменено этому PR»",
-    "Suite never ran in this RunAll": "Сьюта не запускалась в этом RunAll",
+    "Suite did not finish in this RunAll": "Сьюта не завершилась в этом RunAll",
     "Suite broke in this RunAll": "Сьюта сломалась в этом RunAll",
     "{0} dropped out": "{0} {0|выбыл|выбыли|выбыли}",
     "{0} still blocking": "{0} {0|блокирует|блокируют|блокируют} по-прежнему",

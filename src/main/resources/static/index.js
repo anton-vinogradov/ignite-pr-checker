@@ -3384,6 +3384,8 @@ function renderTrend(history) {
 let deltaState = null; // { pr, buildId, delta, hasTrend }
 let deltaOpen = false;
 let deltaOpener = null; // 'new' | 'fixed' | null
+let deltaRendered = '';
+let deltaPanelRendered = '';
 
 function hasDeltaList(d) {
     return !!(d && ((d.appeared && d.appeared.length) || (d.fixed && d.fixed.length)));
@@ -3441,7 +3443,7 @@ function deltaFixedWhere(t, res) {
     if (u) return T('In “Could not be checked”') + (u.reason ? ' — ' + tr(u.reason) : '');
     const f = match(res.filtered);
     if (f) return T('In “Not blamed on this PR”') + (f.reason ? ' — ' + tr(f.reason) : '');
-    if ((res.cancelledSuites || []).some(s => s.suite === t.suite)) return T('Suite never ran in this RunAll');
+    if ((res.cancelledSuites || []).some(s => s.suite === t.suite)) return T('Suite did not finish in this RunAll');
     if ((res.brokenSuites || []).some(s => s.suite === t.suite)) return T('Suite broke in this RunAll');
     return '';
 }
@@ -3493,22 +3495,36 @@ function paintDelta(triggerEl = null) {
     const open = deltaOpen && hasDeltaList(d);
     const tip = open ? T('Hide the changed blockers') : T('Show the changed blockers');
     const focusedEl = document.activeElement;
-    const focusedKind = ($('delta').contains(focusedEl) ? focusedEl?.dataset?.deltaToggle : null)
+    const focusedToggle = ($('delta').contains(focusedEl) ? focusedEl?.dataset?.deltaToggle : null)
         || (focusedEl && focusedEl === triggerEl ? triggerEl?.dataset?.deltaToggle : null);
+    const focusedLink = $('deltaPanel').contains(focusedEl) ? focusedEl?.href : null;
     const text = d ? deltaText(d) : '';
-    $('delta').innerHTML = text ? text + (hasTrend ? T(' · per RunAll:') : '') : hasTrend ? T('Blockers per RunAll:') : '';
-    $('deltaRow').classList.toggle('hidden', !hasTrend && !text);
+    const nextDeltaHtml = text ? text + (hasTrend ? T(' · per RunAll:') : '') : hasTrend ? T('Blockers per RunAll:') : '';
+    if (nextDeltaHtml !== deltaRendered) {
+        deltaRendered = nextDeltaHtml;
+        $('delta').innerHTML = nextDeltaHtml;
+        if (focusedToggle) {
+            const buttons = [...$('delta').querySelectorAll('button[data-delta-toggle]')];
+            const nextBtn = buttons.find(b => b.dataset.deltaToggle === focusedToggle)
+                || buttons[0]
+                || (triggerEl?.dataset?.deltaToggle === focusedToggle ? triggerEl : null);
+            nextBtn?.setAttribute?.('aria-expanded', String(open));
+            if (nextBtn) nextBtn.title = tip;
+            nextBtn?.focus?.({ preventScroll: true });
+        }
+    }
     if (triggerEl) {
         triggerEl.setAttribute?.('aria-expanded', String(open));
         triggerEl.title = tip;
     }
-    if (focusedKind) {
-        const nextBtn = $('delta').querySelector(`button[data-delta-toggle="${focusedKind}"]`) || focusedEl;
-        nextBtn?.setAttribute?.('aria-expanded', String(open));
-        if (nextBtn) nextBtn.title = tip;
-        nextBtn?.focus?.({ preventScroll: true });
+    $('deltaRow').classList.toggle('hidden', !hasTrend && !text);
+    const nextPanelHtml = open ? deltaPanelHtml(d, lastResult) : '';
+    if (nextPanelHtml !== deltaPanelRendered) {
+        deltaPanelRendered = nextPanelHtml;
+        $('deltaPanel').innerHTML = nextPanelHtml;
+        if (open && focusedLink)
+            [...$('deltaPanel').querySelectorAll('a')].find(a => a.href === focusedLink)?.focus?.({ preventScroll: true });
     }
-    $('deltaPanel').innerHTML = open ? deltaPanelHtml(d, lastResult) : '';
     $('deltaPanel').classList.toggle('hidden', !open);
 }
 
@@ -3529,8 +3545,10 @@ function closeDelta(refocus = false) {
     deltaOpen = false;
     deltaOpener = null;
     paintDelta();
-    if (refocus && insidePanel && kind)
-        $('delta').querySelector(`button[data-delta-toggle="${kind}"]`)?.focus?.({ preventScroll: true });
+    if (refocus && insidePanel) {
+        const buttons = [...$('delta').querySelectorAll('button[data-delta-toggle]')];
+        (buttons.find(b => b.dataset.deltaToggle === kind) || buttons[0])?.focus?.({ preventScroll: true });
+    }
 }
 
 // The same RunAll can acquire a different set of suite runs or a different comparison branch run.
@@ -3556,12 +3574,12 @@ function stillShown(res) {
     return sameInputs(lastResult, res);
 }
 
-function clearDelta(keepOpen = false) {
+function clearDelta() {
     deltaState = null;
-    if (!keepOpen) {
-        deltaOpen = false;
-        deltaOpener = null;
-    }
+    deltaOpen = false;
+    deltaOpener = null;
+    deltaRendered = '';
+    deltaPanelRendered = '';
     $('delta').innerHTML = '';
     $('trend').innerHTML = '';
     $('deltaRow').classList.add('hidden');
@@ -3573,9 +3591,11 @@ function clearDelta(keepOpen = false) {
 async function loadDelta(res) {
     try {
         const r = await api('/api/delta?pr=' + res.prNumber);
-        if (!r.ok || !stillShown(res)) return;
+        if (!stillShown(res)) return;
+        if (!r.ok) { clearDelta(); return; }
         const body = await r.json().catch(() => null);
-        if (!body || !stillShown(res)) return;
+        if (!stillShown(res)) return;
+        if (!body) { clearDelta(); return; }
         const hasTrend = renderTrend(body.history);
         const raw = body.delta;
         // only meaningful when the delta's latest run is the one on screen
@@ -3587,7 +3607,9 @@ async function loadDelta(res) {
             deltaOpener = null;
         }
         paintDelta();
-    } catch (e) { /* the delta line is a bonus; never block the result */ }
+    } catch (e) {
+        if (stillShown(res)) clearDelta();
+    }
 }
 
 // Two projections of the same blockers: by suite (default) and by root cause — clusters of
@@ -3990,7 +4012,6 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     const sameRun = !!(prev && prev.prNumber === res.prNumber && prev.buildId === res.buildId
         && (prev.targetBranch || '') === (res.targetBranch || '') && !res.repo);
     if (!sameRun) clearDelta();
-    else if (asksTests) clearDelta(true);
     if (!res.repo) loadDelta(res);
     paintPrimary();
     if (asksTests && !res.repo) loadPending(res);

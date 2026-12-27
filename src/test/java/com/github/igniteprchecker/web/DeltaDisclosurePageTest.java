@@ -251,7 +251,8 @@ class DeltaDisclosurePageTest {
                     suite: 'SuiteUnv', suiteName: 'Unverified Suite', blocker: false, watch: false,
                     reason: 'could not verify (TeamCity error: 502 Bad Gateway)'
                 })],
-                cancelledSuites: [{ suite: 'SuiteCancelled', suiteBuildId: 9110, suiteName: 'Cancelled Suite' }],
+                cancelledSuites: [{ suite: 'SuiteCancelled', suiteBuildId: 9110, suiteName: 'Cancelled Suite',
+                    tests: 17, cancelledBy: 'alice' }],
                 canceledSuites: 1,
                 interrupted: true,
                 brokenSuites: [{ suite: 'SuiteBroken', suiteBuildId: 9111, suiteName: 'Broken Suite',
@@ -283,7 +284,8 @@ class DeltaDisclosurePageTest {
             .contains("In “Recently started failing” — failed the only run on commit 3fdf446; the 2 earlier runs were on other code")
             .contains("In “Not blamed on this PR” — not failing in the last finished run (passed on re-run)")
             .contains("In “Could not be checked” — could not verify (TeamCity error: 502 Bad Gateway)")
-            .contains("Suite never ran in this RunAll")
+            .contains("Suite did not finish in this RunAll")
+            .doesNotContain("Suite never ran in this RunAll")
             .contains("Suite broke in this RunAll")
             .contains("CleanTest.testOkClean Suite");
     }
@@ -345,7 +347,7 @@ class DeltaDisclosurePageTest {
             .contains("Перестали блокировать (2)")
             .contains("Больше не блокеры: прошли, перешли в другой список или не запускались.")
             .contains("По-прежнему блокирует в Platform C++")
-            .contains("Сьюта не запускалась в этом RunAll");
+            .contains("Сьюта не завершилась в этом RunAll");
         assertThat(EnglishLeft.in(out.get("texts"), out.get("html").asText(),
             List.of("Cache", "PDS", "Platform C++"), Pattern.compile("(?!)"))).isEmpty();
         assertThat(SplitUnits.in(out.get("html").asText())).isEmpty();
@@ -390,5 +392,253 @@ class DeltaDisclosurePageTest {
             .contains("&quot; onmouseover=&quot;alert(1)&quot; &lt;script&gt;")
             .doesNotContain("\" onmouseover=\"alert(1)\"")
             .doesNotContain("<script>");
+    }
+
+    @Test
+    void sameRunRefreshKeepsFocusedTcLinkAndAvoidsUnchangedDomRewrite() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + CONTROLS + """
+            const b1 = Object.assign(blocker('AlphaTest.testOne', 'occ-1'), {
+                testId: '1001', suite: 'IgniteTests24Java8_Cache', suiteBuildId: 9102, suiteName: 'Cache',
+                reason: 'failed all 3 runs on this branch'
+            });
+            const b2 = Object.assign(blocker('BetaTest.testTwo', 'occ-2'), {
+                testId: '1002', suite: 'IgniteTests24Java8_Pds', suiteBuildId: 9103, suiteName: 'PDS',
+                reason: 'failed all 3 runs on this branch'
+            });
+            page.route('/api/analyze', { body: verdict({ blockers: [b1, b2], prEvidenceHash: 'h1' }) });
+            page.route('/api/delta', { body: {
+                delta: {
+                    prevBuildId: 9000,
+                    latestBuildId: 9001,
+                    appeared: [
+                        { name: b1.name, suite: b1.suite, suiteName: b1.suiteName },
+                        { name: b2.name, suite: b2.suite, suiteName: b2.suiteName }
+                    ],
+                    fixed: [],
+                    persisting: 0
+                },
+                history: []
+            } });
+            await page.load('?pr=13575');
+            await page.mouse('click', deltaControl('new'));
+
+            const panel = page.el('deltaPanel');
+            const tcHref = 'https://ci2.example/buildConfiguration/IgniteTests24Java8_Cache/9102?buildTab=tests&expandTestHistorySection=true#testNameId1001';
+            const tcLink = page.el('tcLink1');
+            tcLink.href = tcHref;
+            tcLink.focus();
+            panel.contains = el => el === tcLink;
+
+            const writesBeforeSame = panel.htmlWrites;
+            page.route('/api/analyze', { body: verdict({ blockers: [b1, b2], prEvidenceHash: 'h2' }) });
+            await page.run('analyze')(13575, true);
+            await page.settle();
+            const unchangedSkippedDomWrite = panel.htmlWrites === writesBeforeSame;
+            const unchangedKeptFocus = page.run('document').activeElement === tcLink;
+
+            const freshTcLink = page.el('tcLink1Fresh');
+            freshTcLink.href = tcHref;
+            panel.querySelectorAll = sel => sel === 'a' ? [freshTcLink] : [];
+            page.route('/api/analyze', { body: verdict({ blockers: [b1], prEvidenceHash: 'h3' }) });
+            page.route('/api/delta', { body: {
+                delta: {
+                    prevBuildId: 9000,
+                    latestBuildId: 9001,
+                    appeared: [{ name: b1.name, suite: b1.suite, suiteName: b1.suiteName }],
+                    fixed: [],
+                    persisting: 0
+                },
+                history: []
+            } });
+            await page.run('analyze')(13575, true);
+            await page.settle();
+            const updatedRestoredTcFocus = page.run('document').activeElement === freshTcLink;
+
+            report({ unchangedSkippedDomWrite, unchangedKeptFocus, updatedRestoredTcFocus,
+                panelText: panel.textContent });
+            """);
+
+        assertThat(out.get("unchangedSkippedDomWrite").asBoolean()).isTrue();
+        assertThat(out.get("unchangedKeptFocus").asBoolean()).isTrue();
+        assertThat(out.get("updatedRestoredTcFocus").asBoolean()).isTrue();
+        assertThat(out.get("panelText").asText()).contains("New blockers (1)", "AlphaTest.testOne")
+            .doesNotContain("BetaTest.testTwo");
+    }
+
+    @Test
+    void sameRunRefreshKeepsFocusedToggleButtonWhenCountsChange() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + CONTROLS + """
+            const b1 = Object.assign(blocker('AlphaTest.testOne', 'occ-1'), {
+                testId: '1001', suite: 'IgniteTests24Java8_Cache', suiteBuildId: 9102, suiteName: 'Cache'
+            });
+            const b2 = Object.assign(blocker('BetaTest.testTwo', 'occ-2'), {
+                testId: '1002', suite: 'IgniteTests24Java8_Pds', suiteBuildId: 9103, suiteName: 'PDS'
+            });
+            page.route('/api/analyze', { body: verdict({ blockers: [b1, b2], prEvidenceHash: 'h1' }) });
+            page.route('/api/delta', { body: {
+                delta: {
+                    prevBuildId: 9000,
+                    latestBuildId: 9001,
+                    appeared: [
+                        { name: b1.name, suite: b1.suite, suiteName: b1.suiteName },
+                        { name: b2.name, suite: b2.suite, suiteName: b2.suiteName }
+                    ],
+                    fixed: [],
+                    persisting: 0
+                },
+                history: []
+            } });
+            await page.load('?pr=13575');
+            const newBtn = deltaControl('new');
+            await page.keydown('Enter', newBtn);
+
+            const deltaEl = page.el('delta');
+            const freshBtn = deltaControl('new');
+            deltaEl.contains = el => el === newBtn;
+            deltaEl.querySelectorAll = sel => sel === 'button[data-delta-toggle]' ? [freshBtn] : [];
+
+            page.route('/api/analyze', { body: verdict({ blockers: [b1], prEvidenceHash: 'h2' }) });
+            page.route('/api/delta', { body: {
+                delta: {
+                    prevBuildId: 9000,
+                    latestBuildId: 9001,
+                    appeared: [{ name: b1.name, suite: b1.suite, suiteName: b1.suiteName }],
+                    fixed: [],
+                    persisting: 0
+                },
+                history: []
+            } });
+            await page.run('analyze')(13575, true);
+            await page.settle();
+
+            report({
+                focusedFreshToggle: page.run('document').activeElement === freshBtn,
+                panelOpen: !page.el('deltaPanel').classList.contains('hidden'),
+                summary: deltaEl.textContent
+            });
+            """);
+
+        assertThat(out.get("focusedFreshToggle").asBoolean()).isTrue();
+        assertThat(out.get("panelOpen").asBoolean()).isTrue();
+        assertThat(out.get("summary").asText()).isEqualTo("Blockers since the previous RunAll: 1 new");
+    }
+
+    @Test
+    void refreshDoesNotStealFocusMovedElsewhereDuringDeltaFetch() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + CONTROLS + """
+            const b1 = Object.assign(blocker('AlphaTest.testOne', 'occ-1'), {
+                testId: '1001', suite: 'IgniteTests24Java8_Cache', suiteBuildId: 9102, suiteName: 'Cache'
+            });
+            let releaseDelta;
+            const waitDelta = new Promise(r => { releaseDelta = r; });
+            page.route('/api/analyze', { body: verdict({ blockers: [b1], prEvidenceHash: 'h1' }) });
+            page.route('/api/delta', { body: {
+                delta: {
+                    prevBuildId: 9000,
+                    latestBuildId: 9001,
+                    appeared: [{ name: b1.name, suite: b1.suite, suiteName: b1.suiteName }],
+                    fixed: [],
+                    persisting: 0
+                },
+                history: []
+            } });
+            await page.load('?pr=13575');
+            await page.mouse('click', deltaControl('new'));
+
+            const panel = page.el('deltaPanel');
+            const tcHref = 'https://ci2.example/buildConfiguration/IgniteTests24Java8_Cache/9102?buildTab=tests&expandTestHistorySection=true#testNameId1001';
+            const tcLink = page.el('tcLink1');
+            const freshTcLink = page.el('tcLink1Fresh');
+            tcLink.href = freshTcLink.href = tcHref;
+            tcLink.focus();
+            panel.contains = el => el === tcLink;
+            panel.querySelectorAll = sel => sel === 'a' ? [freshTcLink] : [];
+
+            page.route('/api/analyze', { body: verdict({ blockers: [b1], prEvidenceHash: 'h2' }) });
+            page.route('/api/delta', async () => {
+                await waitDelta;
+                return {
+                    body: {
+                        delta: {
+                            prevBuildId: 9000,
+                            latestBuildId: 9001,
+                            appeared: [
+                                { name: b1.name, suite: b1.suite, suiteName: b1.suiteName },
+                                { name: 'org.apache.ignite.GammaTest.testThree', suite: 'PDS', suiteName: 'PDS' }
+                            ],
+                            fixed: [],
+                            persisting: 0
+                        },
+                        history: []
+                    }
+                };
+            });
+            const refreshing = page.run('analyze')(13575, true);
+            await page.settle();
+            const stillOpenDuringFetch = !panel.classList.contains('hidden');
+            page.el('prFilter').focus();
+            releaseDelta();
+            await refreshing;
+            await page.settle();
+            const keptFilterFocus = page.run('document').activeElement === page.el('prFilter');
+
+            report({ stillOpenDuringFetch, keptFilterFocus });
+            """);
+
+        assertThat(out.get("stillOpenDuringFetch").asBoolean()).isTrue();
+        assertThat(out.get("keptFilterFocus").asBoolean()).isTrue();
+    }
+
+    @Test
+    void buildChangeClosesPanelWithoutCarryingFocusFromOldRun() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + CONTROLS + """
+            const b1 = Object.assign(blocker('AlphaTest.testOne', 'occ-1'), {
+                testId: '1001', suite: 'IgniteTests24Java8_Cache', suiteBuildId: 9102, suiteName: 'Cache'
+            });
+            page.route('/api/analyze', { body: verdict({ blockers: [b1], prEvidenceHash: 'h1' }) });
+            page.route('/api/delta', { body: {
+                delta: {
+                    prevBuildId: 9000,
+                    latestBuildId: 9001,
+                    appeared: [{ name: b1.name, suite: b1.suite, suiteName: b1.suiteName }],
+                    fixed: [],
+                    persisting: 0
+                },
+                history: []
+            } });
+            await page.load('?pr=13575');
+            await page.mouse('click', deltaControl('new'));
+
+            const panel = page.el('deltaPanel');
+            const tcHref = 'https://ci2.example/buildConfiguration/IgniteTests24Java8_Cache/9102?buildTab=tests&expandTestHistorySection=true#testNameId1001';
+            const oldLink = page.el('oldTcLink');
+            const newRunLink = page.el('newRunTcLink');
+            oldLink.href = newRunLink.href = tcHref;
+            oldLink.focus();
+            panel.contains = el => el === oldLink;
+            panel.querySelectorAll = sel => sel === 'a' ? [newRunLink] : [];
+
+            page.route('/api/analyze', { body: verdict({ buildId: 9050, blockers: [b1], prEvidenceHash: 'h3' }) });
+            page.route('/api/delta', { body: {
+                delta: {
+                    prevBuildId: 9001,
+                    latestBuildId: 9050,
+                    appeared: [{ name: b1.name, suite: b1.suite, suiteName: b1.suiteName }],
+                    fixed: [],
+                    persisting: 0
+                },
+                history: []
+            } });
+            await page.run('analyze')(13575, false);
+            await page.settle();
+
+            report({
+                closedOnNewBuild: panel.classList.contains('hidden'),
+                didNotFocusNewRunLink: page.run('document').activeElement !== newRunLink
+            });
+            """);
+
+        assertThat(out.get("closedOnNewBuild").asBoolean()).isTrue();
+        assertThat(out.get("didNotFocusNewRunLink").asBoolean()).isTrue();
     }
 }
