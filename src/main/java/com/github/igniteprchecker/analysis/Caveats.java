@@ -73,8 +73,18 @@ public final class Caveats {
                 + causesOf(g.causes(), comparisonBranch(r)) + ")");
         }
         if (g.shrunk() > 0) {
-            out.add(suites(g.shrunk()) + " ran fewer tests than the same " + (g.shrunk() == 1 ? "suite" : "suites")
-                + " on " + comparisonBranch(r));
+            boolean allInitial = !r.shrunkSuites().isEmpty()
+                && r.shrunkSuites().stream().allMatch(com.github.igniteprchecker.analysis.model.ShrunkSuite::fromInitialRun);
+            boolean anyInitial = !r.shrunkSuites().isEmpty()
+                && r.shrunkSuites().stream().anyMatch(com.github.igniteprchecker.analysis.model.ShrunkSuite::fromInitialRun);
+            if (allInitial)
+                out.add(suites(g.shrunk()) + " ran fewer tests than in the initial run");
+            else if (anyInitial)
+                out.add(suites(g.shrunk()) + " ran fewer tests");
+            else {
+                out.add(suites(g.shrunk()) + " ran fewer tests than the same " + (g.shrunk() == 1 ? "suite" : "suites")
+                    + " on " + comparisonBranch(r));
+            }
         }
         if (!r.missingBaselineSuites().isEmpty())
             out.add("No comparable run on " + comparisonBranch(r) + " for " + named(r.missingBaselineSuites()));

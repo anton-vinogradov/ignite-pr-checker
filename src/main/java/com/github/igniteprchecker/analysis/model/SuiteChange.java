@@ -43,6 +43,16 @@ public record SuiteChange(
             verifiedRevision);
     }
 
+    public static String shrunkText(ShrunkSuite s, String targetBranch) {
+        return s.fromInitialRun()
+            ? shrunkFromInitialText(s.tests(), s.baseline())
+            : shrunkText(s.tests(), s.baseline(), targetBranch);
+    }
+
+    public static String shrunkFromInitialText(int tests, int baseline) {
+        return "ran " + tests + " of the initial run's " + baseline + " tests";
+    }
+
     public static String shrunkText(int tests, int baseline, String targetBranch) {
         String target = targetBranch == null || targetBranch.isBlank() ? "master" : targetBranch;
         return "master".equals(target)

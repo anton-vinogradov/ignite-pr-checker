@@ -398,7 +398,7 @@ public class TcClient {
     /** All finished suite runs after the chain was queued, including re-runs that finished before RunAll started. */
     public List<TcModel.Build> finishedBuildsSince(String token, int prNumber, String since) {
         return suiteBuildsSince("branchRuns", token, prNumber, TcDates.epochSeconds(since), false,
-            "id,buildTypeId,buildType(name),status,testOccurrences(count,passed,failed,ignored),revisions(revision(version))");
+            "id,buildTypeId,buildType(name),state,status,testOccurrences(count,passed,failed,ignored),revisions(revision(version))");
     }
 
     private List<TcModel.Build> suiteBuildsSince(String operation, String token, int pr, long since,
@@ -1794,7 +1794,7 @@ public class TcClient {
 
         TcModel.BuildList list = get("suiteRun", token, url("app/rest/builds", query(
             "locator", locator,
-            "fields", "build(id,status,testOccurrences(count,passed,failed,ignored),revisions(revision(version)))")),
+            "fields", "build(id,buildTypeId,buildType(name),state,status,testOccurrences(count,passed,failed,ignored),revisions(revision(version)))")),
             TcModel.BuildList.class);
 
         return list == null || list.build() == null || list.build().isEmpty()

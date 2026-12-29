@@ -557,11 +557,14 @@ public class VisaService {
     }
 
     /**
-     * "ran 467 of master's 861 tests", as the page says it. Not {@link BrokenSuite#ran}, which gives null for a suite
-     * that ran no test: a shrunk suite may have run none.
+     * "ran 467 of master's 861 tests", as the page says it (or "of the initial run's" when the target branch had no
+     * baseline count). Not {@link BrokenSuite#ran}, which gives null for a suite that ran no test: a shrunk suite may
+     * have run none.
      */
     private static String ranOfMasters(ShrunkSuite s, String target) {
-        return "ran " + s.tests() + " of " + target + "'s " + s.baseline() + " tests";
+        return s.fromInitialRun()
+            ? com.github.igniteprchecker.analysis.model.SuiteChange.shrunkFromInitialText(s.tests(), s.baseline())
+            : "ran " + s.tests() + " of " + target + "'s " + s.baseline() + " tests";
     }
 
     /** "33 blockers in 2 suites": the suites counted as the page counts them, by suite, not by suite run. */

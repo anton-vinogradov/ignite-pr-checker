@@ -23,11 +23,15 @@ import com.github.igniteprchecker.analysis.ChainCollector;
 import com.github.igniteprchecker.analysis.ClientVerdicts;
 import com.github.igniteprchecker.analysis.MergedVerdicts;
 import com.github.igniteprchecker.analysis.PendingCommits;
+import com.github.igniteprchecker.analysis.PublicVerdicts;
 import com.github.igniteprchecker.analysis.RunDeltaStore;
 import com.github.igniteprchecker.analysis.SuiteBaseline;
 import com.github.igniteprchecker.analysis.Warmer;
+import com.github.igniteprchecker.analysis.Caveats;
+import com.github.igniteprchecker.analysis.MasterSuites;
 import com.github.igniteprchecker.analysis.model.AbandonedTests;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.SuiteChange;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
@@ -56,19 +60,24 @@ import com.github.igniteprchecker.web.UserDirectory;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.HttpClientErrorException;
@@ -558,6 +567,11 @@ class MentionDeliveryAndFreshnessTest {
 
         when(tc.findRunAllBuildForAnalysis("tok", PR)).thenReturn(Optional.of(chainBuild));
         when(tc.getBuildWithDeps("tok", BUILD)).thenReturn(chainBuild);
+        when(tc.baseRunAllId(eq("tok"), eq("master"), anyLong())).thenReturn(Optional.of(8888L));
+        when(tc.baseSuiteStatsForBuild("tok", "master", 8888L)).thenReturn(new TcClient.MasterSuiteStats(Map.of(
+            "IgniteTests24Java8_Cache2", 1450,
+            "IgniteTests24Java8_Pds1", 200,
+            "IgniteTests24Java8_Queries1", 120), Map.of(), 1));
         when(tc.recentChains("tok", PR, 3)).thenReturn(List.of());
         when(tc.getFailedTests("tok", 9590525L)).thenReturn(List.of(
             failedOcc("occ-11", 11L, "Cache2Test.t1", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2")));
@@ -654,6 +668,11 @@ class MentionDeliveryAndFreshnessTest {
 
         when(tc.findRunAllBuildForAnalysis("tok", PR)).thenReturn(Optional.of(chainBuild));
         when(tc.getBuildWithDeps("tok", BUILD)).thenReturn(chainBuild);
+        when(tc.baseRunAllId(eq("tok"), eq("master"), anyLong())).thenReturn(Optional.of(8888L));
+        when(tc.baseSuiteStatsForBuild("tok", "master", 8888L)).thenReturn(new TcClient.MasterSuiteStats(Map.of(
+            "IgniteTests24Java8_Cache2", 1450,
+            "IgniteTests24Java8_Pds1", 200,
+            "IgniteTests24Java8_Queries1", 120), Map.of(), 1));
         when(tc.recentChains("tok", PR, 3)).thenReturn(List.of());
         when(tc.getFailedTests("tok", 9590525L)).thenReturn(List.of(
             failedOcc("occ-11", 11L, "Cache2Test.t1", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2")));
@@ -708,6 +727,11 @@ class MentionDeliveryAndFreshnessTest {
 
         when(tc.findRunAllBuildForAnalysis("tok", PR)).thenReturn(Optional.of(chainBuild));
         when(tc.getBuildWithDeps("tok", BUILD)).thenReturn(chainBuild);
+        when(tc.baseRunAllId(eq("tok"), eq("master"), anyLong())).thenReturn(Optional.of(8888L));
+        when(tc.baseSuiteStatsForBuild("tok", "master", 8888L)).thenReturn(new TcClient.MasterSuiteStats(Map.of(
+            "IgniteTests24Java8_Cache2", 1450,
+            "IgniteTests24Java8_Pds1", 200,
+            "IgniteTests24Java8_Queries1", 120), Map.of(), 1));
         when(tc.recentChains("tok", PR, 3)).thenReturn(List.of());
         when(tc.getFailedTests("tok", 9590525L)).thenReturn(List.of(
             failedOcc("occ-11", 11L, "Cache2Test.t1", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2")));
@@ -752,6 +776,11 @@ class MentionDeliveryAndFreshnessTest {
 
         when(tc.findRunAllBuildForAnalysis("tok", PR)).thenReturn(Optional.of(chainBuild));
         when(tc.getBuildWithDeps("tok", BUILD)).thenReturn(chainBuild);
+        when(tc.baseRunAllId(eq("tok"), eq("master"), anyLong())).thenReturn(Optional.of(8888L));
+        when(tc.baseSuiteStatsForBuild("tok", "master", 8888L)).thenReturn(new TcClient.MasterSuiteStats(Map.of(
+            "IgniteTests24Java8_Cache2", 1450,
+            "IgniteTests24Java8_Pds1", 200,
+            "IgniteTests24Java8_Queries1", 120), Map.of(), 1));
         when(tc.recentChains("tok", PR, 3)).thenReturn(List.of());
         when(tc.getFailedTests("tok", 9590530L)).thenReturn(List.of(
             failedOcc("occ-12", 12L, "Pds1Test.t2", 9590530L, "IgniteTests24Java8_Pds1", "PDS 1")));
@@ -775,6 +804,300 @@ class MentionDeliveryAndFreshnessTest {
 
         AnalysisResult result = analyzer.analyze("tok", PR).orElseThrow();
         assertThat(result.suiteChanges()).isEmpty();
+    }
+
+    @Test
+    void realTcClientProjectionsRequestStateAndPreserveFullObservedBuildFacts() throws Exception {
+        List<String> requestedFields = new CopyOnWriteArrayList<>();
+        AtomicInteger latestCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/app/rest/builds", exchange -> {
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            String decoded = URLDecoder.decode(rawQuery == null ? "" : rawQuery, UTF_8);
+            requestedFields.add(decoded);
+            boolean wantsState = decoded.contains("state");
+            String stateJson = wantsState ? "\"state\":\"finished\"," : "";
+            String body;
+            if (decoded.contains("buildType:(id:IgniteTests24Java8_Cache2)")) {
+                latestCalls.incrementAndGet();
+                body = "{\"build\":[{\"id\":9592048,\"buildTypeId\":\"IgniteTests24Java8_Cache2\","
+                    + "\"buildType\":{\"id\":\"IgniteTests24Java8_Cache2\",\"name\":\"Cache 2\"},"
+                    + stateJson + "\"status\":\"SUCCESS\","
+                    + "\"testOccurrences\":{\"count\":1450},"
+                    + "\"revisions\":{\"revision\":[{\"version\":\"" + SHA + "\"}]}}]}";
+            }
+            else {
+                body = "{\"count\":1,\"build\":[{\"id\":9592048,\"buildTypeId\":\"IgniteTests24Java8_Cache2\","
+                    + "\"buildType\":{\"id\":\"IgniteTests24Java8_Cache2\",\"name\":\"Cache 2\"},"
+                    + stateJson + "\"status\":\"SUCCESS\","
+                    + "\"testOccurrences\":{\"count\":1450,\"passed\":1428,\"failed\":0,\"ignored\":22},"
+                    + "\"revisions\":{\"revision\":[{\"version\":\"" + SHA + "\"}]}}]}";
+            }
+            byte[] bytes = body.getBytes(UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            AnalysisProperties cfg = new AnalysisProperties(null, "IgniteTests24Java8_RunAll", null, null, null, null,
+                null);
+            TcClient httpTc = new TcClient(
+                new TeamcityProperties("http://127.0.0.1:" + server.getAddress().getPort() + "/"),
+                cfg, new Metrics(mapper));
+
+            List<TcModel.Build> sinceBuilds = httpTc.finishedBuildsSince("tok", PR, "20261001T080000+0000");
+            Optional<TcModel.Build> latestBuild = httpTc.latestSuiteRun("tok", PR, "IgniteTests24Java8_Cache2");
+            assertThat(requestedFields).hasSize(2).allMatch(q -> q.contains("state"));
+            assertThat(sinceBuilds).singleElement().extracting(TcModel.Build::state).isEqualTo("finished");
+            assertThat(latestBuild).isPresent().get().extracting(TcModel.Build::state).isEqualTo("finished");
+
+            TcClient tc = mock(TcClient.class);
+            SuiteBaseline baseline = mock(SuiteBaseline.class);
+            TcModel.Revisions revs = new TcModel.Revisions(List.of(new TcModel.Revision(SHA)));
+            TcModel.Build depCache2 = new TcModel.Build(9590525L, "FAILURE", "finished", "pull/42/head",
+                "IgniteTests24Java8_Cache2", null, "20261001T080001+0000", null, null, null, null,
+                new TcModel.BuildType("IgniteTests24Java8_Cache2", "Cache 2"), null, null, null, null, revs,
+                new TcModel.TestOccurrences(1450, List.of(), 1, 1427, 22));
+            TcModel.Build chainBuild = new TcModel.Build(BUILD, "FAILURE", "finished", "pull/42/head",
+                "IgniteTests24Java8_RunAll", null, "20261001T080000+0000", "20261001T080100+0000",
+                "20261001T090000+0000", null, null, new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,
+                new TcModel.SnapshotDeps(1, List.of(depCache2)), null, null, revs, null);
+
+            when(tc.findRunAllBuildForAnalysis("tok", PR)).thenReturn(Optional.of(chainBuild));
+            when(tc.getBuildWithDeps("tok", BUILD)).thenReturn(chainBuild);
+            when(tc.recentChains("tok", PR, 3)).thenReturn(List.of());
+            when(tc.baseRunAllId(eq("tok"), eq("master"), anyLong())).thenReturn(Optional.of(8888L));
+            when(tc.baseSuiteStatsForBuild("tok", "master", 8888L))
+                .thenReturn(new TcClient.MasterSuiteStats(Map.of("IgniteTests24Java8_Cache2", 1450), Map.of(), 1));
+            when(tc.getFailedTests("tok", 9590525L)).thenReturn(List.of(
+                failedOcc("occ-11", 11L, "Cache2Test.t1", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2")));
+            when(tc.branchBuilds(eq("tok"), eq(PR), anyLong())).thenReturn(List.of());
+            // First compute gets an incomplete Build (state=null), second compute uses real HTTP TcClient responses.
+            TcModel.Build incomplete = new TcModel.Build(9592048L, "SUCCESS", null, "pull/42/head",
+                "IgniteTests24Java8_Cache2", null, null, null, null, null, null, null, null, null, null, null, revs,
+                new TcModel.TestOccurrences(1450, List.of()));
+            when(tc.finishedBuildsSince(eq("tok"), eq(PR), any()))
+                .thenReturn(List.of(incomplete))
+                .thenAnswer(inv -> httpTc.finishedBuildsSince("tok", PR, "20261001T080000+0000"));
+            when(tc.latestSuiteRun("tok", PR, "IgniteTests24Java8_Cache2"))
+                .thenReturn(Optional.of(incomplete))
+                .thenAnswer(inv -> httpTc.latestSuiteRun("tok", PR, "IgniteTests24Java8_Cache2"));
+            when(tc.suitesFinishedAfter(eq("tok"), eq(PR), anyLong())).thenReturn(Optional.of(Set.of()));
+            when(tc.getBaseBranchHistory(eq("tok"), eq(11L), anyString()))
+                .thenReturn(Collections.nCopies(30, new TcModel.TestOccurrence("p", "t", "SUCCESS",
+                    new TcModel.TestRef(11L), null, null)));
+            when(tc.prBranchRuns("tok", PR, 11L, "IgniteTests24Java8_Cache2")).thenReturn(List.of(
+                occ(11L, "FAILURE", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2"),
+                occ(11L, "SUCCESS", 9592048L, "IgniteTests24Java8_Cache2", "Cache 2")));
+
+            AnalysisCache cache = new AnalysisCache(cfg, mapper);
+            BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, new ChainCollector(tc, baseline), cfg,
+                Executors.newFixedThreadPool(2), Executors.newSingleThreadExecutor(),
+                Executors.newSingleThreadExecutor(), cache, new RunDeltaStore(mapper));
+
+            AnalysisResult first = analyzer.forceRefresh("tok", PR).orElseThrow();
+            assertThat(first.suiteChanges()).isEmpty();
+
+            AnalysisResult second = analyzer.forceRefresh("tok", PR).orElseThrow();
+            assertThat(second.suiteChanges()).singleElement().satisfies(sc -> {
+                assertThat(sc.suite()).isEqualTo("IgniteTests24Java8_Cache2");
+                assertThat(sc.initialBuildId()).isEqualTo(9590525L);
+                assertThat(sc.latestBuildId()).isEqualTo(9592048L);
+                assertThat(sc.latestOutcome()).isEqualTo(SuiteChange.Outcome.PASSED);
+                // Narrower latestSuiteRun response (only count=1450) did not erase passed=1428, ignored=22.
+                assertThat(sc.latestTotal()).isEqualTo(1450);
+                assertThat(sc.latestPassed()).isEqualTo(1428);
+                assertThat(sc.latestIgnored()).isEqualTo(22);
+            });
+        }
+        finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void shortRerunWithoutTargetBaselineReportsInitialRunTestCountInCardAndPublicReport() {
+        TcClient tc = mock(TcClient.class);
+        SuiteBaseline baseline = mock(SuiteBaseline.class);
+        when(baseline.counts(anyString())).thenReturn(Map.of());
+        when(tc.baseRunAllId(eq("tok"), anyString(), anyLong())).thenReturn(Optional.empty());
+
+        TcModel.Revisions revs = new TcModel.Revisions(List.of(new TcModel.Revision(SHA)));
+        TcModel.Build depQueries1 = new TcModel.Build(9590600L, "FAILURE", "finished", "pull/42/head",
+            "IgniteTests24Java8_Queries1", null, "20261001T080001+0000", null, null, null, null,
+            new TcModel.BuildType("IgniteTests24Java8_Queries1", "Queries 1"), null, null, null, null, revs,
+            new TcModel.TestOccurrences(120, List.of(), 1, 119, 0));
+        TcModel.Build chainBuild = new TcModel.Build(BUILD, "FAILURE", "finished", "pull/42/head",
+            "IgniteTests24Java8_RunAll", null, "20261001T080000+0000", "20261001T080100+0000", "20261001T090000+0000",
+            null, null, new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,
+            new TcModel.SnapshotDeps(1, List.of(depQueries1)), null, null, revs, null);
+        TcModel.Build rerunQueries1Short = new TcModel.Build(9592099L, "SUCCESS", "finished", "pull/42/head",
+            "IgniteTests24Java8_Queries1", null, "20261001T091000+0000", null, "20261001T092000+0000", null, null,
+            new TcModel.BuildType("IgniteTests24Java8_Queries1", "Queries 1"), null, null, null, null, revs,
+            new TcModel.TestOccurrences(1, List.of(), 0, 1, 0));
+
+        when(tc.findRunAllBuildForAnalysis("tok", PR)).thenReturn(Optional.of(chainBuild));
+        when(tc.getBuildWithDeps("tok", BUILD)).thenReturn(chainBuild);
+        when(tc.recentChains("tok", PR, 3)).thenReturn(List.of());
+        when(tc.getFailedTests("tok", 9590600L)).thenReturn(List.of(
+            failedOcc("occ-13", 13L, "Queries1Test.t3", 9590600L, "IgniteTests24Java8_Queries1", "Queries 1")));
+        when(tc.branchBuilds(eq("tok"), eq(PR), anyLong())).thenReturn(List.of(rerunQueries1Short));
+        when(tc.finishedBuildsSince(eq("tok"), eq(PR), any())).thenReturn(List.of(rerunQueries1Short));
+        when(tc.latestSuiteRun("tok", PR, "IgniteTests24Java8_Queries1")).thenReturn(Optional.of(rerunQueries1Short));
+        when(tc.getBaseBranchHistory(eq("tok"), eq(13L), anyString()))
+            .thenReturn(Collections.nCopies(30, new TcModel.TestOccurrence("p", "t", "SUCCESS",
+                new TcModel.TestRef(13L), null, null)));
+        when(tc.prBranchRuns("tok", PR, 13L, "IgniteTests24Java8_Queries1")).thenReturn(List.of(
+            occ(13L, "FAILURE", 9590600L, "IgniteTests24Java8_Queries1", "Queries 1"),
+            occ(13L, "SUCCESS", 9592099L, "IgniteTests24Java8_Queries1", "Queries 1")));
+
+        AnalysisProperties cfg = new AnalysisProperties(null, "IgniteTests24Java8_RunAll", null, null, null, null, null);
+        BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, new ChainCollector(tc, baseline), cfg,
+            Executors.newFixedThreadPool(2), Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor(),
+            new AnalysisCache(cfg, mapper), new RunDeltaStore(mapper));
+
+        AnalysisResult result = analyzer.analyze("tok", PR).orElseThrow();
+        assertThat(result.baselineBuildId()).isZero();
+        assertThat(result.shrunkSuites()).singleElement().satisfies(s -> {
+            assertThat(s.tests()).isEqualTo(1);
+            assertThat(s.baseline()).isEqualTo(120);
+            assertThat(s.fromInitialRun()).isTrue();
+        });
+        assertThat(result.suiteChanges()).singleElement().satisfies(sc -> {
+            assertThat(sc.latestOutcome()).isEqualTo(SuiteChange.Outcome.SHRUNK);
+            assertThat(sc.latestReason()).isEqualTo("ran 1 of the initial run's 120 tests");
+        });
+        assertThat(Caveats.of(result, null)).contains("1 suite ran fewer tests than in the initial run");
+
+        PublicVerdicts pub = new PublicVerdicts(mapper, new TeamcityProperties("https://ci2.ignite.apache.org/"),
+            new GithubProperties(null, null, null), ThinClients.defaults(), cfg, mock(MasterSuites.class));
+        pub.remember("ignite", SHA, BUILD, result);
+        PublicVerdicts.Report guest = pub.find("ignite", PR, BUILD, SHA).orElseThrow();
+        assertThat(guest.shrunkSuites()).singleElement()
+            .extracting(PublicVerdicts.Item::reason)
+            .isEqualTo("ran 1 of the initial run's 120 tests");
+        assertThat(guest.suiteChanges()).singleElement()
+            .extracting(SuiteChange::latestReason)
+            .isEqualTo("ran 1 of the initial run's 120 tests");
+    }
+
+    @Test
+    void delayedFirstCommandGreetingNeverOverwritesVerdictMentionEvenAcrossSnapshotReload(@TempDir Path dir)
+        throws Exception {
+        GithubClient github = AppWriting.github();
+        TcClient tc = mock(TcClient.class);
+        BlockerAnalyzer analyzer = mock(BlockerAnalyzer.class);
+        StandingVisas standing = new StandingVisas(mapper,
+            new SessionCodec(new SessionProperties(false, "test-secret"), mapper), tc, github, analyzer,
+            mock(JiraClient.class), new VisaService(CI, CHECKER), mock(RerunTracker.class), mock(Warmer.class),
+            new PendingCommits(tc, github), directExecutor(), directExecutor(), new SettingsJournal(mapper));
+        standing.linkGhLogin("alice", "alice-tok", GhUsers.of("Alice"));
+        // Intentionally do NOT call standing.firstCommand("alice"), so the first /verdict triggers first:1.
+        TcModel.Build chain = new TcModel.Build(BUILD, "SUCCESS", "finished", "pull/42/head",
+            "IgniteTests24Java8_RunAll", null, "20261001T080000+0000", "20261001T080100+0000", "20261001T090000+0000",
+            null, null, null, null, null, null, null, new TcModel.Revisions(List.of(new TcModel.Revision(SHA))), null);
+        when(github.pullState(PR)).thenReturn(Optional.of(new GithubClient.PullState("IGNITE-29049 PR", true, false,
+            0, SHA, "master")));
+        when(tc.latestRunAll("alice-tok", PR)).thenReturn(Optional.of(chain));
+        when(analyzer.analyzeAfterNow("alice-tok", PR, BUILD)).thenReturn(cleanResult(BUILD, SHA));
+
+        List<String> postedBodies = new ArrayList<>();
+        when(github.appComment(eq(PR), eq("alice"), anyString())).thenAnswer(inv -> {
+            String body = inv.getArgument(2);
+            if (body.contains("First command from @Alice") && postedBodies.isEmpty())
+                throw new GithubClient.WriteDeferred("delay greeting");
+            postedBodies.add(body);
+            long id = body.contains("First command from @Alice") ? 610L : 609L;
+            return new GithubClient.PostedComment(id, "https://github.com/apache/ignite/pull/42#issuecomment-" + id);
+        });
+        when(github.recentIssueComments(anyString())).thenReturn(List.of(
+            new GithubClient.IssueComment(1L, "/verdict",
+                "https://github.com/apache/ignite/pull/42#issuecomment-1",
+                Instant.now().toString(), GhUsers.of("Alice"))));
+
+        PrCommands commands = new PrCommands(mapper, github, standing, tc, mock(RerunTracker.class),
+            mock(StyleFixService.class), mock(SuiteBaseline.class), CHECKER, CI);
+        commands.poll();
+        commands.updateEtas();
+
+        assertThat(commands.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED,
+                "https://github.com/apache/ignite/pull/42#issuecomment-609");
+
+        Path snapshot = dir.resolve("pr-commands.json");
+        commands.saveTo(snapshot);
+        PrCommands reloaded = new PrCommands(mapper, github, standing, tc, mock(RerunTracker.class),
+            mock(StyleFixService.class), mock(SuiteBaseline.class), CHECKER, CI);
+        reloaded.loadFrom(snapshot);
+        assertThat(reloaded.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED,
+                "https://github.com/apache/ignite/pull/42#issuecomment-609");
+
+        when(github.recentIssueComments(anyString())).thenReturn(List.of());
+        reloaded.poll();
+
+        assertThat(postedBodies).anyMatch(b -> b.contains("First command from @Alice"));
+        assertThat(reloaded.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED,
+                "https://github.com/apache/ignite/pull/42#issuecomment-609");
+    }
+
+    @Test
+    void stillRetryingTeamCityVerdictAndStoppedAutomationDoNotPromiseQueuedGithubWrite() {
+        Fixture f = new Fixture();
+        TcModel.Build queued = new TcModel.Build(BUILD, null, "queued", "pull/42/head", "IgniteTests24Java8_RunAll",
+            null, "20261001T080000+0000", null, null, null, null, null, null, null, null, null, null, null);
+        when(f.tc.triggerRunAll("alice-tok", PR, false)).thenReturn(queued);
+        when(f.tc.getBuildState("alice-tok", BUILD)).thenReturn(f.chainBuild("finished"));
+        when(f.tc.findRunAllBuildForPr("alice-tok", PR)).thenReturn(Optional.of(f.chainBuild("finished")));
+        when(f.github.appComment(eq(PR), eq("alice"), anyString()))
+            .thenReturn(new GithubClient.PostedComment(501L, "https://github.com/apache/ignite/pull/42#issuecomment-501"));
+        when(f.github.recentIssueComments(anyString())).thenReturn(List.of(
+            new GithubClient.IssueComment(50L, "/run-all",
+                "https://github.com/apache/ignite/pull/42#issuecomment-50",
+                Instant.now().toString(), GhUsers.of("Alice"))));
+
+        f.commands.poll();
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED,
+                "https://github.com/apache/ignite/pull/42#issuecomment-501");
+
+        // TeamCity verdict is still retrying due to lookup errors — no GitHub verdict write has been attempted yet.
+        AnalysisResult incomplete = new AnalysisResult(PR, BUILD, "pull/42/head", 1_800_000_000_000L, List.of(),
+            List.of(), List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 10, 20, 30, 0, List.of(), List.of(),
+            List.of(), 1_800_000_000_000L, SHA, 0, List.of(), List.of());
+        when(f.analyzer.analyzeAfterNow("alice-tok", PR, BUILD)).thenReturn(incomplete);
+        when(f.analyzer.stillRetrying(incomplete)).thenReturn(true);
+
+        f.commands.updateEtas();
+
+        assertThat(f.commands.awaitsCommentUpdate("apache/ignite", PR, BUILD)).isFalse();
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED,
+                "https://github.com/apache/ignite/pull/42#issuecomment-501");
+
+        // Once a GitHub write IS deferred, stopping automation freezes the queue and stops promising automatic updates.
+        when(f.analyzer.stillRetrying(incomplete)).thenReturn(false);
+        when(f.analyzer.analyzeAfterNow("alice-tok", PR, BUILD)).thenReturn(f.cleanVerdict());
+        when(f.github.appComment(eq(PR), eq("alice"), anyString()))
+            .thenThrow(new GithubClient.WriteDeferred("rate limit"));
+
+        f.commands.updateEtas();
+        assertThat(f.commands.awaitsCommentUpdate("apache/ignite", PR, BUILD)).isTrue();
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state)
+            .isEqualTo(PrCommands.MentionDelivery.QUEUED);
+
+        ReflectionTestUtils.setField(f.commands, "automation", false);
+        assertThat(f.commands.awaitsCommentUpdate("apache/ignite", PR, BUILD)).isFalse();
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isEmpty();
     }
 
     private static TcModel.TestOccurrence failedOcc(String occId, long testId, String name, long buildId, String suite,

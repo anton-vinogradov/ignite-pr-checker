@@ -1731,7 +1731,7 @@ public class StandingVisas implements SnapshotCache {
 
     /** Whether any enrolled user's settled verdict comment for {@code buildId} on {@code pr} is still owed. */
     public boolean anyVerdictCommentDue(int pr, long buildId) {
-        return enrolled.keySet().stream().anyMatch(u -> verdictCommentDue(u, pr, buildId));
+        return automation && github.writes() && enrolled.keySet().stream().anyMatch(u -> verdictCommentDue(u, pr, buildId));
     }
 
     /**

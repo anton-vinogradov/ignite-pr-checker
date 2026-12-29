@@ -358,11 +358,7 @@ public class PublicVerdicts implements SnapshotCache {
     }
 
     private static String shrunkReason(ShrunkSuite s, AnalysisResult r) {
-        String target = Caveats.comparisonBranch(r);
-
-        return "master".equals(target)
-            ? "ran " + s.tests() + " of master's " + s.baseline() + " tests"
-            : "ran " + s.tests() + " of " + s.baseline() + " tests on " + target;
+        return SuiteChange.shrunkText(s, Caveats.comparisonBranch(r));
     }
 
     // TeamCity messages can contain checkout commands, paths and credentials. Only publish known categories.

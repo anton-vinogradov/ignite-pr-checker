@@ -698,4 +698,167 @@ class TopSummaryAndMixedShaPageTest {
         assertThat(EnglishLeft.in(guest.get("guestTexts"), guest.get("guestHtml").asText(), scenarioNames))
             .isEmpty();
     }
+
+    @Test
+    void initialRunShrunkLabelsLegacyExcludedCategoriesAndDeltaMixedShaRenderAccurately() throws Exception {
+        String catalog = Files.readString(Path.of("src/main/resources/static/ru.json"), UTF_8);
+        JsonNode signedIn = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            const baseSha = 'a'.repeat(40);
+            const rerunSha = '9b02561' + '0'.repeat(33);
+            page.route('/api/pr-title', { body: { title: 'IGNITE-29049 Round 2 UI checks' } });
+            page.route('/api/pr-comment', { body: {
+                bot: 'ready',
+                url: '""" + COMMENT + """
+                ',
+                current: true,
+                mention: { state: 'queued', updatedAt: page.now() }
+            } });
+            page.route('/api/delta', { body: {
+                delta: {
+                    prevBuildId: 9000,
+                    latestBuildId: 9001,
+                    appeared: [{ testId: 101, name: 'org.apache.ignite.Cache2Test.testNewBlocker',
+                        suite: 'IgniteTests24Java8_Cache2', suiteName: 'Cache 2', suiteBuildId: 9000 }],
+                    fixed: [{ testId: 202, name: 'org.apache.ignite.CrossSuiteTest.testStillOnLinux',
+                        suite: 'IgniteTests24Java8_Win', suiteName: 'Windows', suiteBuildId: 9000 }],
+                    persisting: 1
+                },
+                history: []
+            } });
+            page.route('/api/analyze', { body: verdict({
+                revision: baseSha,
+                standing: 'BLOCKERS',
+                otherCodeRuns: [{ suite: 'IgniteTests24Java8_Cache2', suiteName: 'Cache 2', buildId: 9592048,
+                    revision: rerunSha }],
+                blockers: [
+                    Object.assign(blocker('Cache2Test.testNewBlocker', 'occ-1'), {
+                        testId: 101,
+                        suite: 'IgniteTests24Java8_Cache2',
+                        suiteName: 'Cache 2',
+                        suiteBuildId: 9592048
+                    }),
+                    Object.assign(blocker('CrossSuiteTest.testStillOnLinux', 'occ-2'), {
+                        testId: 202,
+                        suite: 'IgniteTests24Java8_Cache2',
+                        suiteName: 'Cache 2',
+                        suiteBuildId: 9592048
+                    })
+                ],
+                shrunkSuites: [{
+                    suite: 'IgniteTests24Java8_Queries1',
+                    suiteName: 'Queries 1',
+                    suiteBuildId: 9592099,
+                    tests: 1,
+                    baseline: 120,
+                    dropPct: 99,
+                    fromInitialRun: true
+                }],
+                suiteChanges: [{
+                    suite: 'IgniteTests24Java8_Queries1',
+                    suiteName: 'Queries 1',
+                    initialBuildId: 9590600,
+                    initialOutcome: 'FAILED_TESTS',
+                    initialFailed: 1,
+                    latestBuildId: 9592099,
+                    latestOutcome: 'SHRUNK',
+                    latestReason: "ran 1 of the initial run's 120 tests"
+                }],
+                filtered: [
+                    Object.assign(blocker('LegacyTest.tConsistent', 'occ-3'), {
+                        blocker: false,
+                        filterReason: null,
+                        reason: 'pre-existing: fails 5/5 on master'
+                    }),
+                    Object.assign(blocker('LegacyTest.tFlaky', 'occ-4'), {
+                        blocker: false,
+                        filterReason: null,
+                        reason: 'pre-existing: fails 2/10 on master on JDK 17'
+                    }),
+                    Object.assign(blocker('LegacyTest.tOnce', 'occ-5'), {
+                        blocker: false,
+                        filterReason: null,
+                        reason: 'pre-existing: fails 1/1 on master'
+                    })
+                ]
+            }) });
+            await page.load('?pr=13575');
+            await page.settle();
+            const scBtn = page.el('fakeScInit');
+            scBtn.dataset.suiteChange = 'IgniteTests24Java8_Queries1';
+            scBtn.closest = sel => sel.includes('button[data-suite-change]') ? scBtn : null;
+            await page.mouse('click', scBtn);
+            const exBtn = page.el('fakeExLegacy');
+            exBtn.dataset.excludedToggle = '1';
+            exBtn.closest = sel => sel.includes('button[data-excluded-toggle]') ? exBtn : null;
+            await page.mouse('click', exBtn);
+            const deltaBtn = page.el('fakeDeltaNew');
+            deltaBtn.dataset.deltaToggle = 'new';
+            deltaBtn.closest = sel => sel === 'button[data-delta-toggle]' ? deltaBtn : null;
+            await page.mouse('click', deltaBtn);
+            await page.settle();
+            report({
+                shrunkHead: page.text('shrunkHead'),
+                shrunkRow: page.text('shrunkSuites'),
+                suiteChangesText: page.text('suiteChangesBox'),
+                excludedText: page.text('excludedSummaryBox'),
+                mentionText: page.text('prMentionRow'),
+                deltaPanelHtml: page.el('deltaPanel').innerHTML
+            });
+            """);
+
+        JsonNode guestRu = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST
+            + "page.route('/ru.json', { body: " + catalog + " });\n" + """
+            const sha = 'a'.repeat(40);
+            page.route('/api/prs', { body: [{ number: 13575, title: 'Гостевой PR', headSha: sha }] });
+            page.route('/api/public/verdict', { body: verdict({
+                project: 'ignite',
+                pr: 13575,
+                revision: sha,
+                standing: 'UNPROVEN',
+                tcBase: 'https://ci2.example/',
+                shrunkSuites: [{
+                    suiteName: 'Queries 1',
+                    suiteBuildId: 9592099,
+                    reason: "ran 1 of the initial run's 120 tests"
+                }],
+                suiteChanges: [{
+                    suiteName: 'Queries 1',
+                    initialBuildId: 9590600,
+                    initialOutcome: 'FAILED_TESTS',
+                    initialFailed: 1,
+                    latestBuildId: 9592099,
+                    latestOutcome: 'SHRUNK',
+                    latestReason: "ran 1 of the initial run's 120 tests"
+                }],
+                blockers: []
+            }) });
+            await page.load('/ignite?pr=13575&lang=ru');
+            await page.settle();
+            report({
+                guestTexts: { publicVerdict: page.text('publicVerdict') },
+                guestHtml: page.el('publicVerdict').innerHTML,
+                guestText: page.text('publicVerdict')
+            });
+            """);
+
+        assertThat(signedIn.get("shrunkHead").asText()).isEqualTo("Fewer tests than the initial run");
+        assertThat(signedIn.get("shrunkRow").asText()).contains("ran 1 of the initial run's 120 tests (−99%)");
+        assertThat(signedIn.get("suiteChangesText").asText())
+            .contains("Latest run #9592099: partial run — fewer tests (ran 1 of the initial run's 120 tests)");
+        assertThat(signedIn.get("excludedText").asText())
+            .contains("Failed consistently on master (1)", "Flaky on master (1)", "Also failed on master (1)");
+        assertThat(signedIn.get("mentionText").asText())
+            .isEqualTo("Your @mention: queued (the bot will post it automatically)")
+            .doesNotContain("GitHub delayed");
+        String deltaHtml = signedIn.get("deltaPanelHtml").asText();
+        int stoppedIdx = deltaHtml.indexOf("Stopped blocking");
+        assertThat(stoppedIdx).isGreaterThan(0);
+        assertThat(deltaHtml.substring(0, stoppedIdx)).contains("class=\"suite-sha\"", ">9b02561</code>");
+        assertThat(deltaHtml.substring(stoppedIdx)).contains("Still blocking in Cache 2", ">9b02561</code>");
+
+        assertThat(guestRu.get("guestText").asText())
+            .contains("Меньше тестов, чем в первом прогоне", "прогнала 1 из 120 тестов первого прогона");
+        assertThat(EnglishLeft.in(guestRu.get("guestTexts"), guestRu.get("guestHtml").asText(),
+            List.of("Queries 1", "Гостевой PR"))).isEmpty();
+    }
 }

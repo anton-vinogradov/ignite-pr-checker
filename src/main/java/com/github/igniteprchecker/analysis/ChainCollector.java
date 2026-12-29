@@ -591,7 +591,13 @@ public class ChainCollector {
 
     /** A run of {@code tests} of the {@code master} tests its suite runs on master, as a shrunk suite. */
     static ShrunkSuite shrunk(String suite, String suiteName, long runId, int tests, int master) {
-        return new ShrunkSuite(suite, suiteName, runId, tests, master, (int) Math.round(100.0 * (master - tests) / master));
+        return shrunk(suite, suiteName, runId, tests, master, false);
+    }
+
+    static ShrunkSuite shrunk(String suite, String suiteName, long runId, int tests, int baseline,
+        boolean fromInitialRun) {
+        return new ShrunkSuite(suite, suiteName, runId, tests, baseline,
+            (int) Math.round(100.0 * (baseline - tests) / baseline), fromInitialRun);
     }
 
     private static List<ShrunkSuite> shrunkSuites(List<TcModel.Build> deps, java.util.Map<String, Integer> baseline,

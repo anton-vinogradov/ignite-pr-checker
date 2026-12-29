@@ -1094,7 +1094,7 @@ public class BlockerAnalyzer {
             }
             else if (sh != null) {
                 latestOutcome = SuiteChange.Outcome.SHRUNK;
-                latestReason = SuiteChange.shrunkText(sh.tests(), sh.baseline(), target);
+                latestReason = SuiteChange.shrunkText(sh, target);
                 latestFailed = blamedInLatest > 0 ? Integer.valueOf(blamedInLatest)
                     : occFailed != null && occFailed > 0 ? occFailed : null;
             }
@@ -1133,7 +1133,7 @@ public class BlockerAnalyzer {
             String initialReason = w0.outcome() == SuiteChange.Outcome.BROKEN && w0.broken() != null
                 ? SuiteChange.safeCause(w0.broken(), target)
                 : w0.outcome() == SuiteChange.Outcome.SHRUNK && w0.shrunk() != null
-                ? SuiteChange.shrunkText(w0.shrunk().tests(), w0.shrunk().baseline(), target)
+                ? SuiteChange.shrunkText(w0.shrunk(), target)
                 : w0.outcome() == SuiteChange.Outcome.FAILED_TESTS && w0.broken() != null
                 ? SuiteChange.safeCause(w0.broken(), target)
                 : w0.reason();
@@ -1272,10 +1272,14 @@ public class BlockerAnalyzer {
             if (run.id() <= chain.wave0().buildIds().getOrDefault(suite, Long.MAX_VALUE)
                 || broken.stream().anyMatch(b -> suite.equals(b.suite()) && b.suiteBuildId() == run.id()))
                 return;
-            int baseline = chain.baselineCounts().getOrDefault(suite, chain.wave0().testCounts().getOrDefault(suite, 0));
+            boolean fromInitialRun = !chain.baselineCounts().containsKey(suite);
+            int baseline = fromInitialRun ? chain.wave0().testCounts().getOrDefault(suite, 0)
+                : chain.baselineCounts().get(suite);
             int tests = run.testOccurrences() == null ? 0 : run.testOccurrences().count();
-            if (!ChainCollector.isFullRun(tests, baseline))
-                shortReruns.add(ChainCollector.shrunk(suite, ChainCollector.runRef(run).suiteName(), run.id(), tests, baseline));
+            if (!ChainCollector.isFullRun(tests, baseline)) {
+                shortReruns.add(ChainCollector.shrunk(suite, ChainCollector.runRef(run).suiteName(), run.id(), tests,
+                    baseline, fromInitialRun));
+            }
         });
     }
 
@@ -1554,8 +1558,10 @@ public class BlockerAnalyzer {
                 if (last.isPresent() && last.get().id() > s.suiteBuildId() && last.get().testOccurrences() != null) {
                     read.note(s.suite(), s.suiteName(), last.get());
                     int count = last.get().testOccurrences().count();
-                    if (!ChainCollector.isFullRun(count, s.baseline()))
-                        out.add(ChainCollector.shrunk(s.suite(), s.suiteName(), last.get().id(), count, s.baseline()));
+                    if (!ChainCollector.isFullRun(count, s.baseline())) {
+                        out.add(ChainCollector.shrunk(s.suite(), s.suiteName(), last.get().id(), count, s.baseline(),
+                            s.fromInitialRun()));
+                    }
                     continue;
                 }
             }
@@ -2155,7 +2161,7 @@ public class BlockerAnalyzer {
             return new SuiteRuns(
                 suite -> {
                     Optional<TcModel.Build> b = latest.apply(suite);
-                    b.ifPresent(x -> sink.put(x.id(), x));
+                    b.ifPresent(x -> sink.merge(x.id(), x, BlockerAnalyzer::mergeObservedBuild));
                     return b;
                 },
                 since -> {
@@ -2163,12 +2169,62 @@ public class BlockerAnalyzer {
                     if (list != null) {
                         for (TcModel.Build b : list) {
                             if (b != null)
-                                sink.put(b.id(), b);
+                                sink.merge(b.id(), b, BlockerAnalyzer::mergeObservedBuild);
                         }
                     }
                     return list;
                 });
         }
+    }
+
+    private static TcModel.Build mergeObservedBuild(TcModel.Build a, TcModel.Build b) {
+        if (a == null)
+            return b;
+        if (b == null)
+            return a;
+        String status = a.status() != null ? a.status() : b.status();
+        String state = "finished".equalsIgnoreCase(a.state()) ? a.state() : b.state() != null ? b.state() : a.state();
+        TcModel.BuildType bt = a.buildType() != null && a.buildType().name() != null ? a.buildType()
+            : b.buildType() != null ? b.buildType() : a.buildType();
+        TcModel.Revisions rev = a.revisions() != null && a.revisions().revision() != null
+            && !a.revisions().revision().isEmpty() ? a.revisions()
+            : b.revisions() != null ? b.revisions() : a.revisions();
+        return new TcModel.Build(
+            a.id(),
+            status,
+            state,
+            a.branchName() != null ? a.branchName() : b.branchName(),
+            a.buildTypeId() != null ? a.buildTypeId() : b.buildTypeId(),
+            a.webUrl() != null ? a.webUrl() : b.webUrl(),
+            a.queuedDate() != null ? a.queuedDate() : b.queuedDate(),
+            a.startDate() != null ? a.startDate() : b.startDate(),
+            a.finishDate() != null ? a.finishDate() : b.finishDate(),
+            a.startEstimate() != null ? a.startEstimate() : b.startEstimate(),
+            a.finishEstimate() != null ? a.finishEstimate() : b.finishEstimate(),
+            bt,
+            a.triggered() != null ? a.triggered() : b.triggered(),
+            a.snapshotDependencies() != null ? a.snapshotDependencies() : b.snapshotDependencies(),
+            a.runningInfo() != null ? a.runningInfo() : b.runningInfo(),
+            a.problemOccurrences() != null ? a.problemOccurrences() : b.problemOccurrences(),
+            rev,
+            mergeTestOccurrences(a.testOccurrences(), b.testOccurrences()),
+            a.canceledInfo() != null ? a.canceledInfo() : b.canceledInfo(),
+            a.comment() != null ? a.comment() : b.comment()
+        );
+    }
+
+    private static TcModel.TestOccurrences mergeTestOccurrences(TcModel.TestOccurrences a, TcModel.TestOccurrences b) {
+        if (a == null)
+            return b;
+        if (b == null)
+            return a;
+        return new TcModel.TestOccurrences(
+            Math.max(a.count(), b.count()),
+            a.testOccurrence() != null && !a.testOccurrence().isEmpty() ? a.testOccurrence() : b.testOccurrence(),
+            a.failed() != null ? a.failed() : b.failed(),
+            a.passed() != null ? a.passed() : b.passed(),
+            a.ignored() != null ? a.ignored() : b.ignored()
+        );
     }
 
     /**

@@ -479,7 +479,7 @@ function publicVerdictHtml(response, info, repo, pr) {
     const broken = master ? matchingSuiteHeading(v.targetBranch) : T('Broken suites');
     for (const [key, label, open] of [['blockers', T('Blockers'), true], ['brokenSuites', broken, true],
         ['watch', T('Tests to watch'), true], ['unverified', T('Unverified failures'), true],
-        ['shrunkSuites', shrunkHeading(v.targetBranch), true], ['cancelledSuites', T('Cancelled suites'), true],
+        ['shrunkSuites', shrunkHeading(v.targetBranch, v.shrunkSuites), true], ['cancelledSuites', T('Cancelled suites'), true],
         ['skippedSuites', T('Did not run'), false],
         ['unstableSuites', T('Crashed near the end of the run'), false]]) {
         const rows = v[key];
@@ -504,7 +504,7 @@ function publicWhatChangedHtml(v, shaByBuild) {
             + suiteShaBadge(shaByBuild, c.latestBuildId);
         const counts = suiteChangeCountsText(c);
         const outcome = suiteChangeOutcomeText(c);
-        const detail = counts && c.latestOutcome !== 'SHRUNK' ? esc(outcome + ' (' + counts + ')') : esc(outcome);
+        const detail = counts ? esc(outcome + ' (' + counts + ')') : esc(outcome);
         return '<li><b>' + name + ':</b> ' + first + ' → ' + latest + ' — ' + detail + '</li>';
     }).join('');
     return '<section class="public-changed"><p><b>' + esc(T('What changed in this run')) + '</b></p><ul>'
@@ -711,7 +711,17 @@ function matchingSuiteHeading(branch) {
     return custom ? T('Suites with the same problem on {0}', custom) : T('Suites with the same problem on master');
 }
 
-function shrunkHeading(branch) {
+function isInitialShrunk(s) {
+    return !!(s?.fromInitialRun || /of the initial run's /i.test(s?.reason || ''));
+}
+
+function shrunkHeading(branch, rows = null) {
+    if (Array.isArray(rows) && rows.length > 0) {
+        const allInitial = rows.every(isInitialShrunk);
+        const anyInitial = rows.some(isInitialShrunk);
+        if (allInitial) return T('Fewer tests than the initial run');
+        if (anyInitial) return T('Fewer tests');
+    }
     const custom = customTarget(branch);
     return custom ? T('Fewer tests than {0}', custom) : T('Fewer tests than master');
 }
@@ -3326,11 +3336,14 @@ function renderShrunk(el, suites) {
             + suiteShaBadge(shaByBuild, s.suiteBuildId);
         const btns = suiteRowActs(s.suite, above);
         const target = customTarget(lastResult?.targetBranch);
+        const reason = s.fromInitialRun
+            ? T("ran <b>{0}</b> of the initial run's <b>{1}</b> tests (<b>−{2}%</b>)", esc(s.tests), esc(s.baseline), esc(s.dropPct))
+            : target
+                ? T('ran <b>{0}</b> tests vs. <b>{1}</b> on {2} (<b>−{3}%</b>)', esc(s.tests), esc(s.baseline), esc(target), esc(s.dropPct))
+                : T`ran <b>${s.tests}</b> of master's <b>${s.baseline}</b> tests (<b>−${s.dropPct}%</b>)`;
         return `<li><div class="suite-head"><span class="suite-name">${head}${suiteAiBtn(s, 'shrunk')}`
             + `<span class="suite-live" data-btid="${esc(s.suite)}"></span></span>${btns}</div>`
-            + '<div class="reason">' + (target
-                ? T('ran <b>{0}</b> tests vs. <b>{1}</b> on {2} (<b>−{3}%</b>)', esc(s.tests), esc(s.baseline), esc(target), esc(s.dropPct))
-                : T`ran <b>${s.tests}</b> of master's <b>${s.baseline}</b> tests (<b>−${s.dropPct}%</b>)`) + '</div></li>';
+            + '<div class="reason">' + reason + '</div></li>';
     }).join('');
     for (const b of el.querySelectorAll('.suite-rerun'))
         b.onclick = () => rerunSuite(b.dataset.suite, b.dataset.top === 'true', b);
@@ -3344,12 +3357,15 @@ function suiteAiBtn(s, kind) {
     const target = customTarget(lastResult?.targetBranch);
     const title = kind === 'broken'
         ? T('Copies a prompt for an AI coding assistant to find why this suite has no reliable result.')
-        : target ? T('Copies a prompt to investigate why this suite ran fewer tests than on {0}.', target)
-        : T('Copies a prompt for an AI coding assistant to find why this suite ran fewer tests than on master.');
+        : s.fromInitialRun
+            ? T("Copies a prompt for an AI coding assistant to find why this suite ran fewer tests than in the PR's initial run.")
+            : target ? T('Copies a prompt to investigate why this suite ran fewer tests than on {0}.', target)
+            : T('Copies a prompt for an AI coding assistant to find why this suite ran fewer tests than on master.');
     return ` <button class="why ai-suite" data-kind="${kind}" data-suite="${esc(s.suite || '')}"`
         + ` data-suitename="${esc(s.suiteName || s.suite || '')}" data-buildid="${s.suiteBuildId || 0}"`
         + ` data-problems="${esc((s.problems || []).join(' · '))}" data-tests="${s.tests || 0}"`
         + ` data-baseline="${s.baseline || 0}" data-drop="${s.dropPct || 0}"`
+        + (s.fromInitialRun ? ' data-initial="1"' : '')
         + ` title="${esc(title)}">${T(AI_PROMPT)}</button>`;
 }
 
@@ -3377,10 +3393,13 @@ async function aiSuitePrompt(btn) {
     // the point: the suite died before or around test execution.
     const seen = !lastResult ? [] : [...lastResult.blockers, ...(lastResult.watch || []), ...lastResult.filtered]
         .filter(t => t.suite === suite).map(t => t.name);
+    const fromInitial = btn.dataset.initial === '1';
     const prompt = aiPromptText({
         title: broken
             ? `Find out why a TeamCity suite of Apache Ignite (${LANGUAGE[platform]} tests) produced no reliable result, and fix it.`
-            : `Find out why an Apache Ignite test suite (${LANGUAGE[platform]} tests) ran fewer tests than it does on ${target}.`,
+            : fromInitial
+                ? `Find out why an Apache Ignite test suite (${LANGUAGE[platform]} tests) ran fewer tests than in the PR's initial run.`
+                : `Find out why an Apache Ignite test suite (${LANGUAGE[platform]} tests) ran fewer tests than it does on ${target}.`,
         pr: selectedPr,
         tested,
         lines: broken ? [
@@ -3397,7 +3416,9 @@ async function aiSuitePrompt(btn) {
             cfgUrl ? `- The same suite on other branches, ${target} included (needs a ci2 login): ${cfgUrl}` : null,
         ] : [
             `- Suite: ${name} (TeamCity id ${suite})${runUrl ? ' — this run (needs a ci2 login): ' + runUrl : ''}`,
-            `- Tests: ran ${btn.dataset.tests} of ${target}'s ${btn.dataset.baseline} tests (−${btn.dataset.drop}%)`,
+            fromInitial
+                ? `- Tests: ran ${btn.dataset.tests} of the initial run's ${btn.dataset.baseline} tests (−${btn.dataset.drop}%)`
+                : `- Tests: ran ${btn.dataset.tests} of ${target}'s ${btn.dataset.baseline} tests (−${btn.dataset.drop}%)`,
             cfgUrl ? `- The same suite on other branches, ${target} included (needs a ci2 login): ${cfgUrl}` : null,
         ],
         task: broken ? [
@@ -3474,7 +3495,7 @@ function deltaText(d) {
     return T`Blockers since the ${prev}: ${parts.join(' · ')}`;
 }
 
-function deltaAppearedItem(t, res) {
+function deltaAppearedItem(t, res, shaByBuild = null) {
     const cur = (res?.blockers || []).find(b => b.suite === t.suite && sameDeltaTest(b, t));
     const fullName = cur?.name || t.name || '';
     const suite = cur?.suiteName || t.suiteName || t.suite || '';
@@ -3486,7 +3507,7 @@ function deltaAppearedItem(t, res) {
     const tags = cur ? doubtTags(cur, null) : '';
     const why = cur?.reason ? `<div class="delta-why muted">${esc(tr(cur.reason))}</div>` : '';
     return `<li class="delta-item"><div class="delta-line"><span class="delta-test" title="${esc(fullName)}">${esc(shortTestName(fullName))}</span>`
-        + `<span class="delta-suite muted">${esc(suite)}</span>${strip}${tags}${tc}</div>${why}</li>`;
+        + `<span class="delta-suite muted">${esc(suite)}${suiteShaBadge(shaByBuild, cur?.suiteBuildId)}</span>${strip}${tags}${tc}</div>${why}</li>`;
 }
 
 function deltaFixedWhere(t, res) {
@@ -3503,7 +3524,7 @@ function deltaFixedWhere(t, res) {
     return '';
 }
 
-function deltaFixedItem(t, res) {
+function deltaFixedItem(t, res, shaByBuild = null) {
     const fullName = t.name || '';
     const suite = t.suiteName || t.suite || '';
     const where = deltaFixedWhere(t, res);
@@ -3516,7 +3537,7 @@ function deltaFixedItem(t, res) {
             ? `<a class="ext" href="${esc(bUrl)}" target="_self" rel="noopener" title="${T('Open this test in TeamCity.')}">TC</a>`
             : '';
         const bWhy = b.reason ? `<span class="delta-still-why muted">— ${esc(tr(b.reason))}</span>` : '';
-        return `<div class="delta-still"><span class="delta-still-lead">${T`Still blocking in ${esc(sName)}`}</span>`
+        return `<div class="delta-still"><span class="delta-still-lead">${T`Still blocking in ${esc(sName)}`}${suiteShaBadge(shaByBuild, b.suiteBuildId)}</span>`
             + `${runStrip(b.branchRuns, b.codeRuns, 1)}${doubtTags(b, null)}${bTc}${bWhy}</div>`;
     }).join('');
     return `<li class="delta-item"><div class="delta-line"><span class="delta-test" title="${esc(fullName)}">${esc(shortTestName(fullName))}</span>`
@@ -3525,17 +3546,18 @@ function deltaFixedItem(t, res) {
 
 function deltaPanelHtml(d, res) {
     if (!hasDeltaList(d)) return '';
+    const shaByBuild = mixedShaByBuild(res);
     const blocks = [];
     if (d.appeared.length) {
         blocks.push('<div id="deltaGroupNew" class="delta-group">'
             + `<div class="delta-head"><span class="delta-title delta-new">${T`New blockers (${d.appeared.length})`}</span></div>`
-            + `<ul class="delta-list">${d.appeared.map(t => deltaAppearedItem(t, res)).join('')}</ul></div>`);
+            + `<ul class="delta-list">${d.appeared.map(t => deltaAppearedItem(t, res, shaByBuild)).join('')}</ul></div>`);
     }
     if (d.fixed.length) {
         blocks.push('<div id="deltaGroupFixed" class="delta-group">'
             + `<div class="delta-head"><span class="delta-title delta-fixed">${T`Stopped blocking (${d.fixed.length})`}</span>`
             + `<span class="delta-note muted">${T('No longer blockers: passed, moved to another list, or did not run.')}</span></div>`
-            + `<ul class="delta-list">${d.fixed.map(t => deltaFixedItem(t, res)).join('')}</ul></div>`);
+            + `<ul class="delta-list">${d.fixed.map(t => deltaFixedItem(t, res, shaByBuild)).join('')}</ul></div>`);
     }
     return blocks.join('');
 }
@@ -4029,7 +4051,7 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     const shrunk = res.shrunkSuites || [];
     $('shrunkCard').classList.toggle('hidden', shrunk.length === 0);
     $('shrunkCount').textContent = shrunk.length ? `(${shrunk.length})` : '';
-    $('shrunkHead').textContent = shrunkHeading(res.targetBranch);
+    $('shrunkHead').textContent = shrunkHeading(res.targetBranch, shrunk);
     renderShrunk($('shrunkSuites'), shrunk);
     const unstable = res.unstableSuites || [];
     paintLateCards();
@@ -4226,8 +4248,18 @@ function isRerunFiltered(t) {
         || t.reason === 'Class passed on re-run';
 }
 
+function legacyMasterFilterCode(reason) {
+    const m = /^pre-existing: fails ([1-9]\d{0,8})\/([1-9]\d{0,8}) on \S+(?: on JDK .+)?$/.exec(reason || '');
+    if (!m) return null;
+    const fails = +m[1], runs = +m[2];
+    if (fails > runs) return null;
+    if (fails === runs && runs > 1) return 'MASTER_FAILING';
+    if (fails < runs && fails < 10) return 'MASTER_FLAKY';
+    return 'MASTER_FAILURE';
+}
+
 function excludedCategoryOf(t, branch) {
-    const code = t?.filterReason;
+    const code = t?.filterReason || legacyMasterFilterCode(t?.reason);
     if (code === 'PASSED_LATER' || t?.reason === 'not failing in the last finished run (passed on re-run)')
         return T('Passed on a later run');
     if (code === 'CLASS_RECOVERED' || t?.reason === 'Class passed on re-run')
@@ -6769,7 +6801,7 @@ function paintPrMention(mention) {
     }
     row.classList.remove('hidden');
     if (state === 'queued') {
-        row.textContent = T('Your @mention: queued (GitHub delayed the comment, the bot will post it automatically)');
+        row.textContent = T('Your @mention: queued (the bot will post it automatically)');
         return;
     }
     if (state === 'published') {
