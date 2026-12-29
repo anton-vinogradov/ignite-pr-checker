@@ -1100,6 +1100,185 @@ class MentionDeliveryAndFreshnessTest {
         assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isEmpty();
     }
 
+    @Test
+    void deferredStyleNoteOnMentionedAutoVerdictKeepsPublishedMentionWithoutQueuedUpdate() {
+        Fixture f = new Fixture();
+        when(f.github.tokenOwner("gh-pat"))
+            .thenReturn(Optional.of(new GithubClient.TokenOwner(GhUsers.of("Alice"), null)));
+        assertThat(f.standing.change("alice", "alice-tok", null, "gh-pat",
+            new StandingVisas.OptionChange(false, false, true, true, true))).isEmpty();
+        when(f.style.fixCommand(eq(PR), any(), eq("Alice")))
+            .thenReturn(StyleFixService.CommandFix.noteOnly("🎨 _Checkstyle autofix pushed._"));
+        TcModel.Build queued = new TcModel.Build(BUILD, null, "queued", "pull/42/head", "IgniteTests24Java8_RunAll",
+            null, "20261001T080000+0000", null, null, null, null, null, null, null, null, null, null, null);
+        TcModel.Build settledBuild = new TcModel.Build(BUILD, "SUCCESS", "finished", "pull/42/head",
+            "IgniteTests24Java8_RunAll", null, "20991001T080000+0000", "20991001T080100+0000",
+            "20991001T090000+0000", null, null, null, new TcModel.Triggered("user", new TcModel.User("alice")),
+            null, null, null, new TcModel.Revisions(List.of(new TcModel.Revision(SHA))), null);
+        when(f.github.openPrs()).thenReturn(List.of(new PrSummary(PR, "IGNITE-29049 PR", null, null, null, null)));
+        when(f.tc.triggerRunAll("alice-tok", PR, false)).thenReturn(queued);
+        when(f.tc.getBuildState("alice-tok", BUILD)).thenReturn(settledBuild);
+        when(f.tc.findRunAllBuildForPr(anyString(), eq(PR))).thenReturn(Optional.of(settledBuild));
+        when(f.analyzer.analyzeForAction(anyString(), eq(PR))).thenReturn(Optional.of(f.cleanVerdict()));
+        when(f.github.appComment(eq(PR), eq("alice"), anyString()))
+            .thenReturn(new GithubClient.PostedComment(501L, "https://github.com/apache/ignite/pull/42#issuecomment-501"))
+            .thenReturn(new GithubClient.PostedComment(600L, "https://github.com/apache/ignite/pull/42#issuecomment-600"));
+        when(f.github.recentIssueComments(anyString())).thenReturn(List.of(
+            new GithubClient.IssueComment(70L, "/run-all",
+                "https://github.com/apache/ignite/pull/42#issuecomment-70",
+                Instant.now().toString(), GhUsers.of("Alice"))));
+
+        f.commands.poll();
+        // Background settle publishes automatic verdict #600 WITH @Alice and marks BUILD handled.
+        f.standing.settleRequested(PR);
+        assertThat(f.standing.buildHandled("alice", PR, BUILD)).isTrue();
+        when(f.github.commentBody(600L)).thenReturn(Optional.of("@Alice ✅ **No blockers**"));
+        when(f.github.appEdit(eq(PR), eq("alice"), eq(600L), anyString()))
+            .thenThrow(new GithubClient.WriteDeferred("delay style note"))
+            .thenReturn(true);
+        when(f.github.appDelete(PR, "alice", 501L)).thenReturn(true);
+
+        f.commands.updateEtas();
+        assertThat(f.commands.awaitsCommentUpdate("apache/ignite", PR, BUILD)).isFalse();
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED,
+                "https://github.com/apache/ignite/pull/42#issuecomment-600");
+
+        // Next updateEtas appends styleNote and deletes narration #501 while keeping #600 published.
+        f.commands.updateEtas();
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED,
+                "https://github.com/apache/ignite/pull/42#issuecomment-600");
+    }
+
+    @Test
+    void unlinkedUserWhoseVerdictPostsWithoutMentionClearsDeletedNarrationLink() {
+        Fixture f = new Fixture();
+        assertThat(f.standing.change("alice", "alice-tok", null, null,
+            new StandingVisas.OptionChange(false, false, true, false, null))).isEmpty();
+        TcModel.Build queued = new TcModel.Build(BUILD, null, "queued", "pull/42/head", "IgniteTests24Java8_RunAll",
+            null, "20261001T080000+0000", null, null, null, null, null, null, null, null, null, null, null);
+        TcModel.Build settledBuild = new TcModel.Build(BUILD, "SUCCESS", "finished", "pull/42/head",
+            "IgniteTests24Java8_RunAll", null, "20991001T080000+0000", "20991001T080100+0000",
+            "20991001T090000+0000", null, null, null, new TcModel.Triggered("user", new TcModel.User("alice")),
+            null, null, null, new TcModel.Revisions(List.of(new TcModel.Revision(SHA))), null);
+        when(f.github.openPrs()).thenReturn(List.of(new PrSummary(PR, "IGNITE-29049 PR", null, null, null, null)));
+        when(f.tc.triggerRunAll("alice-tok", PR, false)).thenReturn(queued);
+        when(f.tc.getBuildState("alice-tok", BUILD)).thenReturn(settledBuild);
+        when(f.tc.findRunAllBuildForPr(anyString(), eq(PR))).thenReturn(Optional.of(settledBuild));
+        when(f.analyzer.analyzeForAction(anyString(), eq(PR))).thenReturn(Optional.of(f.cleanVerdict()));
+        when(f.github.appComment(eq(PR), eq("alice"), anyString()))
+            .thenReturn(new GithubClient.PostedComment(701L, "https://github.com/apache/ignite/pull/42#issuecomment-701"))
+            .thenReturn(new GithubClient.PostedComment(702L, "https://github.com/apache/ignite/pull/42#issuecomment-702"));
+        when(f.github.appDelete(PR, "alice", 701L)).thenReturn(true);
+        when(f.github.recentIssueComments(anyString())).thenReturn(List.of(
+            new GithubClient.IssueComment(80L, "/run-all",
+                "https://github.com/apache/ignite/pull/42#issuecomment-80",
+                Instant.now().toString(), GhUsers.of("Alice"))));
+
+        f.commands.poll();
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::url)
+            .isEqualTo("https://github.com/apache/ignite/pull/42#issuecomment-701");
+
+        f.standing.unlinkGhLogin("alice");
+        f.standing.settleRequested(PR);
+        f.commands.updateEtas();
+
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isEmpty();
+    }
+
+    @Test
+    void manuallyDeletedNarrationCommentClearsPublishedMentionOnNotFoundEdit() {
+        Fixture f = new Fixture();
+        TcModel.Build queued = new TcModel.Build(BUILD, null, "queued", "pull/42/head", "IgniteTests24Java8_RunAll",
+            null, "20261001T080000+0000", null, null, null, null, null, null, null, null, null, null, null);
+        when(f.tc.triggerRunAll("alice-tok", PR, false)).thenReturn(queued);
+        when(f.tc.getBuildState("alice-tok", BUILD)).thenReturn(f.chainBuild("running"));
+        when(f.tc.chainRemainingSeconds(eq("alice-tok"), eq(BUILD), any())).thenReturn(1200L);
+        when(f.github.appComment(eq(PR), eq("alice"), anyString()))
+            .thenReturn(new GithubClient.PostedComment(801L, "https://github.com/apache/ignite/pull/42#issuecomment-801"));
+        when(f.github.appEdit(eq(PR), eq("alice"), eq(801L), anyString()))
+            .thenThrow(HttpClientErrorException.create(HttpStatus.NOT_FOUND, "Not Found", HttpHeaders.EMPTY,
+                new byte[0], UTF_8));
+        when(f.github.recentIssueComments(anyString())).thenReturn(List.of(
+            new GithubClient.IssueComment(90L, "/run-all",
+                "https://github.com/apache/ignite/pull/42#issuecomment-90",
+                Instant.now().toString(), GhUsers.of("Alice"))));
+
+        f.commands.poll();
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::url)
+            .isEqualTo("https://github.com/apache/ignite/pull/42#issuecomment-801");
+
+        f.commands.updateEtas();
+
+        assertThat(f.commands.mentionFor("apache/ignite", PR, "alice")).isEmpty();
+    }
+
+    @Test
+    void suiteChangesNeverReportBlamedSubsetOr2000CappedListAsTotalFailedCount() {
+        TcClient tc = mock(TcClient.class);
+        SuiteBaseline baseline = mock(SuiteBaseline.class);
+        TcModel.Revisions revs = new TcModel.Revisions(List.of(new TcModel.Revision(SHA)));
+        TcModel.Build depCache2 = new TcModel.Build(9590525L, "FAILURE", "finished", "pull/42/head",
+            "IgniteTests24Java8_Cache2", null, "20261001T080001+0000", null, null, null, null,
+            new TcModel.BuildType("IgniteTests24Java8_Cache2", "Cache 2"), null, null, null, null, revs,
+            new TcModel.TestOccurrences(1450, List.of(), null, null, null));
+        TcModel.Build chainBuild = new TcModel.Build(BUILD, "FAILURE", "finished", "pull/42/head",
+            "IgniteTests24Java8_RunAll", null, "20261001T080000+0000", "20261001T080100+0000", "20261001T090000+0000",
+            null, null, new TcModel.BuildType("IgniteTests24Java8_RunAll", "Run All"), null,
+            new TcModel.SnapshotDeps(1, List.of(depCache2)), null, null, revs, null);
+        // Latest rerun #9592048 lacks occ.failed() and was not in failedBuildsSince (so total failures are unknown),
+        // while test 11 failed in #9592048 (blocker) and test 12 passed on master/flaky (excluded).
+        TcModel.Build rerunWithoutFailedCount = new TcModel.Build(9592048L, "FAILURE", "finished", "pull/42/head",
+            "IgniteTests24Java8_Cache2", null, "20261001T091000+0000", null, "20261001T092000+0000", null, null,
+            new TcModel.BuildType("IgniteTests24Java8_Cache2", "Cache 2"), null, null, null, null, revs,
+            new TcModel.TestOccurrences(1450, List.of(), null, null, null));
+
+        when(tc.findRunAllBuildForAnalysis("tok", PR)).thenReturn(Optional.of(chainBuild));
+        when(tc.getBuildWithDeps("tok", BUILD)).thenReturn(chainBuild);
+        when(tc.recentChains("tok", PR, 3)).thenReturn(List.of());
+        when(tc.baseRunAllId(eq("tok"), eq("master"), anyLong())).thenReturn(Optional.of(8888L));
+        when(tc.baseSuiteStatsForBuild("tok", "master", 8888L))
+            .thenReturn(new TcClient.MasterSuiteStats(Map.of("IgniteTests24Java8_Cache2", 1450), Map.of(), 1));
+        when(tc.getFailedTests("tok", 9590525L)).thenReturn(List.of(
+            failedOcc("occ-11", 11L, "Cache2Test.tBlocker", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2"),
+            failedOcc("occ-12", 12L, "Cache2Test.tMasterBroken", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2")));
+        when(tc.failedBuildsSince(eq("tok"), eq(PR), anyString())).thenReturn(List.of());
+        when(tc.finishedBuildsSince(eq("tok"), eq(PR), any())).thenReturn(List.of(rerunWithoutFailedCount));
+        when(tc.latestSuiteRun("tok", PR, "IgniteTests24Java8_Cache2")).thenReturn(Optional.of(rerunWithoutFailedCount));
+        when(tc.getBaseBranchHistory(eq("tok"), eq(11L), anyString()))
+            .thenReturn(Collections.nCopies(30, new TcModel.TestOccurrence("p", "t", "SUCCESS",
+                new TcModel.TestRef(11L), null, null)));
+        when(tc.getBaseBranchHistory(eq("tok"), eq(12L), anyString()))
+            .thenReturn(Collections.nCopies(30, new TcModel.TestOccurrence("f", "t", "FAILURE",
+                new TcModel.TestRef(12L), null, null)));
+        when(tc.prBranchRuns("tok", PR, 11L, "IgniteTests24Java8_Cache2")).thenReturn(List.of(
+            occ(11L, "FAILURE", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2"),
+            occ(11L, "FAILURE", 9592048L, "IgniteTests24Java8_Cache2", "Cache 2")));
+        when(tc.prBranchRuns("tok", PR, 12L, "IgniteTests24Java8_Cache2")).thenReturn(List.of(
+            occ(12L, "FAILURE", 9590525L, "IgniteTests24Java8_Cache2", "Cache 2"),
+            occ(12L, "FAILURE", 9592048L, "IgniteTests24Java8_Cache2", "Cache 2")));
+
+        AnalysisProperties cfg = new AnalysisProperties(null, "IgniteTests24Java8_RunAll", null, null, null, null, null);
+        BlockerAnalyzer analyzer = new BlockerAnalyzer(tc, new ChainCollector(tc, baseline), cfg,
+            Executors.newFixedThreadPool(2), Executors.newSingleThreadExecutor(), Executors.newSingleThreadExecutor(),
+            new AnalysisCache(cfg, mapper), new RunDeltaStore(mapper));
+
+        AnalysisResult result = analyzer.analyze("tok", PR).orElseThrow();
+        assertThat(result.suiteChanges()).singleElement().satisfies(sc -> {
+            assertThat(sc.initialOutcome()).isEqualTo(SuiteChange.Outcome.FAILED_TESTS);
+            // Wave 0 had 2 uncapped failures (< 2000) collected from getFailedTests(9590525).
+            assertThat(sc.initialFailed()).isEqualTo(2);
+            assertThat(sc.latestOutcome()).isEqualTo(SuiteChange.Outcome.FAILED_TESTS);
+            // Latest run #9592048 had neither occ.failed nor getFailedTests(9592048), so blamedInLatest=1 is NOT reported as total failed.
+            assertThat(sc.latestFailed()).isNull();
+        });
+    }
+
     private static TcModel.TestOccurrence failedOcc(String occId, long testId, String name, long buildId, String suite,
         String suiteName) {
         TcModel.BuildRef ref = new TcModel.BuildRef(buildId, "pull/42/head", "finished", "FAILURE", suite,

@@ -861,4 +861,100 @@ class TopSummaryAndMixedShaPageTest {
         assertThat(EnglishLeft.in(guestRu.get("guestTexts"), guestRu.get("guestHtml").asText(),
             List.of("Queries 1", "Гостевой PR"))).isEmpty();
     }
+
+    @Test
+    void switchingAccountsOr401ClearsPersonalMentionAndBlocksDelayedPreviousSessionAnswers() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            let user = 'alice';
+            let bobRequests = 0;
+            let resolveDelayedAliceComment = null;
+            let delayAliceNext = false;
+            let return401ForBob = false;
+            page.route('/api/pr-title', { body: { title: 'IGNITE-29049 Session isolation PR' } });
+            page.route('/api/pr-comment', () => {
+                if (user === 'alice') {
+                    if (delayAliceNext)
+                        return new Promise(resolve => { resolveDelayedAliceComment = resolve; });
+                    return { body: {
+                        bot: 'ready',
+                        url: '""" + COMMENT + """
+                        ',
+                        current: true,
+                        mention: {
+                            state: 'published',
+                            url: 'https://github.com/apache/ignite/pull/13575#issuecomment-765',
+                            updatedAt: page.now()
+                        }
+                    } };
+                }
+                bobRequests++;
+                if (return401ForBob)
+                    return { status: 401, body: { error: 'Session ended', sessionEnded: true } };
+                return { status: 503, body: { error: 'Service Unavailable' } };
+            });
+            await page.load('?pr=13575');
+            await page.settle();
+            const aliceView = {
+                mentionHidden: page.el('prMentionRow').classList.contains('hidden'),
+                mentionHtml: page.el('prMentionRow').innerHTML
+            };
+            // Start an in-flight GET /api/pr-comment under Alice right before she logs out.
+            delayAliceNext = true;
+            const pendingAliceLoad = page.run('loadPrPost')(13575);
+            await page.run('logout')();
+            user = 'bob';
+            page.route('/api/me', { body: { username: 'bob', admin: false, jira: false, github: false } });
+            page.route('/api/login', { body: { username: 'bob', admin: false, jiraInCookie: false,
+                githubLinked: false } }, 'POST');
+            page.el('token').value = 'bob-tok';
+            await page.run('login')();
+            await page.settle();
+            await page.run('openPr')(13575, false, null);
+            await page.settle();
+            const bobAfter503 = {
+                bobRequests,
+                mentionHidden: page.el('prMentionRow').classList.contains('hidden'),
+                mentionHtml: page.el('prMentionRow').innerHTML
+            };
+            // Resolve Alice's delayed response after Bob is signed in — it must be discarded.
+            resolveDelayedAliceComment({ body: {
+                bot: 'ready',
+                url: '""" + COMMENT + """
+                ',
+                current: true,
+                mention: {
+                    state: 'published',
+                    url: 'https://github.com/apache/ignite/pull/13575#issuecomment-765',
+                    updatedAt: page.now()
+                }
+            } });
+            await pendingAliceLoad;
+            await page.settle();
+            const bobAfterDelayedAlice = {
+                mentionHidden: page.el('prMentionRow').classList.contains('hidden'),
+                mentionHtml: page.el('prMentionRow').innerHTML
+            };
+            // If Bob had a mention and then hits 401, signedOut clears prPosts and prMentionRow immediately.
+            return401ForBob = true;
+            await page.run('loadPrPost')(13575);
+            await page.settle();
+            const after401 = {
+                loginShown: !page.el('loginView').classList.contains('hidden'),
+                mentionHidden: page.el('prMentionRow').classList.contains('hidden'),
+                mentionHtml: page.el('prMentionRow').innerHTML
+            };
+            report({ aliceView, bobAfter503, bobAfterDelayedAlice, after401 });
+            """);
+
+        assertThat(out.at("/aliceView/mentionHidden").asBoolean()).isFalse();
+        assertThat(out.at("/aliceView/mentionHtml").asText()).contains("#issuecomment-765");
+        assertThat(out.at("/bobAfter503/bobRequests").asInt()).isGreaterThanOrEqualTo(1);
+        assertThat(out.at("/bobAfter503/mentionHidden").asBoolean()).isTrue();
+        assertThat(out.at("/bobAfter503/mentionHtml").asText()).isEmpty();
+        assertThat(out.at("/bobAfterDelayedAlice/mentionHidden").asBoolean()).isTrue();
+        assertThat(out.at("/bobAfterDelayedAlice/mentionHtml").asText()).isEmpty();
+        assertThat(out.at("/after401/loginShown").asBoolean()).isTrue();
+        assertThat(out.at("/after401/mentionHidden").asBoolean()).isTrue();
+        assertThat(out.at("/after401/mentionHtml").asText()).isEmpty();
+    }
 }

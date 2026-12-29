@@ -201,6 +201,7 @@ function loginMsg(text, isError) {
 function signedOut() {
     if (!$('session').classList.contains('hidden')) refreshProjectStar();
     closePostDialog();
+    clearSessionPosts();
     brokenMaster = null;
     useLanguage(null);
     stopRunsPoll();
@@ -2886,6 +2887,7 @@ async function login() {
         if (r.ok) {
             const { username, admin, jiraInCookie, lang, githubLinked: linked } = await r.json();
             $('token').value = '';
+            clearSessionPosts();
             if (speaksOtherThan(lang)) {
                 reopenIn(lang);
                 return;
@@ -4372,7 +4374,7 @@ function renderSuiteChangesBox(res) {
             + `<p>${esc(T('Initial run #{0}: {1}', c.initialBuildId, suiteChangeInitialOutcomeText(c)))}</p>`
             + `<p>${esc(T('Latest run #{0}: {1}', c.latestBuildId, latestSummary))}</p>${extra}</div></li>`;
     }).join('');
-    el.innerHTML = `<div class="muted">${esc(T('Suite re-runs in this RunAll'))}</div><ul class="what-list">${items}</ul>`;
+    el.innerHTML = `<div class="muted">${esc(T('Latest suite runs counted in this verdict'))}</div><ul class="what-list">${items}</ul>`;
 }
 
 function renderExcludedSummaryBox(res, showWhatChanged) {
@@ -6361,6 +6363,33 @@ function syncVisaFold() {
 }
 
 const visaLineSeq = new Map();
+let sessionGen = 0;
+
+function clearSessionPosts() {
+    sessionGen++;
+    if (typeof visaRetryTimer !== 'undefined') {
+        clearTimeout(visaRetryTimer);
+        visaRetryTimer = null;
+    }
+    if (typeof prRetryTimer !== 'undefined') {
+        clearTimeout(prRetryTimer);
+        prRetryTimer = null;
+    }
+    visaLines.clear();
+    prPosts.clear();
+    postHintOf = null;
+    visaFoldOpen = false;
+    paintPostGroup(VISA_GROUP, null);
+    paintPostGroup(PR_GROUP, null);
+    $('prPubRow').classList.add('hidden');
+    $('prAutoUpdateNote').classList.add('hidden');
+    $('prAutoUpdateNote').textContent = '';
+    $('prOpenComment').classList.add('hidden');
+    $('prOpenComment').removeAttribute('href');
+    paintPrMention(null);
+    syncVisaFold();
+    syncVerdictSplit();
+}
 
 async function loadVisaLine(number) {
     loadPrPost(number); // the PR's group shares the row, and it needs no ticket in the PR title
@@ -6369,6 +6398,7 @@ async function loadVisaLine(number) {
         paintVisaLine();
         return;
     }
+    const gen = sessionGen;
     const key = prTag(number, res.repo) + ':' + res.buildId;
     const seq = (visaLineSeq.get(key) || 0) + 1;
     visaLineSeq.set(key, seq);
@@ -6379,11 +6409,13 @@ async function loadVisaLine(number) {
     let line;
     try {
         const r = await api(prApi('visa', number, res.repo) + '&build=' + res.buildId);
+        if (gen !== sessionGen) return;
+        if (r.status === 401) return loggedOut(r);
         line = r.ok ? await r.json() : undefined;
     } catch (e) {
         line = undefined;
     }
-    if (visaLineSeq.get(key) !== seq) return;
+    if (gen !== sessionGen || visaLineSeq.get(key) !== seq) return;
     // A failed answer leaves the group as it was for this run, or takes its "…" away; the next poll asks again.
     if (line !== undefined) visaLines.set(key, line);
     else if (visaLines.get(key) === null) visaLines.set(key, false);
@@ -6665,6 +6697,7 @@ async function postVisa() {
     const res = lastResult, group = VISA_GROUP.model;
     if (!res || !isOpen(res.prNumber, res.repo) || !group || !group.btn) return;
     if (group.off) return showPostHint(VISA_GROUP, 'off');
+    const gen = sessionGen;
     const pr = res.prNumber, repo = res.repo || null, key = lastIssueKey;
     const row = prTag(pr, repo) + ':' + res.buildId;
     const v = visaLines.get(row);
@@ -6673,6 +6706,7 @@ async function postVisa() {
     const run = '&build=' + res.buildId + '&issue=' + encodeURIComponent(key);
     // The server's no to the preview or to the visa: why, and a JIRA token that is gone greys the button.
     const refused = answer => {
+        if (gen !== sessionGen) return;
         sayStatus(notDone(T('Visa not posted'), answer.error), { err: true, aloud: true });
         const was = visaLines.get(row);
         if (answer.need === 'jira' && was) {
@@ -6686,20 +6720,23 @@ async function postVisa() {
     try {
         sayStatus(T('Preparing the visa…'), { busy: true });
         let r = await api(prApi('visa/preview', pr, repo) + run);
+        if (gen !== sessionGen) return;
         if (r.status === 401) return loggedOut(r);
         let answer = await r.json().catch(() => ({}));
-        if (!isOpen(pr, repo)) return;
+        if (gen !== sessionGen || !isOpen(pr, repo)) return;
         if (!r.ok) return refused(answer);
         sayStatus('');
         btn.disabled = false;
-        if (!await askToPost(btn, visaQuestion(res, key, v), answer.text, v.yoursIn === key) || !isOpen(pr, repo)) return;
+        if (!await askToPost(btn, visaQuestion(res, key, v), answer.text, v.yoursIn === key)
+            || gen !== sessionGen || !isOpen(pr, repo)) return;
         refocus = keepFocus(btn);
         btn.disabled = true;
         sayStatus(T('Posting the visa…'), { busy: true });
         r = await api(prApi('visa', pr, repo) + run + '&key=' + answer.key, { method: 'POST' });
+        if (gen !== sessionGen) return;
         if (r.status === 401) return loggedOut(r);
         answer = await r.json().catch(() => ({}));
-        if (!isOpen(pr, repo)) return;
+        if (gen !== sessionGen || !isOpen(pr, repo)) return;
         if (!r.ok) return refused(answer);
         visaLineSeq.set(row, (visaLineSeq.get(row) || 0) + 1);
         visaLines.set(row, answer);
@@ -6739,6 +6776,7 @@ let prRetryTimer = null; // paints the PR's group again when its wait for the ve
 async function loadPrPost(number) {
     const res = lastResult;
     if (!res || res.prNumber !== number) return;
+    const gen = sessionGen;
     const key = prTag(number, res.repo) + ':' + res.buildId;
     const seq = (prPostSeq.get(key) || 0) + 1;
     prPostSeq.set(key, seq);
@@ -6748,11 +6786,13 @@ async function loadPrPost(number) {
     let row;
     try {
         const r = await api(prApi('pr-comment', number, res.repo) + '&build=' + res.buildId);
+        if (gen !== sessionGen) return;
+        if (r.status === 401) return loggedOut(r);
         row = r.ok ? await r.json() : undefined;
     } catch (e) {
         row = undefined;
     }
-    if (prPostSeq.get(key) !== seq) return;
+    if (gen !== sessionGen || prPostSeq.get(key) !== seq) return;
     if (row !== undefined) prPosts.set(key, row);
     else if (prPosts.get(key) === null) prPosts.set(key, false);
     if (!isOpen(number, res.repo) || lastResult !== res) return;
@@ -6853,6 +6893,7 @@ async function postToPr() {
     const res = lastResult, group = PR_GROUP.model;
     if (!res || !isOpen(res.prNumber, res.repo) || !group || !group.btn) return;
     if (group.off) return showPostHint(PR_GROUP, 'off');
+    const gen = sessionGen;
     const pr = res.prNumber, repo = res.repo || null;
     const row = prTag(pr, repo) + ':' + res.buildId;
     const c = prPosts.get(row);
@@ -6860,6 +6901,7 @@ async function postToPr() {
     const btn = $('prPost');
     // The server's no to the preview or to the comment: why, and an account that cannot write greys the button.
     const refused = answer => {
+        if (gen !== sessionGen) return;
         sayStatus(notDone(T('Verdict not posted to the PR'), answer.error), { err: true, aloud: true });
         if (answer.bot) {
             prPostSeq.set(row, (prPostSeq.get(row) || 0) + 1);
@@ -6872,21 +6914,24 @@ async function postToPr() {
     try {
         sayStatus(T('Preparing the comment…'), { busy: true });
         let r = await api(prApi('pr-comment/preview', pr, repo) + '&build=' + res.buildId);
+        if (gen !== sessionGen) return;
         if (r.status === 401) return loggedOut(r);
         let answer = await r.json().catch(() => ({}));
-        if (!isOpen(pr, repo)) return;
+        if (gen !== sessionGen || !isOpen(pr, repo)) return;
         if (!r.ok) return refused(answer);
         sayStatus('');
         btn.disabled = false;
-        if (!await askToPost(btn, prPostQuestion(res, c), answer.text, !!c.url) || !isOpen(pr, repo)) return;
+        if (!await askToPost(btn, prPostQuestion(res, c), answer.text, !!c.url)
+            || gen !== sessionGen || !isOpen(pr, repo)) return;
         refocus = keepFocus(btn);
         btn.disabled = true;
         sayStatus(T('Posting the verdict to the PR…'), { busy: true });
         r = await api(prApi('pr-comment', pr, repo) + '&build=' + res.buildId + '&key=' + answer.key,
             { method: 'POST' });
+        if (gen !== sessionGen) return;
         if (r.status === 401) return loggedOut(r);
         answer = await r.json().catch(() => ({}));
-        if (!isOpen(pr, repo)) return;
+        if (gen !== sessionGen || !isOpen(pr, repo)) return;
         if (!r.ok) return refused(answer);
         prPostSeq.set(row, (prPostSeq.get(row) || 0) + 1);
         prPosts.set(row, answer);

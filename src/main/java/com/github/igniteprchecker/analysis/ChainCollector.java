@@ -841,20 +841,22 @@ public class ChainCollector {
             rerunFailures == null ? Map.of() : Map.copyOf(rerunFailures));
     }
 
+    static final int FAILED_TESTS_CAP = 2_000;
+
     private static Wave0Suite wave0SuiteOf(String suite, TcModel.Build dep, SuiteResult sr, ShrunkSuite sh,
         boolean subjectRunning) {
         String name = dep.buildType() != null && dep.buildType().name() != null ? dep.buildType().name() : suite;
+        Integer occFailed = dep.testOccurrences() != null && dep.testOccurrences().failed() != null
+            && dep.testOccurrences().failed() > 0 ? dep.testOccurrences().failed() : null;
+        Integer listFailed = sr != null && !sr.tests().isEmpty() && sr.tests().size() < FAILED_TESTS_CAP
+            ? Integer.valueOf(sr.tests().size()) : null;
+        Integer knownFailed = occFailed != null ? occFailed : listFailed;
         if (sr != null && sr.broken() != null)
             return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.BROKEN, null, null, sr.broken(), null);
-        if (sh != null) {
-            Integer failed = sr != null && !sr.tests().isEmpty() ? Integer.valueOf(sr.tests().size()) : null;
-            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.SHRUNK, null, failed, null, sh);
-        }
+        if (sh != null)
+            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.SHRUNK, null, knownFailed, null, sh);
         if (sr != null) {
-            Integer failed = sr.tests().isEmpty()
-                ? (dep.testOccurrences() != null ? dep.testOccurrences().failed() : null)
-                : Integer.valueOf(sr.tests().size());
-            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.FAILED_TESTS, null, failed,
+            return new Wave0Suite(suite, name, dep.id(), SuiteChange.Outcome.FAILED_TESTS, null, knownFailed,
                 sr.unstable(), null);
         }
         if (failedStatus(dep) && "finished".equalsIgnoreCase(dep.state())) {

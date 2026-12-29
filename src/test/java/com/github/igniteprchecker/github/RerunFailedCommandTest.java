@@ -730,6 +730,64 @@ class RerunFailedCommandTest {
         assertThat(visas.composeMarkdown(42, watchOnly)).contains("`/rerun-failed`", "retry 1 failed suite");
     }
 
+    @Test
+    void delayedIntermediateExplainAckNeverOverwritesPublishedRerunOutcomeOn422SuccessOrReload(@TempDir Path dir)
+        throws Exception {
+        // 1) Initial /rerun-failed queues build 201 while explain:1 ("1 of 1 suite queued") is deferred into outbox.
+        when(github.appComment(eq(42), eq("alice"), anyString()))
+            .thenThrow(new GithubClient.WriteDeferred("delay explain:1"));
+
+        commands.poll();
+        assertThat(commands.mentionFor("apache/ignite", 42, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state)
+            .isEqualTo(PrCommands.MentionDelivery.QUEUED);
+
+        // 2) On the next poll, while sendOutbox retries explain:1, updateEtas runs concurrently: suiteRun(201) -> 404,
+        //    rerun-result:1 publishes #500, and then explain:1 fails with HTTP 422!
+        when(github.recentIssueComments(anyString())).thenReturn(List.of());
+        when(tc.suiteRun(TOKEN, 201)).thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
+        java.util.concurrent.atomic.AtomicInteger explainTries = new java.util.concurrent.atomic.AtomicInteger();
+        when(github.appComment(eq(42), eq("alice"), anyString())).thenAnswer(inv -> {
+            String body = inv.getArgument(2);
+            if (body.contains("queued")) {
+                if (explainTries.incrementAndGet() == 1) {
+                    commands.updateEtas();
+                    throw HttpClientErrorException.create(HttpStatus.UNPROCESSABLE_ENTITY, "422", null, null, null);
+                }
+                return new GithubClient.PostedComment(501L, URL + 501);
+            }
+            return new GithubClient.PostedComment(500L, URL + 500);
+        });
+
+        commands.poll();
+
+        assertThat(commands.mentionFor("apache/ignite", 42, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED, URL + 500);
+
+        // 3) Even if an older explain:1 entry sits in outbox across snapshot reload or later succeeds as #501,
+        //    the outcome URL #500 stands untouched.
+        Path snap = dir.resolve("pr-commands.json");
+        commands.saveTo(snap);
+        tools.jackson.databind.node.ObjectNode root =
+            (tools.jackson.databind.node.ObjectNode)mapper.readTree(snap.toFile());
+        ((tools.jackson.databind.node.ArrayNode)root.withArray("outbox")).add(mapper.readTree(
+            "{\"key\":\"explain:1\",\"pr\":42,\"user\":\"alice\",\"commentId\":0,\"body\":\"@Alice 1 of 1 queued\","
+                + "\"since\":" + System.currentTimeMillis() + "}"));
+        mapper.writeValue(snap.toFile(), root);
+
+        PrCommands reloaded = commands();
+        reloaded.loadFrom(snap);
+        assertThat(reloaded.mentionFor("apache/ignite", 42, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED, URL + 500);
+
+        reloaded.poll();
+        assertThat(reloaded.mentionFor("apache/ignite", 42, "alice")).isPresent().get()
+            .extracting(PrCommands.MentionDelivery::state, PrCommands.MentionDelivery::url)
+            .containsExactly(PrCommands.MentionDelivery.PUBLISHED, URL + 500);
+    }
+
     private void existingVerdict(String owner) {
         when(github.commentUrl(42, 501L)).thenReturn(URL + 501);
         when(github.appComment(eq(42), eq(owner), contains("original verdict")))

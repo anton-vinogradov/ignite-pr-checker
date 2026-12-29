@@ -327,8 +327,8 @@ own tests, and what was not blamed on the PR.
   could not read the PR's runs. There the status line says all of this in words, and the **On TeamCity** row under
   the head lists the builds.
 - **Top summary** at the bottom of the verdict card splits into **What changed** and **Publication**, collapsing to one
-  column on screens up to 768 px or when a clean RunAll had no re-runs, blocker delta or blocker trend. **What changed** lists suite
-  re-runs within the same RunAll with links to the initial and latest TeamCity builds, verified test counts under
+  column on screens up to 768 px or when a clean RunAll had no re-runs, blocker delta or blocker trend. **What changed** lists the
+  latest suite runs counted in the verdict with links to the initial and latest TeamCity builds, verified test counts under
   **Details**, `partial run — fewer tests` for short `-Dtest` runs, an expandable breakdown of excluded failures, and
   the blocker delta and run trend against previous RunAll builds. **Publication** shows the PR comment status with a direct GitHub link,
   notes when the bot will update a delayed comment automatically, shows whether your own `@mention` comment was posted when you

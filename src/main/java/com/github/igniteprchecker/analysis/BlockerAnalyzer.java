@@ -1080,9 +1080,15 @@ public class BlockerAnalyzer {
             Integer occFailed = occ != null ? occ.failed() : null;
             boolean buildHadFailures = ChainCollector.failedStatus(latestBuild)
                 || occFailed != null && occFailed > 0;
-            boolean allFailuresConfirmedExcluded = collectedFailures != null && !collectedFailedIds.isEmpty()
-                && !anyUnverifiedInSuite && excludedIdsInLatest.containsAll(collectedFailedIds)
-                && (occFailed == null || collectedFailures.rawCount() >= occFailed);
+            boolean completeFailureList = collectedFailures != null
+                && (occFailed != null ? collectedFailures.rawCount() >= occFailed
+                    : collectedFailures.rawCount() < ChainCollector.FAILED_TESTS_CAP);
+            boolean allFailuresConfirmedExcluded = completeFailureList && !collectedFailedIds.isEmpty()
+                && !anyUnverifiedInSuite && excludedIdsInLatest.containsAll(collectedFailedIds);
+            Integer knownLatestFailed = occFailed != null && occFailed > 0 ? occFailed
+                : collectedFailures != null && collectedFailures.rawCount() > 0
+                    && collectedFailures.rawCount() < ChainCollector.FAILED_TESTS_CAP
+                    ? Integer.valueOf(collectedFailures.rawCount()) : null;
 
             SuiteChange.Outcome latestOutcome;
             String latestReason;
@@ -1090,37 +1096,33 @@ public class BlockerAnalyzer {
             if (b != null) {
                 latestOutcome = SuiteChange.Outcome.BROKEN;
                 latestReason = SuiteChange.safeCause(b, target);
-                latestFailed = occFailed != null && occFailed > 0 ? occFailed : null;
+                latestFailed = knownLatestFailed;
             }
             else if (sh != null) {
                 latestOutcome = SuiteChange.Outcome.SHRUNK;
                 latestReason = SuiteChange.shrunkText(sh, target);
-                latestFailed = blamedInLatest > 0 ? Integer.valueOf(blamedInLatest)
-                    : occFailed != null && occFailed > 0 ? occFailed : null;
+                latestFailed = knownLatestFailed;
             }
             else if (blamedInLatest > 0) {
                 latestOutcome = SuiteChange.Outcome.FAILED_TESTS;
                 latestReason = un != null ? SuiteChange.safeCause(un, target) : null;
-                latestFailed = Integer.valueOf(occFailed != null ? Math.max(occFailed, blamedInLatest) : blamedInLatest);
+                latestFailed = knownLatestFailed;
             }
             else if (un != null) {
-                boolean unstableConfirmed = collectedFailures != null && !anyUnverifiedInSuite
-                    && excludedIdsInLatest.containsAll(collectedFailedIds)
-                    && (occFailed == null || collectedFailures.rawCount() >= occFailed);
+                boolean unstableConfirmed = completeFailureList && !anyUnverifiedInSuite
+                    && excludedIdsInLatest.containsAll(collectedFailedIds);
                 if (!unstableConfirmed)
                     continue;
                 latestOutcome = SuiteChange.Outcome.UNSTABLE;
                 latestReason = SuiteChange.safeCause(un, target);
-                latestFailed = occFailed != null && occFailed > 0 ? occFailed
-                    : excludedInLatest > 0 ? Integer.valueOf(excludedInLatest) : null;
+                latestFailed = knownLatestFailed;
             }
             else if (buildHadFailures || excludedInLatest > 0) {
                 if (!allFailuresConfirmedExcluded)
                     continue;
                 latestOutcome = SuiteChange.Outcome.NO_BLOCKERS;
                 latestReason = null;
-                int countFailed = Math.max(occFailed == null ? 0 : occFailed, excludedInLatest);
-                latestFailed = countFailed > 0 ? Integer.valueOf(countFailed) : null;
+                latestFailed = knownLatestFailed;
             }
             else if ("SUCCESS".equals(latestBuild.status())) {
                 latestOutcome = SuiteChange.Outcome.PASSED;
