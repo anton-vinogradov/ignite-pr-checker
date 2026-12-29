@@ -322,9 +322,20 @@ own tests, and what was not blamed on the PR.
   that is not known: unknown history is not treated as zero. A skipped step is dashed and says why, such as
   `off for this run`. The last step of a final verdict says how it stands: `no blockers`, `1 blocker`,
   `started failing` or `not proven clean`. A step that has builds of the PR on TeamCity now opens them: see
-  [Iterating on a fix](#iterating-on-a-fix). There are no steps for a merged PR, a client's PR, or while the page
+  [Iterating on a fix](#iterating-on-a-fix). **Hide steps** folds the steps while you read, and **Show steps** brings
+  them back. There are no steps for a merged PR, a client's PR, or while the page
   could not read the PR's runs. There the status line says all of this in words, and the **On TeamCity** row under
   the head lists the builds.
+- **Top summary** at the bottom of the verdict card splits into **What changed** and **Publication**, collapsing to one
+  column on screens up to 768 px or when a clean RunAll had no re-runs, blocker delta or blocker trend. **What changed** lists the
+  latest suite runs counted in the verdict with links to the initial and latest TeamCity builds, verified test counts under
+  **Details**, `partial run — fewer tests` for short `-Dtest` runs, an expandable breakdown of excluded failures, and
+  the blocker delta and run trend against previous RunAll builds. **Publication** shows the PR comment status with a direct GitHub link,
+  notes when the bot will update a delayed comment automatically, shows whether your own `@mention` comment was posted when you
+  triggered a PR command, flags an already-posted clean comment or visa as `posted, verdict changed` if `not in any suite`
+  test classes are confirmed later on the same commit, and folds `JIRA · No visa` until clicked when the PR title names
+  no ticket. Guests see a single-column `Read-only` report without action buttons or `@mention` state. In a `mixed` run,
+  suites whose verified TeamCity build ran on another commit carry a 7-character short SHA badge next to the suite.
 - **Which run.** The checker analyses the PR's newest finished RunAll that was not cancelled; without one, the newest
   cancelled one; without that, the one still running. The finished suites of a running chain are real results, so a
   PR's first RunAll shows failures hours before it ends. While a newer RunAll goes, its finished suites are folded

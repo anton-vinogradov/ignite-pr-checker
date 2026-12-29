@@ -1697,7 +1697,8 @@ public class StandingVisas implements SnapshotCache {
                         return CommentPost.of(CommentPost.NO_BOT);
 
                     String url = github.commentUrl(pr, found.commentId());
-                    keepRunComment(buildId, new RunComment(null, pr, found.commentId(), url, found.fromPage(), key));
+                    keepRunComment(buildId, new RunComment(null, pr, found.commentId(), url, found.fromPage(), key,
+                        leadingMention(body)));
 
                     return new CommentPost(CommentPost.EDITED, url, 0);
                 }
@@ -1707,11 +1708,13 @@ public class StandingVisas implements SnapshotCache {
                 }
             }
 
-            GithubClient.PostedComment posted = github.appComment(pr, user, "@" + login + " " + body);
-            if (posted == null)
+            String fullBody = "@" + login + " " + body;
+            GithubClient.PostedComment posted = github.appComment(pr, user, fullBody);
+            if (posted == null || posted.id() <= 0)
                 return CommentPost.of(CommentPost.NO_BOT);
 
-            keepRunComment(buildId, new RunComment(null, pr, posted.id(), posted.htmlUrl(), null, key));
+            keepRunComment(buildId, new RunComment(null, pr, posted.id(), posted.htmlUrl(), null, key,
+                leadingMention(fullBody)));
             keptAsVerdictOf(found != null && found.owner() != null ? found.owner() : starter, pr, buildId, posted.id());
 
             return new CommentPost(CommentPost.POSTED, posted.htmlUrl(), 0);
@@ -1727,6 +1730,11 @@ public class StandingVisas implements SnapshotCache {
         Owed owed = e == null ? null : e.handled().owed().get(pr);
 
         return owed != null && owed.buildId() == buildId && owed.comment() && e.options().ghComment();
+    }
+
+    /** Whether any enrolled user's settled verdict comment for {@code buildId} on {@code pr} is still owed. */
+    public boolean anyVerdictCommentDue(int pr, long buildId) {
+        return automation && github.writes() && enrolled.keySet().stream().anyMatch(u -> verdictCommentDue(u, pr, buildId));
     }
 
     /**
@@ -2288,7 +2296,7 @@ public class StandingVisas implements SnapshotCache {
 
             long build = found == null ? buildId : found.buildId();
             keepRunComment(build, new RunComment(repo, pr, commentId, url, found == null ? null : found.fromPage(),
-                verdictKey(res)));
+                verdictKey(res), leadingMention(text)));
             if (repo == null)
                 keptAsVerdictOf(found != null && found.owner() != null ? found.owner() : starter, pr, build,
                     commentId);
@@ -2349,10 +2357,13 @@ public class StandingVisas implements SnapshotCache {
             GithubClient.PostedComment c = pressed != null && edited(repo, pr, user, pressed.commentId(), body)
                 ? new GithubClient.PostedComment(pressed.commentId(), pressed.url())
                 : github.appComment(repo, pr, user, body);
-            if (c != null)
-                keepRunComment(buildId, new RunComment(repo, pr, c.id(), c.htmlUrl(), fromPage, verdictKey(res)));
+            if (c != null && c.id() > 0) {
+                keepRunComment(buildId, new RunComment(repo, pr, c.id(), c.htmlUrl(), fromPage, verdictKey(res),
+                    leadingMention(body)));
+                return c;
+            }
 
-            return c;
+            return null;
         }
     }
 
@@ -3800,7 +3811,13 @@ public class StandingVisas implements SnapshotCache {
             String.join(";", Caveats.keyOf(r)));
         // Existing master comments and visas already store this key without a branch.
         String branch = Caveats.comparisonBranch(r);
-        return TcClient.isMaster(branch) ? key : key + "\ntarget=" + branch;
+        if (!TcClient.isMaster(branch))
+            key += "\ntarget=" + branch;
+        List<String> nonSuited = r.nonSuitedClasses();
+        if (!nonSuited.isEmpty())
+            key += "\nnonSuited=" + nonSuited.stream().sorted().distinct()
+                .collect(java.util.stream.Collectors.joining(","));
+        return key;
     }
 
     /**
@@ -4012,7 +4029,7 @@ public class StandingVisas implements SnapshotCache {
                     if (github.appEdit(pr, who, commentId, md)) {
                         e.handled().ghThreads().put(pr, GhThread.posted(buildId, commentId, unmarked));
                         keepRunComment(buildId, new RunComment(null, pr, commentId, github.commentUrl(pr, commentId),
-                            null, verdict));
+                            null, verdict, leadingMention(md)));
                         log.info("standing GitHub comment updated for PR {} (build {})", pr, buildId);
 
                         return true;
@@ -4032,7 +4049,8 @@ public class StandingVisas implements SnapshotCache {
                 return false;
 
             e.handled().ghThreads().put(pr, GhThread.posted(buildId, posted.id(), unmarkedAfter(e, pr, t, buildId)));
-            keepRunComment(buildId, new RunComment(null, pr, posted.id(), posted.htmlUrl(), null, verdict));
+            keepRunComment(buildId, new RunComment(null, pr, posted.id(), posted.htmlUrl(), null, verdict,
+                leadingMention(md)));
             log.info("standing GitHub comment posted for PR {} (build {}) -> {}", pr, buildId, posted.htmlUrl());
 
             return true;
@@ -4620,7 +4638,31 @@ public class StandingVisas implements SnapshotCache {
      * the comment says ({@link #verdictKey}), for the PR page to tell whether it changed after ({@link
      * #commentCurrent}); null for a comment v1.52.0 or before kept.
      */
-    private record RunComment(String repo, int pr, long commentId, String url, Boolean fromPage, String verdict) {
+    public boolean runCommentMentions(String repo, int pr, long buildId, String username) {
+        String login = repo == null ? provenGhLogin(username) : ghLoginOf(username);
+        if (login == null)
+            return false;
+        RunComment rc = runComment(repo, pr, buildId);
+        return rc != null && rc.mentionedLogin() != null && rc.mentionedLogin().equalsIgnoreCase(login);
+    }
+
+    private static String leadingMention(String md) {
+        if (md == null || !md.startsWith("@"))
+            return null;
+        int end = 1;
+        while (end < md.length() && !Character.isWhitespace(md.charAt(end)))
+            end++;
+        if (end <= 1)
+            return null;
+        String candidate = md.substring(1, end);
+        return candidate.matches("[A-Za-z0-9-]+") ? candidate : null;
+    }
+
+    private record RunComment(String repo, int pr, long commentId, String url, Boolean fromPage, String verdict,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String mentionedLogin) {
+        RunComment(String repo, int pr, long commentId, String url, Boolean fromPage, String verdict) {
+            this(repo, pr, commentId, url, fromPage, verdict, null);
+        }
     }
 
     /**

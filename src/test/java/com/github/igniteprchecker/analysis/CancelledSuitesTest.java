@@ -98,7 +98,7 @@ class CancelledSuitesTest {
         try {
             List<TcModel.Build> runs = client(server).finishedBuildsSince(TOK, PR, CHAIN_QUEUED);
 
-            assertThat(fields).singleElement().asString().contains("testOccurrences(count)");
+            assertThat(fields).singleElement().asString().contains("testOccurrences(count,passed,failed,ignored)");
             assertThat(runs).extracting(b -> b.testOccurrences().count()).containsExactly(30);
         }
         finally {

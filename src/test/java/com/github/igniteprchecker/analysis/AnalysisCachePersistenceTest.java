@@ -261,6 +261,64 @@ class AnalysisCachePersistenceTest {
     }
 
     @Test
+    void deploy47TextsOneSnapshotDropsStaleOpenPrResultWhilePreservingCarriedOverSelectedBaseAndDelta(
+        @TempDir Path dir) throws Exception {
+        Path analysisFile = dir.resolve("analysis.json");
+        Path publicFile = dir.resolve("public-verdicts.json");
+        Path deltaFile = dir.resolve("delta.json");
+        String sha = "a".repeat(40);
+        AnalysisProperties cfg = new AnalysisProperties(null, "IgniteTests24Java8_RunAll", null, null, 15, null, null);
+
+        PublicVerdicts pubBefore = new PublicVerdicts(mapper,
+            new com.github.igniteprchecker.config.TeamcityProperties("https://ci2.ignite.apache.org/"),
+            new com.github.igniteprchecker.config.GithubProperties(null, null, null),
+            com.github.igniteprchecker.github.ThinClients.defaults(), cfg, null);
+
+        AnalysisCache before = new AnalysisCache(cfg, mapper, pubBefore);
+        // Simulate a deploy.47 cached result: ShrunkSuite(1 of 120, fromInitialRun=false) and no suiteChanges,
+        // with a manually chosen post-finish baseline (baselineAt > finishedAt -> selectedBase = true).
+        AnalysisResult staleDeploy47 = new AnalysisResult(42, 100L, "pull/42/head", System.currentTimeMillis(),
+            List.of(), List.of(), List.of(), List.of(),
+            List.of(new com.github.igniteprchecker.analysis.model.ShrunkSuite("IgniteTests24Java8_Queries1",
+                "Queries 1", 9592099L, 1, 120, 99, false)),
+            10, 0, false, 0, false, 0, 1_700_000_000L, 1_700_000_100L, 1_700_001_000L, 1_700_001_000L,
+            List.of(), List.of(), List.of(), 0, sha, 0, List.of(), List.of())
+            .withBaseline("master", List.of(), java.util.Set.of(), 1_700_005_000L, 9999L, "h1");
+        before.putResult(100L, staleDeploy47);
+        pubBefore.saveTo(publicFile);
+        before.saveTo(analysisFile);
+
+        ObjectNode oldRoot = (ObjectNode)mapper.readTree(analysisFile.toFile());
+        oldRoot.put("texts", 1);
+        mapper.writeValue(analysisFile.toFile(), oldRoot);
+
+        RunDeltaStore deltasBefore = new RunDeltaStore(mapper);
+        deltasBefore.onResult(42, 100L, staleDeploy47.blockers(), 0);
+        deltasBefore.saveTo(deltaFile);
+
+        // Restart under TEXTS = 2:
+        PublicVerdicts pubAfter = new PublicVerdicts(mapper,
+            new com.github.igniteprchecker.config.TeamcityProperties("https://ci2.ignite.apache.org/"),
+            new com.github.igniteprchecker.config.GithubProperties(null, null, null),
+            com.github.igniteprchecker.github.ThinClients.defaults(), cfg, null);
+        pubAfter.loadFrom(publicFile);
+
+        AnalysisCache after = new AnalysisCache(cfg, mapper, pubAfter);
+        after.loadFrom(analysisFile);
+
+        RunDeltaStore deltasAfter = new RunDeltaStore(mapper);
+        deltasAfter.loadFrom(deltaFile);
+
+        assertThat(after.peekResult(100L)).as("stale deploy.47 result is dropped for open PRs").isEmpty();
+        assertThat(after.carriedOver()).as("kept in carriedOver for PRs merged right before deploy")
+            .extracting(AnalysisResult::buildId).containsExactly(100L);
+        assertThat(after.chosenBaseline(42, 100L, "master"))
+            .as("manual baseline selection in PublicVerdicts survives")
+            .isPresent().get().extracting(com.github.igniteprchecker.tc.TcClient.BaseRun::id).isEqualTo(9999L);
+        assertThat(deltasAfter.history(42)).as("TestVerdict.RULES unchanged so delta history survives").hasSize(1);
+    }
+
+    @Test
     void ttlCacheExportDropsExpiredAndImportRevives() throws Exception {
         TtlCache<Long, String> cache = new TtlCache<>(60);
         cache.put(1L, "fresh");

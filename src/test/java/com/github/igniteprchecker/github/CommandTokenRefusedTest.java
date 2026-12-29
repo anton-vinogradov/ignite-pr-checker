@@ -64,6 +64,8 @@ class CommandTokenRefusedTest {
         standing.change("nsamelchev", "expired-tc", null, null,
             new StandingVisas.OptionChange(false, true, false, false, null));
         standing.linkGhLogin("nsamelchev", "expired-tc", GhUsers.of("NSAmelchev"));
+        when(github.appComment(anyInt(), any(), anyString()))
+            .thenReturn(new GithubClient.PostedComment(500L, "https://github.com/apache/ignite/pull/" + PR + "#issuecomment-500"));
         when(tc.cancelOwnRunAllChains(eq("expired-tc"), eq(PR), anyString())).thenThrow(
             new TcResponseException(HttpClientErrorException.create(HttpStatus.UNAUTHORIZED, "Unauthorized",
                 HttpHeaders.EMPTY, new byte[0], null)));

@@ -9,6 +9,7 @@ import com.github.igniteprchecker.analysis.model.FailedSuites;
 import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
+import com.github.igniteprchecker.analysis.model.SuiteChange;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.Doubt;
 import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
@@ -870,7 +871,8 @@ public class BlockerAnalyzer {
             .map(s -> isBuildExitFailure(s) ? s.withCodeError() : s).toList();
 
         return new Judged(judged.blockers(), judged.watch(), judged.filtered(), judged.unverified(), marked,
-            judged.unstable(), judged.cancelled(), judged.shrunk(), judged.read(), judged.failedLookups());
+            judged.unstable(), judged.cancelled(), judged.shrunk(), judged.suiteChanges(), judged.read(),
+            judged.failedLookups());
     }
 
     private static boolean isBuildExitFailure(BrokenSuite s) {
@@ -943,6 +945,8 @@ public class BlockerAnalyzer {
      */
     private Judged judgeChain(String token, ChainCollector.Chain chain, Subject subject, SuiteRuns suites,
         ExecutorService taskPool, AtomicInteger done) {
+        ConcurrentMap<Long, TcModel.Build> observedBuilds = new ConcurrentHashMap<>(chain.wave0().rerunBuilds());
+        suites = suites.observing(observedBuilds);
         chain.newerRuns().forEach(subject.read()::note);
         FailedLookups failedLookups = new FailedLookups();
         List<Callable<Classified>> tasks = chain.failedTests().stream()
@@ -1008,8 +1012,145 @@ public class BlockerAnalyzer {
         if (subject.read().missingRevision(broken) && (chain.revision() != null || !chain.wave0().testCounts().isEmpty()))
             failedLookups.add("suite revision", new IllegalStateException("TeamCity did not identify the tested commit"));
 
+        List<SuiteChange> suiteChanges = buildSuiteChanges(chain, subject, observedBuilds, blockers, watch, filtered,
+            unverified, broken, stillUnstable, cancelled, shrunk);
+
         return new Judged(blockers, watch, filtered, unverified, broken, stillUnstable, cancelled, shrunk,
-            subject.read(), failedLookups);
+            suiteChanges, subject.read(), failedLookups);
+    }
+
+    private static List<SuiteChange> buildSuiteChanges(ChainCollector.Chain chain, Subject subject,
+        Map<Long, TcModel.Build> observedBuilds, List<TestVerdict> blockers, List<TestVerdict> watch,
+        List<TestVerdict> filtered, List<TestVerdict> unverified, List<BrokenSuite> broken,
+        List<BrokenSuite> stillUnstable, List<CancelledSuite> cancelled, List<ShrunkSuite> shrunk) {
+        Map<String, ChainCollector.Wave0Suite> wave0 = chain.wave0().initialSuites();
+        if (wave0.isEmpty())
+            return List.of();
+
+        Map<String, Long> reruns = subject.read().suiteReruns(chain);
+        if (reruns.isEmpty())
+            return List.of();
+
+        String target = subject.targetBranch();
+        List<SuiteChange> out = new ArrayList<>();
+        for (Map.Entry<String, Long> en : reruns.entrySet()) {
+            String suite = en.getKey();
+            long latestId = en.getValue();
+            ChainCollector.Wave0Suite w0 = wave0.get(suite);
+            if (w0 == null || w0.outcome() == null || latestId <= w0.buildId())
+                continue;
+            if (cancelled.stream().anyMatch(c -> suite.equals(c.suite()) && c.suiteBuildId() >= w0.buildId()))
+                continue;
+
+            TcModel.Build latestBuild = observedBuilds.get(latestId);
+            if (latestBuild == null || latestBuild.canceledInfo() != null)
+                continue;
+            if (!"finished".equalsIgnoreCase(latestBuild.state()))
+                continue;
+            if (!"SUCCESS".equals(latestBuild.status()) && !ChainCollector.failedStatus(latestBuild))
+                continue;
+
+            BrokenSuite b = broken.stream().filter(x -> suite.equals(x.suite()) && x.suiteBuildId() == latestId)
+                .findFirst().orElse(null);
+            ShrunkSuite sh = shrunk.stream().filter(x -> suite.equals(x.suite()) && x.suiteBuildId() == latestId)
+                .findFirst().orElse(null);
+            BrokenSuite un = stillUnstable.stream().filter(x -> suite.equals(x.suite()) && x.suiteBuildId() == latestId)
+                .findFirst().orElse(null);
+            ChainCollector.RerunFailures collectedFailures = chain.wave0().rerunFailures().get(latestId);
+            Set<Long> collectedFailedIds = collectedFailures == null ? null : collectedFailures.testIds();
+            int blamedInLatest = (int)Stream.of(blockers, watch, unverified).flatMap(List::stream)
+                .filter(v -> suite.equals(v.suite()) && (v.suiteBuildId() == latestId
+                    || collectedFailedIds != null && collectedFailedIds.contains(v.testId())))
+                .count();
+            Set<Long> excludedIdsInLatest = filtered.stream()
+                .filter(v -> suite.equals(v.suite()) && v.suiteBuildId() == latestId)
+                .map(TestVerdict::testId)
+                .collect(Collectors.toSet());
+            int excludedInLatest = excludedIdsInLatest.size();
+            boolean anyUnverifiedInSuite = unverified.stream().anyMatch(v -> suite.equals(v.suite()));
+
+            TcModel.TestOccurrences occ = latestBuild.testOccurrences();
+            boolean hasOccCounts = occ != null && (occ.count() > 0 || occ.passed() != null
+                || occ.failed() != null || occ.ignored() != null);
+            Integer latestTotal = hasOccCounts ? Integer.valueOf(occ.count())
+                : b != null && b.tests() > 0 ? Integer.valueOf(b.tests())
+                : sh != null ? Integer.valueOf(sh.tests()) : null;
+            Integer latestPassed = occ != null ? occ.passed() : null;
+            Integer latestIgnored = occ != null ? occ.ignored() : null;
+            Integer occFailed = occ != null ? occ.failed() : null;
+            boolean buildHadFailures = ChainCollector.failedStatus(latestBuild)
+                || occFailed != null && occFailed > 0;
+            boolean completeFailureList = collectedFailures != null
+                && (occFailed != null ? collectedFailures.rawCount() >= occFailed
+                    : collectedFailures.rawCount() < ChainCollector.FAILED_TESTS_CAP);
+            boolean allFailuresConfirmedExcluded = completeFailureList && !collectedFailedIds.isEmpty()
+                && !anyUnverifiedInSuite && excludedIdsInLatest.containsAll(collectedFailedIds);
+            Integer knownLatestFailed = occFailed != null && occFailed > 0 ? occFailed
+                : collectedFailures != null && collectedFailures.rawCount() > 0
+                    && collectedFailures.rawCount() < ChainCollector.FAILED_TESTS_CAP
+                    ? Integer.valueOf(collectedFailures.rawCount()) : null;
+
+            SuiteChange.Outcome latestOutcome;
+            String latestReason;
+            Integer latestFailed;
+            if (b != null) {
+                latestOutcome = SuiteChange.Outcome.BROKEN;
+                latestReason = SuiteChange.safeCause(b, target);
+                latestFailed = knownLatestFailed;
+            }
+            else if (sh != null) {
+                latestOutcome = SuiteChange.Outcome.SHRUNK;
+                latestReason = SuiteChange.shrunkText(sh, target);
+                latestFailed = knownLatestFailed;
+            }
+            else if (blamedInLatest > 0) {
+                latestOutcome = SuiteChange.Outcome.FAILED_TESTS;
+                latestReason = un != null ? SuiteChange.safeCause(un, target) : null;
+                latestFailed = knownLatestFailed;
+            }
+            else if (un != null) {
+                boolean unstableConfirmed = completeFailureList && !anyUnverifiedInSuite
+                    && excludedIdsInLatest.containsAll(collectedFailedIds);
+                if (!unstableConfirmed)
+                    continue;
+                latestOutcome = SuiteChange.Outcome.UNSTABLE;
+                latestReason = SuiteChange.safeCause(un, target);
+                latestFailed = knownLatestFailed;
+            }
+            else if (buildHadFailures || excludedInLatest > 0) {
+                if (!allFailuresConfirmedExcluded)
+                    continue;
+                latestOutcome = SuiteChange.Outcome.NO_BLOCKERS;
+                latestReason = null;
+                latestFailed = knownLatestFailed;
+            }
+            else if ("SUCCESS".equals(latestBuild.status())) {
+                latestOutcome = SuiteChange.Outcome.PASSED;
+                latestReason = null;
+                latestFailed = null;
+            }
+            else
+                continue;
+
+            String initialReason = w0.outcome() == SuiteChange.Outcome.BROKEN && w0.broken() != null
+                ? SuiteChange.safeCause(w0.broken(), target)
+                : w0.outcome() == SuiteChange.Outcome.SHRUNK && w0.shrunk() != null
+                ? SuiteChange.shrunkText(w0.shrunk(), target)
+                : w0.outcome() == SuiteChange.Outcome.FAILED_TESTS && w0.broken() != null
+                ? SuiteChange.safeCause(w0.broken(), target)
+                : w0.reason();
+            String latestRev = latestBuild != null ? ChainCollector.revisionOf(latestBuild)
+                : subject.read().revisionOfBuild(suite, latestId);
+
+            out.add(new SuiteChange(suite, w0.suiteName(), w0.buildId(), w0.outcome(), initialReason, w0.failedTests(),
+                latestId, latestOutcome, latestReason, latestTotal, latestPassed, latestIgnored, latestFailed,
+                PublicVerdicts.revision(latestRev)));
+        }
+
+        out.sort(Comparator.comparing(SuiteChange::suiteName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER))
+            .thenComparing(SuiteChange::suite, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparingLong(SuiteChange::latestBuildId));
+        return List.copyOf(out);
     }
 
     private static final Pattern SETUP_FAILURE = Pattern.compile(
@@ -1133,10 +1274,14 @@ public class BlockerAnalyzer {
             if (run.id() <= chain.wave0().buildIds().getOrDefault(suite, Long.MAX_VALUE)
                 || broken.stream().anyMatch(b -> suite.equals(b.suite()) && b.suiteBuildId() == run.id()))
                 return;
-            int baseline = chain.baselineCounts().getOrDefault(suite, chain.wave0().testCounts().getOrDefault(suite, 0));
+            boolean fromInitialRun = !chain.baselineCounts().containsKey(suite);
+            int baseline = fromInitialRun ? chain.wave0().testCounts().getOrDefault(suite, 0)
+                : chain.baselineCounts().get(suite);
             int tests = run.testOccurrences() == null ? 0 : run.testOccurrences().count();
-            if (!ChainCollector.isFullRun(tests, baseline))
-                shortReruns.add(ChainCollector.shrunk(suite, ChainCollector.runRef(run).suiteName(), run.id(), tests, baseline));
+            if (!ChainCollector.isFullRun(tests, baseline)) {
+                shortReruns.add(ChainCollector.shrunk(suite, ChainCollector.runRef(run).suiteName(), run.id(), tests,
+                    baseline, fromInitialRun));
+            }
         });
     }
 
@@ -1415,8 +1560,10 @@ public class BlockerAnalyzer {
                 if (last.isPresent() && last.get().id() > s.suiteBuildId() && last.get().testOccurrences() != null) {
                     read.note(s.suite(), s.suiteName(), last.get());
                     int count = last.get().testOccurrences().count();
-                    if (!ChainCollector.isFullRun(count, s.baseline()))
-                        out.add(ChainCollector.shrunk(s.suite(), s.suiteName(), last.get().id(), count, s.baseline()));
+                    if (!ChainCollector.isFullRun(count, s.baseline())) {
+                        out.add(ChainCollector.shrunk(s.suite(), s.suiteName(), last.get().id(), count, s.baseline(),
+                            s.fromInitialRun()));
+                    }
                     continue;
                 }
             }
@@ -2011,6 +2158,75 @@ public class BlockerAnalyzer {
             return new SuiteRuns(suite -> Optional.ofNullable(finished.get(suite)).or(() -> latest.apply(suite)),
                 finishedSince);
         }
+
+        SuiteRuns observing(ConcurrentMap<Long, TcModel.Build> sink) {
+            return new SuiteRuns(
+                suite -> {
+                    Optional<TcModel.Build> b = latest.apply(suite);
+                    b.ifPresent(x -> sink.merge(x.id(), x, BlockerAnalyzer::mergeObservedBuild));
+                    return b;
+                },
+                since -> {
+                    List<TcModel.Build> list = finishedSince.apply(since);
+                    if (list != null) {
+                        for (TcModel.Build b : list) {
+                            if (b != null)
+                                sink.merge(b.id(), b, BlockerAnalyzer::mergeObservedBuild);
+                        }
+                    }
+                    return list;
+                });
+        }
+    }
+
+    private static TcModel.Build mergeObservedBuild(TcModel.Build a, TcModel.Build b) {
+        if (a == null)
+            return b;
+        if (b == null)
+            return a;
+        String status = a.status() != null ? a.status() : b.status();
+        String state = "finished".equalsIgnoreCase(a.state()) ? a.state() : b.state() != null ? b.state() : a.state();
+        TcModel.BuildType bt = a.buildType() != null && a.buildType().name() != null ? a.buildType()
+            : b.buildType() != null ? b.buildType() : a.buildType();
+        TcModel.Revisions rev = a.revisions() != null && a.revisions().revision() != null
+            && !a.revisions().revision().isEmpty() ? a.revisions()
+            : b.revisions() != null ? b.revisions() : a.revisions();
+        return new TcModel.Build(
+            a.id(),
+            status,
+            state,
+            a.branchName() != null ? a.branchName() : b.branchName(),
+            a.buildTypeId() != null ? a.buildTypeId() : b.buildTypeId(),
+            a.webUrl() != null ? a.webUrl() : b.webUrl(),
+            a.queuedDate() != null ? a.queuedDate() : b.queuedDate(),
+            a.startDate() != null ? a.startDate() : b.startDate(),
+            a.finishDate() != null ? a.finishDate() : b.finishDate(),
+            a.startEstimate() != null ? a.startEstimate() : b.startEstimate(),
+            a.finishEstimate() != null ? a.finishEstimate() : b.finishEstimate(),
+            bt,
+            a.triggered() != null ? a.triggered() : b.triggered(),
+            a.snapshotDependencies() != null ? a.snapshotDependencies() : b.snapshotDependencies(),
+            a.runningInfo() != null ? a.runningInfo() : b.runningInfo(),
+            a.problemOccurrences() != null ? a.problemOccurrences() : b.problemOccurrences(),
+            rev,
+            mergeTestOccurrences(a.testOccurrences(), b.testOccurrences()),
+            a.canceledInfo() != null ? a.canceledInfo() : b.canceledInfo(),
+            a.comment() != null ? a.comment() : b.comment()
+        );
+    }
+
+    private static TcModel.TestOccurrences mergeTestOccurrences(TcModel.TestOccurrences a, TcModel.TestOccurrences b) {
+        if (a == null)
+            return b;
+        if (b == null)
+            return a;
+        return new TcModel.TestOccurrences(
+            Math.max(a.count(), b.count()),
+            a.testOccurrence() != null && !a.testOccurrence().isEmpty() ? a.testOccurrence() : b.testOccurrence(),
+            a.failed() != null ? a.failed() : b.failed(),
+            a.passed() != null ? a.passed() : b.passed(),
+            a.ignored() != null ? a.ignored() : b.ignored()
+        );
     }
 
     /**
@@ -2019,7 +2235,8 @@ public class BlockerAnalyzer {
      */
     private record Judged(List<TestVerdict> blockers, List<TestVerdict> watch, List<TestVerdict> filtered,
         List<TestVerdict> unverified, List<BrokenSuite> broken, List<BrokenSuite> unstable,
-        List<CancelledSuite> cancelled, List<ShrunkSuite> shrunk, RunsRead read, FailedLookups failedLookups) {
+        List<CancelledSuite> cancelled, List<ShrunkSuite> shrunk, List<SuiteChange> suiteChanges, RunsRead read,
+        FailedLookups failedLookups) {
         /** The verdict of {@code chain} as computed at {@code now}, epoch ms, of the chain's {@code revision}. */
         AnalysisResult result(int prNumber, ChainCollector.Chain chain, long now, long watermarkAt,
             long incompleteSince, String revision, long mergedAt, List<RunRef> runsAtMerge) {
@@ -2029,7 +2246,8 @@ public class BlockerAnalyzer {
                 broken, shrunk, chain.suitesRan(), chain.suitesReused(), chain.interrupted() && !cancelled.isEmpty(),
                 cancelled.size(), chain.live(), chain.liveBuildId(), chain.queuedAt(), chain.startedAt(),
                 chain.finishedAt(), watermarkAt, unstable, cancelled, unverified, incompleteSince, revision, mergedAt,
-                read.otherThan(revision), runsAtMerge);
+                read.otherThan(revision), runsAtMerge)
+                .withSuiteChanges(suiteChanges);
         }
     }
 
@@ -2163,6 +2381,14 @@ public class BlockerAnalyzer {
             }
 
             return bySuite;
+        }
+
+        String revisionOfBuild(String suite, long buildId) {
+            for (RunRef r : seen) {
+                if (r.buildId() == buildId && Objects.equals(suite, r.suite()) && r.revision() != null)
+                    return r.revision();
+            }
+            return null;
         }
     }
 

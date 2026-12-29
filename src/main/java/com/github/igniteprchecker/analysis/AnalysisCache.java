@@ -35,12 +35,12 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class AnalysisCache implements SnapshotCache {
     /**
-     * Which wording the cached results' reasons and caveats carry. Bump it when the words change and the rules do
-     * not: the snapshot's results are then dropped and recomputed, while {@link TestVerdict#RULES} stays, so the
-     * history of blocker deltas, which a rules bump would drop, lives on. A merged PR keeps its verdict as it stood,
-     * earlier wording included: see {@link #carriedOver()}.
+     * Which wording the cached results' reasons and caveats carry. Bump it when the words or derived summary fields of
+     * open-PR results change and the classification rules do not: the snapshot's results are then dropped and
+     * recomputed, while {@link TestVerdict#RULES} stays, so the history of blocker deltas, which a rules bump would
+     * drop, lives on. A merged PR keeps its verdict as it stood, earlier wording included: see {@link #carriedOver()}.
      */
-    static final int TEXTS = 1;
+    static final int TEXTS = 2;
 
     private final TtlCache<HistoryKey, RunHistory> history;
     private final TtlCache<HistoryKey, RunHistory> prBranchHistory;

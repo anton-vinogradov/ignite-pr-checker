@@ -32,9 +32,10 @@ final class BuildFacts {
     /**
      * The version of the fields chains and suite runs are fetched with. Raised when a release asks TeamCity for more of
      * them: the ones kept by an earlier release lack those fields and are fetched again. Version 1 added the commit of
-     * each suite run; version 2 added problems and cancellation details on the top-level chain build.
+     * each suite run; version 2 added problems and cancellation details on the top-level chain build; version 3 added
+     * build state and detailed test counts on branch suite runs.
      */
-    static final int RUN_FIELDS = 2;
+    static final int RUN_FIELDS = 3;
 
     private final TtlCache<Long, List<TcModel.TestOccurrence>> failedTests = new TtlCache<>(TTL_MS);
 
@@ -153,7 +154,21 @@ final class BuildFacts {
 
         /** The suite's newest finished run on this branch, null when there is none. */
         TcModel.Build latestRun(String suite, Supplier<Optional<TcModel.Build>> loader) {
-            return lookup(latestRuns, new SuiteKey(pr, suite), suite, () -> loader.get().orElse(null));
+            Check c = check();
+            SuiteKey key = new SuiteKey(pr, suite);
+            Optional<Checked<TcModel.Build>> earlier = latestRuns.peek(key);
+            if (earlier.isPresent() && c.unmoved(suite, earlier.get().checkedAt())
+                && (earlier.get().value() == null || earlier.get().value().state() != null)) {
+                if (earlier.get().checkedAt() < watermarkAt)
+                    latestRuns.replace(key, new Checked<>(earlier.get().value(), watermarkAt));
+
+                return earlier.get().value();
+            }
+
+            TcModel.Build value = loader.get().orElse(null);
+            latestRuns.put(key, new Checked<>(value, watermarkAt));
+
+            return value;
         }
 
         /** The branch's finished builds since {@code since}, reused while no build finished on the branch. */
@@ -161,7 +176,9 @@ final class BuildFacts {
             Check c = check();
             SinceKey key = new SinceKey(pr, since == null ? "" : since);
             Optional<Checked<List<TcModel.Build>>> earlier = finishedBuilds.peek(key);
-            if (earlier.isPresent() && c.nothingMoved(earlier.get().checkedAt())) {
+            if (earlier.isPresent() && c.nothingMoved(earlier.get().checkedAt())
+                && earlier.get().value() != null
+                && earlier.get().value().stream().allMatch(b -> b != null && b.state() != null)) {
                 if (earlier.get().checkedAt() < watermarkAt)
                     finishedBuilds.replace(key, new Checked<>(earlier.get().value(), watermarkAt));
 

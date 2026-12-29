@@ -290,15 +290,34 @@ public class GithubClient implements SnapshotCache {
 
     /** The same in a PR of {@code repo}, such as the Python thin client's. */
     public PostedComment appComment(String repo, int pr, String user, String body) {
-        java.util.Map<?, ?> c = appWrite("prComment", writeKey(repo, pr), user, () -> http.post()
-            .uri(URI.create(props.apiUrl() + "/repos/" + repo + "/issues/" + pr + "/comments"))
-            .header("Authorization", "Bearer " + props.token())
-            .header("Accept", "application/vnd.github+json")
-            .body(java.util.Map.of("body", body))
-            .retrieve().body(java.util.Map.class));
+        return appWrite("prComment", writeKey(repo, pr), user, () -> {
+            java.util.Map<?, ?> c = http.post()
+                .uri(URI.create(props.apiUrl() + "/repos/" + repo + "/issues/" + pr + "/comments"))
+                .header("Authorization", "Bearer " + props.token())
+                .header("Accept", "application/vnd.github+json")
+                .body(java.util.Map.of("body", body))
+                .retrieve().body(java.util.Map.class);
 
-        return c == null ? null
-            : new PostedComment(((Number)c.get("id")).longValue(), String.valueOf(c.get("html_url")));
+            long commentId = positiveCommentId(c == null ? null : c.get("id"));
+            Object url = c == null ? null : c.get("html_url");
+
+            return new PostedComment(commentId,
+                url instanceof String s && !s.isBlank() ? s : commentUrl(repo, pr, commentId));
+        });
+    }
+
+    private static long positiveCommentId(Object id) {
+        if (id instanceof Integer i && i > 0)
+            return i;
+        if (id instanceof Long l && l > 0)
+            return l;
+        if (id instanceof Number n) {
+            double d = n.doubleValue();
+            long v = n.longValue();
+            if (Double.isFinite(d) && d == (double)v && v > 0)
+                return v;
+        }
+        throw new IllegalStateException("GitHub did not confirm the posted comment id");
     }
 
     /** Edits a comment of the app account in the PR, as {@link #appComment} posts one. False without the token. */
@@ -1290,7 +1309,12 @@ public class GithubClient implements SnapshotCache {
 
     /** Where a comment of a PR is seen on GitHub. */
     public String commentUrl(int prNumber, long commentId) {
-        return "https://github.com/" + props.repo() + "/pull/" + prNumber + "#issuecomment-" + commentId;
+        return commentUrl(props.repo(), prNumber, commentId);
+    }
+
+    /** Where a comment of a PR of {@code repo} is seen on GitHub. */
+    public String commentUrl(String repo, int prNumber, long commentId) {
+        return "https://github.com/" + repo + "/pull/" + prNumber + "#issuecomment-" + commentId;
     }
 
     /** The repo whose open PRs the checker lists and checks: {@code GITHUB_REPO}. */

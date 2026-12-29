@@ -90,6 +90,8 @@ class MissingAccessTest {
         mapper.writeValue(file.toFile(), snapshot);
         standing.loadFrom(file);
         when(github.linksAccounts()).thenReturn(true);
+        when(github.appComment(anyInt(), any(), anyString()))
+            .thenReturn(new GithubClient.PostedComment(500L, "https://github.com/apache/ignite/pull/" + PR + "#issuecomment-500"));
     }
 
     /** Vladsz83 typed in by hand in an earlier version: whoever did it, the owner is told to link, and nobody named. */

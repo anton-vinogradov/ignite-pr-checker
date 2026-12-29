@@ -90,7 +90,7 @@ class RunsAtMergeQueriesTest {
         assertThat(asked.keySet()).singleElement().asString()
             .contains("branch:(name:pull/13709/head)", "defaultFilter:false", "count:1000");
         assertThat(asked.values()).singleElement().asString().contains("queuedDate", "finishDate", "triggered(type)",
-            "canceledInfo(text)", "revisions(revision(version))", "testOccurrences(count)", "state", "status",
+            "canceledInfo(text)", "revisions(revision(version))", "testOccurrences(count,passed,failed,ignored)", "state", "status",
             "buildType(name)");
         assertThat(builds).extracting(TcModel.Build::id, TcModel.Build::state)
             .containsExactly(tuple(9426316L, "running"), tuple(9425992L, "finished"));

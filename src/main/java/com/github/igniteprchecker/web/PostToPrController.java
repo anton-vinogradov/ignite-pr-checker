@@ -82,10 +82,13 @@ public class PostToPrController {
         @RequestAttribute(AuthInterceptor.USER_ATTR) String username) {
         String bot = bot();
         String url = standing.runCommentUrl(null, pr, build, 0).orElse(null);
+        Boolean current = url == null ? null : runs.commentCurrent(pr, build);
+        Boolean autoUpdate = url != null && Boolean.FALSE.equals(current) && !PrPost.NONE.equals(bot)
+            && commands.awaitsCommentUpdate(null, pr, build) ? Boolean.TRUE : null;
 
         return new PrPost(bot, url, null,
             url != null || PrPost.NONE.equals(bot) ? null : option(pr, build, tcToken, username),
-            url == null ? null : runs.commentCurrent(pr, build));
+            current, autoUpdate, commands.mentionFor(null, pr, username).orElse(null));
     }
 
     /**
@@ -95,13 +98,24 @@ public class PostToPrController {
      * comment, and the checker's records of options do not tell whether the run has one.
      */
     @GetMapping("/client/pr-comment")
-    public PrPost clientRow(@RequestParam String repo, @RequestParam int pr, @RequestParam long build) {
+    public PrPost clientRow(@RequestParam String repo, @RequestParam int pr, @RequestParam long build,
+        @RequestAttribute(value = AuthInterceptor.USER_ATTR, required = false) String username) {
         ClientSpec spec = projects.require(repo);
         Optional<ClientVerdicts.Verdict> kept = clients.kept(spec, pr).filter(v -> v.run().buildId() == build);
         long rerunId = kept.map(v -> v.run().rerunId()).orElse(0L);
+        String bot = bot();
+        String url = standing.runCommentUrl(spec.repo(), pr, build, rerunId).orElse(null);
+        Boolean current = standing.commentCurrent(spec.repo(), pr, build, rerunId,
+            kept.map(ClientVerdicts.Verdict::result));
+        Boolean autoUpdate = url != null && Boolean.FALSE.equals(current) && !PrPost.NONE.equals(bot)
+            && commands.awaitsCommentUpdate(spec.repo(), pr, build) ? Boolean.TRUE : null;
 
-        return new PrPost(bot(), standing.runCommentUrl(spec.repo(), pr, build, rerunId).orElse(null), null, null,
-            standing.commentCurrent(spec.repo(), pr, build, rerunId, kept.map(ClientVerdicts.Verdict::result)));
+        return new PrPost(bot, url, null, null, current, autoUpdate,
+            commands.mentionFor(spec.repo(), pr, username).orElse(null));
+    }
+
+    public PrPost clientRow(String repo, int pr, long build) {
+        return clientRow(repo, pr, build, null);
     }
 
     /**
@@ -172,7 +186,7 @@ public class PostToPrController {
         StandingVisas.CommentPost posted = standing.postCommentFromPage(username, AuthInterceptor.by(req), tcToken, pr,
             build, verdict.res(), starter(tcToken, pr, build), key);
 
-        return answer(posted, pr);
+        return answer(posted, null, pr, username);
     }
 
     /**
@@ -197,7 +211,7 @@ public class PostToPrController {
         StandingVisas.CommentPost posted = standing.postClientCommentFromPage(username, AuthInterceptor.by(req),
             spec.repo(), pr, build, verdict.run().rerunId(), verdict.res(), clientBody(spec, pr, verdict), key);
 
-        return answer(posted, pr);
+        return answer(posted, spec.repo(), pr, username);
     }
 
     /** The verdict comment of a client's run by how the run was queued, without the last line a press adds. */
@@ -256,10 +270,11 @@ public class PostToPrController {
         }
     }
 
-    private static ResponseEntity<?> answer(StandingVisas.CommentPost posted, int pr) {
+    private ResponseEntity<?> answer(StandingVisas.CommentPost posted, String repo, int pr, String username) {
         return switch (posted.outcome()) {
             case StandingVisas.CommentPost.POSTED, StandingVisas.CommentPost.EDITED -> ResponseEntity.ok(new PrPost(
-                PrPost.READY, posted.url(), StandingVisas.CommentPost.EDITED.equals(posted.outcome()), null, true));
+                PrPost.READY, posted.url(), StandingVisas.CommentPost.EDITED.equals(posted.outcome()), null, true,
+                null, commands.mentionFor(repo, pr, username).orElse(null)));
             case StandingVisas.CommentPost.NO_BOT -> noBot(PrPost.NONE);
             case StandingVisas.CommentPost.DEFERRED -> ResponseEntity.status(503).body(Map.of("error", "The checker's"
                 + " GitHub account cannot write to this PR now: it reached an hourly limit of writes, or GitHub asked it"
@@ -327,7 +342,13 @@ public class PostToPrController {
      * StandingVisas#commentCurrent}; null when the checker cannot tell.
      */
     public record PrPost(String bot, String url, @JsonInclude(JsonInclude.Include.NON_NULL) Boolean edited,
-        @JsonUnwrapped StandingVisas.CommentLine option, @JsonInclude(JsonInclude.Include.NON_NULL) Boolean current) {
+        @JsonUnwrapped StandingVisas.CommentLine option, @JsonInclude(JsonInclude.Include.NON_NULL) Boolean current,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean autoUpdate,
+        @JsonInclude(JsonInclude.Include.NON_NULL) PrCommands.MentionDelivery mention) {
+        public PrPost(String bot, String url, Boolean edited, StandingVisas.CommentLine option, Boolean current) {
+            this(bot, url, edited, option, current, null, null);
+        }
+
         static final String READY = "ready";
 
         static final String NONE = "none";

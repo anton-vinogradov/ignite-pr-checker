@@ -398,7 +398,7 @@ public class TcClient {
     /** All finished suite runs after the chain was queued, including re-runs that finished before RunAll started. */
     public List<TcModel.Build> finishedBuildsSince(String token, int prNumber, String since) {
         return suiteBuildsSince("branchRuns", token, prNumber, TcDates.epochSeconds(since), false,
-            "id,buildTypeId,buildType(name),status,testOccurrences(count),revisions(revision(version))");
+            "id,buildTypeId,buildType(name),state,status,testOccurrences(count,passed,failed,ignored),revisions(revision(version))");
     }
 
     private List<TcModel.Build> suiteBuildsSince(String operation, String token, int pr, long since,
@@ -441,7 +441,7 @@ public class TcClient {
     public List<TcModel.Build> branchBuilds(String token, int pr, long queuedAt) {
         String branch = "branch:(name:" + prBranch(pr) + "),defaultFilter:false,personal:false";
         String fields = "id,buildTypeId,state,status,queuedDate,finishDate,buildType(name),triggered(type),"
-            + "canceledInfo(text),testOccurrences(count),revisions(revision(version))";
+            + "canceledInfo(text),testOccurrences(count,passed,failed,ignored),revisions(revision(version))";
         String selection = "count,nextHref,build(" + fields + ")";
         TcModel.BuildPage page = get("branchRuns", token, url("app/rest/builds", query(
             "locator", branch + ",count:1000", "fields", selection)), TcModel.BuildPage.class);
@@ -538,7 +538,7 @@ public class TcClient {
      * whether it failed or never ran only because one of them failed: every suite of a RunAll depends on its Build.
      */
     private static final String SUITE_FIELDS = "id,buildTypeId,status,state,queuedDate,buildType(name),"
-        + "testOccurrences(count),problemOccurrences(problemOccurrence(type,details)),canceledInfo(text,user(username)),"
+        + "testOccurrences(count,passed,failed,ignored),problemOccurrences(problemOccurrence(type,details)),canceledInfo(text,user(username)),"
         + "revisions(revision(version)),snapshot-dependencies(build(id,buildTypeId,status,buildType(name)))";
 
     /**
@@ -1793,7 +1793,8 @@ public class TcClient {
             + ",state:finished,canceled:false,failedToStart:any,count:1";
 
         TcModel.BuildList list = get("suiteRun", token, url("app/rest/builds", query(
-            "locator", locator, "fields", "build(id,status,testOccurrences(count),revisions(revision(version)))")),
+            "locator", locator,
+            "fields", "build(id,buildTypeId,buildType(name),state,status,testOccurrences(count,passed,failed,ignored),revisions(revision(version)))")),
             TcModel.BuildList.class);
 
         return list == null || list.build() == null || list.build().isEmpty()
