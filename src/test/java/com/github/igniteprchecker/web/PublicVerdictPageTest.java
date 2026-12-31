@@ -24,12 +24,19 @@ class PublicVerdictPageTest {
         """;
 
     private static final String NEWER_BASE = REPORT + """
+        const offerHidden = () => page.el('baseComparison').classList.contains('hidden');
         saved.targetBranch = 'ignite-2.19';
         saved.baselineBuildId = 8000;
         saved.brokenSuites = [];
         page.route('/api/analyze', { body: saved });
         page.route('/api/verdict/baseline?', { body: { targetBranch: saved.targetBranch,
             originalBuildId: 8000, newerBuildId: 9999 } });
+        """;
+
+    private static final String QUEUE_RUN_ALL = """
+        page.route('/api/trigger', { body: { triggered: [
+            { buildId: 9120, webUrl: 'https://ci2.example/build/9120' }
+        ] } }, 'POST');
         """;
 
     @Test
@@ -269,6 +276,155 @@ class PublicVerdictPageTest {
 
         assertThat(out.get("text").asText()).contains("1 run · no history on ignite-2.19")
             .doesNotContain("no master history");
+    }
+
+    @Test
+    void queuingRunAllDismissesTheOfferBeforeTheQueueListsTheBuild() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + QUEUE_RUN_ALL + """
+            await page.load('/ignite?pr=13575');
+            const before = offerHidden();
+            await page.run('doTrigger')('trigger', false, page.el('runBtn'));
+            await page.settle();
+            report({ before, after: offerHidden(), status: page.text('status') });
+            """);
+
+        assertThat(out.get("before").asBoolean()).isFalse();
+        assertThat(out.get("status").asText()).contains("Queued 1 build: #9120");
+        assertThat(out.get("after").asBoolean()).isTrue();
+    }
+
+    @Test
+    void anOpeningVerdictArrivingAfterLaunchCannotOfferThePreviousRun() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + QUEUE_RUN_ALL + """
+            let finish;
+            page.route('/api/analyze', () => new Promise(resolve => { finish = resolve; }));
+            await page.load('/ignite?pr=13575');
+            await page.run('doTrigger')('trigger', false, page.el('runBtn'));
+            finish({ body: saved });
+            await page.settle();
+            report({ hidden: offerHidden(), current: page.text('freshMore') });
+            """);
+
+        assertThat(out.get("current").asText()).contains("RunAll #8000");
+        assertThat(out.get("hidden").asBoolean()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"queued", "running"})
+    void aNewerExternalRunAllDismissesTheOfferEvenIfAnOlderChainIsStillRunning(String state) throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            const older = { buildId: 8999, runAll: true, state: 'running' };
+            page.route('/api/runs', { body: [older] });
+            await page.load('/ignite?pr=13575');
+            const before = offerHidden();
+            page.route('/api/runs', { body: [
+                older, { buildId: 9120, runAll: true, state: '%s', mine: false }
+            ] });
+            await page.run('loadRuns')(13575);
+            report({ before, after: offerHidden() });
+            """.formatted(state));
+
+        assertThat(out.get("before").asBoolean()).isFalse();
+        assertThat(out.get("after").asBoolean()).isTrue();
+    }
+
+    @Test
+    void openingThePrWaitsForTheRunsBeforeOfferingAComparison() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            let finish;
+            page.route('/api/runs', () => new Promise(resolve => { finish = resolve; }));
+            await page.load('/ignite?pr=13575');
+            const waiting = offerHidden();
+            finish({ body: [{ buildId: 9120, state: 'queued', runAll: true }] });
+            await page.settle();
+            const queued = offerHidden();
+            page.route('/api/runs', { body: [] });
+            page.run('openPr')(13575, false);
+            await page.settle();
+            report({ waiting, queued, reopened: offerHidden() });
+            """);
+
+        assertThat(out.get("waiting").asBoolean()).isTrue();
+        assertThat(out.get("queued").asBoolean()).isTrue();
+        assertThat(out.get("reopened").asBoolean()).isFalse();
+    }
+
+    @Test
+    void aLateQueueResponseCannotHideTheOfferAfterReopeningThePr() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            let finish;
+            page.route('/api/runs', () => new Promise(resolve => { finish = resolve; }));
+            await page.load('/ignite?pr=13575');
+            page.route('/api/runs', { body: [] });
+            page.run('openPr')(13575, false);
+            await page.settle();
+            finish({ body: [{ buildId: 9120, state: 'queued', runAll: true }] });
+            await page.settle();
+            report({ hidden: offerHidden() });
+            """);
+
+        assertThat(out.get("hidden").asBoolean()).isFalse();
+    }
+
+    @Test
+    void aBrieflyEmptyQueueCannotRestoreTheOfferWhileTheVerdictLoads() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            let finish;
+            page.route('/api/analyze', () => new Promise(resolve => { finish = resolve; }));
+            page.route('/api/refresh', () => new Promise(() => {}), 'POST');
+            page.route('/api/runs', { body: [{ buildId: 9120, runAll: true, state: 'queued' }] });
+            await page.load('/ignite?pr=13575');
+            const queued = page.text('runs');
+            page.route('/api/runs', { body: [] });
+            await page.run('loadRuns')(13575);
+            finish({ body: saved });
+            await page.settle();
+            report({ queued, hidden: offerHidden(), current: page.text('freshMore') });
+            """);
+
+        assertThat(out.get("queued").asText()).contains("queued");
+        assertThat(out.get("current").asText()).contains("RunAll #8000");
+        assertThat(out.get("hidden").asBoolean()).isTrue();
+    }
+
+    @Test
+    void aLateOfferIsDiscardedWhenANewerRunAllStarts() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            let finish;
+            page.route('/api/verdict/baseline?', () => new Promise(resolve => { finish = resolve; }));
+            await page.load('/ignite?pr=13575');
+            page.route('/api/runs', { body: [{ buildId: 9120, state: 'running', runAll: true }] });
+            await page.run('loadRuns')(13575);
+            finish({ body: { targetBranch: saved.targetBranch, newerBuildId: 9999 } });
+            await page.settle();
+            report({ hidden: offerHidden() });
+            """);
+
+        assertThat(out.get("hidden").asBoolean()).isTrue();
+    }
+
+    @Test
+    void aSuiteRerunKeepsTheComparisonAvailable() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            page.route('/api/runs', { body: [{ buildId: 9120, state: 'running', runAll: false }] });
+            await page.load('/ignite?pr=13575');
+            report({ hidden: offerHidden() });
+            """);
+
+        assertThat(out.get("hidden").asBoolean()).isFalse();
+    }
+
+    @Test
+    void aRefusedRunAllLeavesTheComparisonAvailable() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + NEWER_BASE + """
+            page.route('/api/trigger', { status: 409, body: { error: 'Merge conflicts', conflicts: true } }, 'POST');
+            await page.load('/ignite?pr=13575');
+            await page.run('doTrigger')('trigger', false, page.el('runBtn'));
+            report({ hidden: offerHidden(), status: page.text('status') });
+            """);
+
+        assertThat(out.get("status").asText()).contains("Not queued");
+        assertThat(out.get("hidden").asBoolean()).isFalse();
     }
 
     @Test
