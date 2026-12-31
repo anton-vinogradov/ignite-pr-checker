@@ -233,6 +233,9 @@ When another RunAll starts, the checker includes its finished suites in the repo
 The verdict stays preliminary while that run is in progress.
 
 When you open an Ignite PR after signing in, the checker looks for a newer completed RunAll of its target branch.
+If you queue a new RunAll for the PR here, the comparison offer disappears immediately.
+For launches from GitHub or TeamCity, it disappears when the checker sees the queued or running RunAll.
+Re-running individual suites keeps the offer available.
 Choose **Compare with the latest run** to update the report for everyone, including guests.
 The checker picks the latest completed target run at the time of your click and uses the current PR suite results.
 If the comparison fails, the previous report stays available. A successful update replaces the previous comparison.

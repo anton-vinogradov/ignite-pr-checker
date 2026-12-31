@@ -299,15 +299,32 @@ async function readJson(path) {
 
 // Only opening a PR asks for a newer base. The server picks the latest completed run when the reader clicks.
 let baseComparison = null;
+let newestRunAllOnOpen = null; // Track the highest active RunAll ID until both opening reads finish.
 
 function clearBaseComparison() {
+    newestRunAllOnOpen = null;
     baseComparison = null;
     $('baseComparison').classList.add('hidden');
 }
 
-async function offerBaseComparison(pr, run) {
+function syncBaseComparison() {
+    if (!runsKnown) return;
+    if (baseComparison && runsNow.some(b => b.runAll && b.buildId > baseComparison.build)) clearBaseComparison();
+    if (newestRunAllOnOpen === null) return;
+
+    // A RunAll can leave the queue before the saved verdict arrives. Keep its ID across polls.
+    for (const b of runsNow)
+        if (b.runAll && b.buildId > newestRunAllOnOpen) newestRunAllOnOpen = b.buildId;
+    if (!lastResult) return;
+    const superseded = newestRunAllOnOpen > lastResult.buildId;
+    newestRunAllOnOpen = null;
+    if (!superseded && !lastResult.live && !lastResult.mergedAt) offerBaseComparison(lastResult);
+}
+
+async function offerBaseComparison(run) {
     if (prMerged() || changedTarget(run) || !run.finishedAt || !Number.isSafeInteger(run.buildId)
         || !/^[a-f0-9]{40}$/i.test(run.revision)) return;
+    const pr = run.prNumber;
     const c = { pr, build: run.buildId, sha: run.revision, branch: run.targetBranch || 'master', baseline: run.baselineBuildId };
     c.params = new URLSearchParams({ project: 'ignite', pr, build: c.build, sha: c.sha, targetBranch: c.branch });
     baseComparison = c;
@@ -1287,7 +1304,8 @@ function openPr(number, push, repo = repoFromUrl()) {
     stopRunsPoll();
     if (push) history.pushState(selectedRepo ? { pr: number, repo: selectedRepo } : { pr: number }, '',
         prAddress(number, selectedRepo));
-    analyze(number, false, true);
+    if (!repo) newestRunAllOnOpen = 0;
+    analyze(number, false);
     loadRuns(number);
 }
 
@@ -2182,9 +2200,14 @@ function runItem(b) {
     return `<span class="run-item">${esc(b.name || T('build'))}${byTag(b)}<a class="live ${b.state === 'running' ? 'running' : 'queued'}" href="${esc(b.webUrl)}" target="_self" rel="noopener" title="${runTitle(T('Open this run on TeamCity'), b)}">${esc(runState(b.state))}${chipEta(b)}</a>${revTag(b)}</span>`;
 }
 
+let runsRequest = 0;
 async function loadRuns(number) {
-    if (isOpen(number, null)) updateBaseline();
     const repo = selectedRepo;
+    if (!isOpen(number, repo)) return false;
+    const request = ++runsRequest;
+    const current = () => request === runsRequest && isOpen(number, repo);
+    stopRunsPoll();
+    if (!repo) updateBaseline();
     let r;
     try {
         r = await api(prApi('runs', number, repo));
@@ -2192,14 +2215,14 @@ async function loadRuns(number) {
     catch (e) {
         r = null; // network blip: the next poll asks again
     }
-    if (!isOpen(number, repo)) return false;
+    if (!current()) return false;
     if (r && r.status === 401) { await loggedOut(r); return false; }
     let runs = null;
     if (r && r.ok) {
         try { runs = await r.json(); }
         catch (e) { /* an unreadable response leaves the current runs unconfirmed */ }
     }
-    if (!isOpen(number, repo)) return false;
+    if (!current()) return false;
     if (!Array.isArray(runs)) {
         runsKnown = false;
         paintRunActivity();
@@ -2210,11 +2233,12 @@ async function loadRuns(number) {
     }
     runsNow = runs;
     runsKnown = true;
+    syncBaseComparison();
     // Merge in the tracked reruns: a running RunAll chain expands to per-suite states there,
     // so suite chips light up individually while the chain grinds through them. The tracker knows Ignite's PRs only.
     const rr = repo ? []
         : await fetch('/api/reruns', { cache: 'no-store' }).then(x => x.ok ? x.json() : []).catch(() => []);
-    if (!isOpen(number, repo)) return false;
+    if (!current()) return false;
     lastRuns = runs.concat(rr.filter(x => x.pr === number)
         .map(x => ({ buildId: x.buildId, btId: x.buildTypeId, state: x.state, webUrl: x.webUrl, pct: x.pct,
             leftSec: x.leftSec, startSec: x.startSec, waitedSec: x.waitedSec, elapsedSec: x.elapsedSec })));
@@ -2760,6 +2784,7 @@ function clientNoRun(run) {
 // A PR with nothing to analyse yet: say whether a RunAll is already on its way rather than offer
 // to start one next to it.
 function showNoRun() {
+    clearBaseComparison();
     showBuildLink(selectedPr, selectedRepo, null, tcBase);
     const chain = runsNow.find(b => b.runAll);
     noRunNote = selectedRepo ? clientNoRun(chain) : !chain
@@ -2921,7 +2946,7 @@ let analyzeRetries = 0;
 
 // `quiet` is a background look while the page is being read: no "Analyzing…", nothing hidden,
 // nothing redrawn unless the verdict changed, and a failure waits for the next poll.
-async function analyze(number, quiet, opening = false) {
+async function analyze(number, quiet) {
     if (!number) return;
     const repo = selectedRepo;
     const view = viewVersion;
@@ -2955,7 +2980,7 @@ async function analyze(number, quiet, opening = false) {
             analyzeRetries++;
             sayStatus(why ? T`Could not analyze this PR: ${tr(why)}. Retrying…`
                 : T('The service may be busy or restarting. Retrying…'), { busy: true });
-            setTimeout(() => { if (stillOpen()) analyze(number, quiet, opening); }, 4000);
+            setTimeout(() => { if (stillOpen()) analyze(number, quiet); }, 4000);
             return;
         }
         sayStatus(why ? T`Could not analyze this PR: ${tr(why)}.`
@@ -2969,7 +2994,6 @@ async function analyze(number, quiet, opening = false) {
     const res = await r.json();
     if (!stillOpen()) return;
     clearFailedRefresh();
-    if (opening && !repo && !res.live && !res.mergedAt) offerBaseComparison(number, res);
     verdictDue = false;
     if (quiet && sameVerdict(lastResult, res)) {
         lastResult = res;
@@ -3997,6 +4021,7 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     if (prev && prev.buildId !== res.buildId) hideRerunAnswers();
     const kept = prev ? openState() : null;
     lastResult = res;
+    syncBaseComparison();
     // The PR's tests take the server seconds, and drawing the verdict takes the page milliseconds: they go first.
     const asksTests = !sameInputs(prev, res) || force;
     const suiteCheckChanged = !res.repo && (!sameAbandonedTests(prev?.abandonedTests, res.abandonedTests)
@@ -5432,7 +5457,10 @@ async function doTrigger(act, top, btn, force = false) {
             return;
         }
         const n = (res.triggered || []).length;
-        if (!repo && n) noteLaunchBaseline(pr, submittedTarget, null);
+        if (!repo && n) {
+            clearBaseComparison();
+            noteLaunchBaseline(pr, submittedTarget, null);
+        }
         const replaced = !res.replaced ? '' : ' ' + (repo ? T('Your previous run was cancelled.')
             : T('Your previous RunAll was cancelled.'));
         sayStatus(T`Queued ${n} build${n === 1 ? '' : 's'}: ${queuedLinks(res.triggered)}`
