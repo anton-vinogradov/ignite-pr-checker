@@ -487,6 +487,7 @@ function publicVerdictHtml(response, info, repo, pr) {
     }
     if (!repo || compositeProject(repo))
         html += '<p>' + T('Suites run: {0} · Reused: {1}', esc(v.suitesRan), esc(v.suitesReused)) + '</p>';
+    html += targetAdditionsHtml(v, v.tcBase);
     if (!repo && !v.outdatedRules && (!suiteCheck || suiteCheck.state === 'NO_DATA')) {
         const limit = !suiteCheck
             ? T('Ignite\'s check for test classes outside suites was not saved with this report.')
@@ -722,6 +723,14 @@ function comparisonLabel(branch, repo, buildId, base) {
     if (repo || !branch) return '';
     const label = ' · ' + esc(T('Compared with {0}', branch));
     return buildId ? label + ' (' + publicBuildLink(base, buildId, 'RunAll #' + buildId) + ')' : label;
+}
+
+function targetAdditionsHtml(result, base) {
+    if (!result.targetAdditions?.length) return '';
+    const label = T('Tests added to {0} after the branches diverged', result.targetBranch || 'master');
+    const suites = result.targetAdditions.map(s =>
+        publicBuildLink(base, s.suiteBuildId, s.suiteName || T('Unknown suite')) + ' (' + esc(s.addedTests) + ')');
+    return '<p class="muted">' + esc(label) + ' · ' + suites.join(', ') + '</p>';
 }
 
 function matchingSuiteHeading(branch) {
@@ -4045,6 +4054,7 @@ function renderResult(res, { quiet = false, force = false } = {}) {
     if (mixedRuns(res).length) paintMixed(res);
     else if ($('pendingRow').classList.contains('mixed')) noLongerMixed(res);
     renderVerdictHead(res);
+    $('targetAdditions').innerHTML = targetAdditionsHtml(res, tcBase);
     renderWhatChanged(res);
     syncListBadge();
     $('filteredCount').textContent = countLabel(res.filtered);

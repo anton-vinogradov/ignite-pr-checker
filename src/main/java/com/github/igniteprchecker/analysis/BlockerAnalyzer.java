@@ -10,6 +10,7 @@ import com.github.igniteprchecker.analysis.model.FailedTest;
 import com.github.igniteprchecker.analysis.model.RunRef;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.analysis.model.SuiteChange;
+import com.github.igniteprchecker.analysis.model.TargetAddition;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.analysis.model.TestVerdict.Doubt;
 import com.github.igniteprchecker.analysis.model.TestVerdict.FilterReason;
@@ -871,7 +872,7 @@ public class BlockerAnalyzer {
             .map(s -> isBuildExitFailure(s) ? s.withCodeError() : s).toList();
 
         return new Judged(judged.blockers(), judged.watch(), judged.filtered(), judged.unverified(), marked,
-            judged.unstable(), judged.cancelled(), judged.shrunk(), judged.suiteChanges(), judged.read(),
+            judged.unstable(), judged.cancelled(), judged.coverage(), judged.suiteChanges(), judged.read(),
             judged.failedLookups());
     }
 
@@ -1012,11 +1013,60 @@ public class BlockerAnalyzer {
         if (subject.read().missingRevision(broken) && (chain.revision() != null || !chain.wave0().testCounts().isEmpty()))
             failedLookups.add("suite revision", new IllegalStateException("TeamCity did not identify the tested commit"));
 
+        Coverage coverage = failedLookups.count() == 0 ? checkCoverage(token, chain, subject, shrunk)
+            : new Coverage(shrunk, List.of());
         List<SuiteChange> suiteChanges = buildSuiteChanges(chain, subject, observedBuilds, blockers, watch, filtered,
-            unverified, broken, stillUnstable, cancelled, shrunk);
+            unverified, broken, stillUnstable, cancelled, coverage.warnings());
 
-        return new Judged(blockers, watch, filtered, unverified, broken, stillUnstable, cancelled, shrunk,
+        return new Judged(blockers, watch, filtered, unverified, broken, stillUnstable, cancelled, coverage,
             suiteChanges, subject.read(), failedLookups);
+    }
+
+    private record Coverage(List<ShrunkSuite> warnings, List<TargetAddition> additions) {
+    }
+
+    // A broken checkout can affect dozens of suites. Bound the extra reads on the critical path of a verdict.
+    private static final int MAX_COVERAGE_CHECKS = 3;
+
+    private Coverage checkCoverage(String token, ChainCollector.Chain chain, Subject subject, List<ShrunkSuite> shrunk) {
+        if (shrunk.isEmpty() || github == null || chain.live() || chain.baselineBuildId() <= 0
+            || PublicVerdicts.revision(chain.revision()) == null)
+            return new Coverage(shrunk, List.of());
+
+        TargetTestSources sources = new TargetTestSources(github);
+        List<ShrunkSuite> warnings = new ArrayList<>();
+        List<TargetAddition> additions = new ArrayList<>();
+        int remaining = MAX_COVERAGE_CHECKS;
+        for (ShrunkSuite suite : shrunk) {
+            if (suite.fromInitialRun() || suite.tests() <= 0 || remaining == 0) {
+                warnings.add(suite);
+                continue;
+            }
+            remaining--;
+            addedOnTarget(token, chain, subject, suite, sources)
+                .ifPresentOrElse(additions::add, () -> warnings.add(suite));
+        }
+        return new Coverage(List.copyOf(warnings), List.copyOf(additions));
+    }
+
+    private Optional<TargetAddition> addedOnTarget(String token, ChainCollector.Chain chain, Subject subject,
+        ShrunkSuite suite, TargetTestSources sources) {
+        try {
+            GithubClient.Quota quota = github.appQuota();
+            if (quota != null && !quota.spare(System.currentTimeMillis()))
+                return Optional.empty();
+            return tc.suiteTestDifference(token, chain.baselineBuildId(), subject.targetBranch(), subject.pr(),
+                    chain.revision(), suite)
+                .filter(diff -> diff.missingNames().size() == suite.baseline() - suite.tests())
+                .filter(diff -> sources.explains(chain.revision(), diff.targetRevision(), diff.missingNames()))
+                .map(diff -> new TargetAddition(BrokenGroup.nameOf(suite.suiteName(), suite.suite()),
+                    diff.targetSuiteBuildId(), diff.missingNames().size()));
+        }
+        catch (RuntimeException e) {
+            log.warn("PR {} suite build {} keeps its test count warning. Could not compare with RunAll {} ({})",
+                subject.pr(), suite.suiteBuildId(), chain.baselineBuildId(), e.getClass().getSimpleName());
+            return Optional.empty();
+        }
     }
 
     private static List<SuiteChange> buildSuiteChanges(ChainCollector.Chain chain, Subject subject,
@@ -2235,7 +2285,7 @@ public class BlockerAnalyzer {
      */
     private record Judged(List<TestVerdict> blockers, List<TestVerdict> watch, List<TestVerdict> filtered,
         List<TestVerdict> unverified, List<BrokenSuite> broken, List<BrokenSuite> unstable,
-        List<CancelledSuite> cancelled, List<ShrunkSuite> shrunk, List<SuiteChange> suiteChanges, RunsRead read,
+        List<CancelledSuite> cancelled, Coverage coverage, List<SuiteChange> suiteChanges, RunsRead read,
         FailedLookups failedLookups) {
         /** The verdict of {@code chain} as computed at {@code now}, epoch ms, of the chain's {@code revision}. */
         AnalysisResult result(int prNumber, ChainCollector.Chain chain, long now, long watermarkAt,
@@ -2243,11 +2293,12 @@ public class BlockerAnalyzer {
             if (revision == null && !chain.live() && !chain.wave0().testCounts().isEmpty() && incompleteSince == 0)
                 incompleteSince = now;
             return new AnalysisResult(prNumber, chain.buildId(), chain.branchName(), now, blockers, watch, filtered,
-                broken, shrunk, chain.suitesRan(), chain.suitesReused(), chain.interrupted() && !cancelled.isEmpty(),
-                cancelled.size(), chain.live(), chain.liveBuildId(), chain.queuedAt(), chain.startedAt(),
+                broken, coverage.warnings(), chain.suitesRan(), chain.suitesReused(),
+                chain.interrupted() && !cancelled.isEmpty(), cancelled.size(), chain.live(), chain.liveBuildId(),
+                chain.queuedAt(), chain.startedAt(),
                 chain.finishedAt(), watermarkAt, unstable, cancelled, unverified, incompleteSince, revision, mergedAt,
                 read.otherThan(revision), runsAtMerge)
-                .withSuiteChanges(suiteChanges);
+                .withSuiteChanges(suiteChanges).withTargetAdditions(coverage.additions());
         }
     }
 

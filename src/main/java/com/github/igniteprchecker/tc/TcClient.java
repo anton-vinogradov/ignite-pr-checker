@@ -1,5 +1,6 @@
 package com.github.igniteprchecker.tc;
 
+import com.github.igniteprchecker.analysis.model.ShrunkSuite;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.config.OutboundHttp;
 import com.github.igniteprchecker.config.TeamcityProperties;
@@ -747,6 +748,111 @@ public class TcClient {
      * many suites the chain has, those that run no tests included.
      */
     public record MasterSuiteStats(Map<String, Integer> counts, Map<String, Long> durations, int suites) {
+    }
+
+    public record SuiteTestDifference(String targetRevision, long targetSuiteBuildId, List<String> missingNames) {
+    }
+
+    // Keep this optional check to one page per build, even for suites with thousands of parameter combinations.
+    private static final int MAX_COMPARED_TESTS = 2_000;
+
+    /** Tests seen only on the target, if both builds and every shared test can be matched unambiguously. */
+    public Optional<SuiteTestDifference> suiteTestDifference(String token, long baselineBuildId, String targetBranch,
+        int pr, String revision, ShrunkSuite suite) {
+        if (suite.fromInitialRun() || baselineBuildId <= 0 || targetBranch == null || targetBranch.isBlank()
+            || pr <= 0 || revision == null || suite.suiteBuildId() <= 0 || suite.suite() == null
+            || suite.tests() <= 0 || suite.tests() >= suite.baseline() || suite.baseline() > MAX_COMPARED_TESTS)
+            return Optional.empty();
+
+        TcModel.Build run = suiteRun(token, suite.suiteBuildId());
+        if (run == null || run.id() != suite.suiteBuildId() || !prBranch(pr).equals(run.branchName())
+            || !successfulSuite(run, suite.suite(), revision, suite.tests()))
+            return Optional.empty();
+
+        String fields = "id,buildTypeId,branchName,state,status,canceledInfo(text),revisions(revision(version))";
+        TcModel.Build chain = get("baseline", token, url("app/rest/builds/id:" + baselineBuildId, query("fields",
+            fields + ",snapshot-dependencies(count,build(" + fields + ",testOccurrences(count,passed,ignored,failed)))")),
+            TcModel.Build.class);
+        if (chain == null || chain.id() != baselineBuildId || !analysis.runAllBuildType().equals(chain.buildTypeId())
+            || !"finished".equals(chain.state()) || chain.canceledInfo() != null || chain.branchName() == null
+            || !onBranch(chain, targetBranch))
+            return Optional.empty();
+
+        String targetRevision = singleCommit(chain);
+        TcModel.SnapshotDeps deps = chain.snapshotDependencies();
+        if (targetRevision == null || deps == null || deps.build() == null || deps.count() != deps.build().size())
+            return Optional.empty();
+
+        TcModel.Build target = null;
+        for (TcModel.Build dep : deps.build()) {
+            if (dep == null || dep.buildTypeId() == null)
+                return Optional.empty();
+            if (!suite.suite().equals(dep.buildTypeId()))
+                continue;
+            if (target != null || dep.branchName() == null || !onBranch(dep, targetBranch)
+                || !successfulSuite(dep, suite.suite(), targetRevision, suite.baseline()))
+                return Optional.empty();
+            target = dep;
+        }
+        if (target == null)
+            return Optional.empty();
+
+        Map<Long, TcModel.ListedTest> remaining = suiteTests(token, target);
+        if (remaining.isEmpty())
+            return Optional.empty();
+        Map<Long, TcModel.ListedTest> current = suiteTests(token, run);
+        if (current.isEmpty())
+            return Optional.empty();
+        for (TcModel.ListedTest test : current.values()) {
+            TcModel.ListedTest match = remaining.remove(test.test().id());
+            if (match == null || !test.name().equals(match.name()) || !test.ignored().equals(match.ignored()))
+                return Optional.empty();
+        }
+        List<String> missing = remaining.values().stream().map(TcModel.ListedTest::name).toList();
+        return Optional.of(new SuiteTestDifference(targetRevision, target.id(), missing));
+    }
+
+    private static String singleCommit(TcModel.Build build) {
+        if (build.revisions() == null || build.revisions().revision() == null || build.revisions().revision().size() != 1)
+            return null;
+        TcModel.Revision revision = build.revisions().revision().get(0);
+        String sha = revision == null ? null : revision.version();
+
+        return sha != null && sha.matches("[0-9a-fA-F]{40}") ? sha : null;
+    }
+
+    private static boolean successfulSuite(TcModel.Build run, String suite, String revision, int count) {
+        TcModel.TestOccurrences tests = run.testOccurrences();
+        return run.id() > 0 && suite.equals(run.buildTypeId()) && "finished".equals(run.state())
+            && "SUCCESS".equals(run.status()) && run.canceledInfo() == null && revision.equals(singleCommit(run))
+            && tests != null && tests.count() == count && Integer.valueOf(0).equals(tests.failed())
+            && tests.passed() != null && tests.passed() > 0 && tests.ignored() != null
+            && tests.passed() + tests.ignored() == count;
+    }
+
+    private Map<Long, TcModel.ListedTest> suiteTests(String token, TcModel.Build run) {
+        int expected = run.testOccurrences().count();
+        TcModel.TestPage page = get("baseline", token, url("app/rest/testOccurrences", query(
+            "locator", "build:(id:" + run.id() + "),count:" + (expected + 1),
+            "fields", "count,nextHref,testOccurrence(name,status,ignored,test(id),build(id))")), TcModel.TestPage.class);
+        if (page == null || page.nextHref() != null || page.count() != expected
+            || page.testOccurrence() == null || page.testOccurrence().size() != expected)
+            return Map.of();
+
+        Map<Long, TcModel.ListedTest> byId = new LinkedHashMap<>();
+        Set<String> names = new HashSet<>();
+        int ignored = 0;
+        for (TcModel.ListedTest test : page.testOccurrence()) {
+            if (test == null || test.build() == null || test.build().id() != run.id()
+                || test.test() == null || test.test().id() == 0 || test.name() == null || test.name().isBlank()
+                || test.ignored() == null || !(test.ignored() ? "UNKNOWN" : "SUCCESS").equals(test.status())
+                || !names.add(test.name()) || byId.put(test.test().id(), test) != null)
+                return Map.of();
+            if (test.ignored())
+                ignored++;
+        }
+
+        return ignored == run.testOccurrences().ignored() ? byId : Map.of();
     }
 
     /**

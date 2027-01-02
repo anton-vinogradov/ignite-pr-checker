@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.SuiteChange;
+import com.github.igniteprchecker.analysis.model.TargetAddition;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.config.GithubProperties;
@@ -110,9 +111,10 @@ class MergedVerdictsTest {
         SuiteChange change = new SuiteChange("IgniteTests24Java8_Cache2", "Cache 2", 9590525L,
             SuiteChange.Outcome.BROKEN, "execution timeout", null, 9592048L, SuiteChange.Outcome.PASSED, null, 1450,
             1428, 22, null, "a".repeat(40));
+        TargetAddition added = new TargetAddition("Cache 4", 9391712L, 240);
         AnalysisResult preMerge = new AnalysisResult(PR, 9391879L, "pull/" + PR + "/head", 1_000, List.of(), List.of(),
             List.of(), List.of(), List.of(), 140, 0, false, 0, false, 0, 0, 0, 1_791_000_000L, 0, List.of(), List.of(),
-            List.of(), 0, "a".repeat(40), 0).withSuiteChanges(List.of(change));
+            List.of(), 0, "a".repeat(40), 0).withSuiteChanges(List.of(change)).withTargetAdditions(List.of(added));
         publishingCache.putResult(9391879L, preMerge);
 
         openAre(13600);
@@ -127,11 +129,13 @@ class MergedVerdictsTest {
         AnalysisResult archived = reloaded.verdict(PR).orElseThrow();
         assertThat(archived.mergedAt()).isEqualTo(MERGED_AT);
         assertThat(archived.suiteChanges()).containsExactly(change);
+        assertThat(archived.targetAdditions()).containsExactly(added);
 
         PublicVerdicts.Report guestReport = publicVerdicts.find("ignite", PR, 9391879L, null).orElseThrow();
         assertThat(guestReport.mergedAt()).isEqualTo(MERGED_AT);
         assertThat(guestReport.suiteChanges()).hasSize(1);
         assertThat(guestReport.suiteChanges().get(0).latestBuildId()).isEqualTo(9592048L);
+        assertThat(guestReport.targetAdditions()).containsExactly(added);
     }
 
     @Test

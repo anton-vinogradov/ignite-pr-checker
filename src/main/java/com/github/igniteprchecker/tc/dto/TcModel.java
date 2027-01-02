@@ -230,6 +230,14 @@ public final class TcModel {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record TestPage(int count, String nextHref, List<ListedTest> testOccurrence) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ListedTest(String name, String status, Boolean ignored, TestRef test, BuildRef build) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record MasterOccurrences(List<MasterOccurrence> testOccurrence) {
     }
 
