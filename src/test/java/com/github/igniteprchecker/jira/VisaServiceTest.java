@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
 import com.github.igniteprchecker.analysis.model.BrokenSuite;
 import com.github.igniteprchecker.analysis.model.ShrunkSuite;
+import com.github.igniteprchecker.analysis.model.TargetAddition;
 import com.github.igniteprchecker.analysis.model.TestVerdict;
 import com.github.igniteprchecker.config.TeamcityProperties;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /** The visa must read green only when the run really is: watch items and a cut-short chain are not. */
@@ -45,6 +47,31 @@ class VisaServiceTest {
 
         assertThat(md).contains("✅ **No blockers**");
         assertThat(visas.compose(42, result(List.of(), List.of(), false))).contains("(/) *No blockers*");
+    }
+
+    @Test
+    void testsAddedToTheTargetAreANoteOnACleanVerdict() {
+        AnalysisResult r = result(List.of(), List.of(), false)
+            .withTargetAdditions(List.of(new TargetAddition("Cache 4", 9005, 240)));
+
+        String note = "Tests added to master after the branches diverged · ";
+        assertThat(visas.composeMarkdown(42, r)).contains("✅ **No blockers**",
+            note + "[Cache 4](https://ci2.ignite.apache.org/build/9005) (240)")
+            .doesNotContain("fewer tests", "re-run");
+        assertThat(visas.compose(42, r)).contains("(/) *No blockers*",
+            note + "[Cache 4|https://ci2.ignite.apache.org/build/9005] (240)")
+            .doesNotContain("fewer tests", "re-run");
+    }
+
+    @Test
+    void theTargetAndSuiteNamesStayPlainTextInBothFormats() {
+        AnalysisResult r = result(List.of(), List.of(), false)
+            .withTargetBranch("release/@ci2", List.of(), Set.of())
+            .withTargetAdditions(List.of(new TargetAddition("Cache [4]|extra", 9005, 240)));
+
+        String note = "Tests added to release/@\u2060ci2";
+        assertThat(visas.composeMarkdown(42, r)).contains(note, "Cache \\[4\\]|extra");
+        assertThat(visas.compose(42, r)).contains(note, "Cache \\[4\\]\\|extra");
     }
 
     /** PR #13421: the whole point — a red RunAll whose findings are all watch items does not read clean. */

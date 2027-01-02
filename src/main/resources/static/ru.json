@@ -80,6 +80,7 @@
     "The original verdict is shown.": "На странице исходный вердикт.",
     "Refresh run results": "Обновить результат прогона",
     "Compared with {0}": "Сравнение с {0}",
+    "Tests added to {0} after the branches diverged": "Новые тесты в {0} после расхождения веток",
     "The PR now targets {0}. This verdict compares with {1}.": "Теперь PR направлен в {0}. Этот вердикт получен при сравнении с {1}.",
     "No comparable suite runs on {0}: {1}.": "Нет сопоставимых прогонов сьют на {0}: {1}.",
     "Suites with the same problem on {0}": "Сьюты с той же проблемой на {0}",

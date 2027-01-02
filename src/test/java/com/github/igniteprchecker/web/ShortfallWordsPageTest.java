@@ -12,6 +12,27 @@ import tools.jackson.databind.JsonNode;
  */
 class ShortfallWordsPageTest {
     @Test
+    void theNoteAboutNewTestsBelongsOnlyToTheComparisonThatFoundThem() throws Exception {
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
+            const clean = verdict({ standing: 'CLEAN', blockers: [], targetBranch: 'release/<candidate>' });
+            page.route('/api/analyze', { body: { ...clean, targetAdditions: [
+                { suiteName: 'Cache <4>', suiteBuildId: 9004, addedTests: 240 }
+            ] } });
+            await page.load('/ignite?pr=13575');
+            const note = page.el('targetAdditions').innerHTML;
+            page.route('/api/analyze', { body: clean });
+            await page.run('analyze')(13575, true);
+            report({ note, after: page.text('targetAdditions') });
+            """);
+
+        assertThat(out.get("note").asText()).contains(
+            "Tests added to release/&lt;candidate&gt; after the branches diverged",
+            "<a href=\"https://ci2.example/build/9004\">Cache &lt;4&gt;</a> (240)")
+            .doesNotContain("<candidate>", "<4>", "Rerun");
+        assertThat(out.get("after").asText()).isEmpty();
+    }
+
+    @Test
     void bothCardsSayTheShortfallInOneForm() throws Exception {
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + """
             page.route('/api/analyze', { body: verdict({

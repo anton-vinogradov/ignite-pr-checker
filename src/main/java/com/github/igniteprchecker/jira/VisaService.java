@@ -290,6 +290,15 @@ public class VisaService {
             String mixed = ink.text(Caveats.mixed(r));
             blocks.add(Character.toUpperCase(mixed.charAt(0)) + mixed.substring(1) + ".");
         }
+        if (!r.targetAdditions().isEmpty()) {
+            List<String> suites = r.targetAdditions().stream().map(s -> {
+                String name = ink.text(s.suiteName());
+                if (ink == Ink.WIKI)
+                    name = name.replace("|", "\\|");
+                return buildLink(ink, name, s.suiteBuildId()) + " (" + s.addedTests() + ")";
+            }).toList();
+            blocks.add("Tests added to " + target + " after the branches diverged · " + suiteNames(ink, suites));
+        }
 
         String next = next(ink, r, broken, old);
         if (next != null)

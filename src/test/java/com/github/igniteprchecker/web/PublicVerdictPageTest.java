@@ -658,6 +658,25 @@ class PublicVerdictPageTest {
     }
 
     @Test
+    void guestReportExplainsTestsAddedToTheReleaseBranchInRussian() throws Exception {
+        String catalog = Files.readString(Path.of("src/main/resources/static/ru.json"));
+        JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT
+            + "page.route('/ru.json', { body: " + catalog + " });\n" + """
+            page.route('/api/prs', { body: [{ number: 13575, headSha: sha, targetBranch: 'ignite-2.19' }] });
+            page.route('/api/public/verdict', { body: { ...saved, blockers: [], brokenSuites: [], standing: 'CLEAN',
+                targetBranch: 'ignite-2.19', targetAdditions: [
+                    { suiteName: 'Cache 4', suiteBuildId: 9005, addedTests: 240 }
+                ] } });
+            await page.load('/ignite?pr=13575&lang=ru');
+            report({ html: page.el('publicVerdict').innerHTML });
+            """);
+
+        assertThat(out.get("html").asText()).contains("<h2 class=\"rev-ok\">✓ Блокеров нет</h2>",
+            "Новые тесты в ignite-2.19 после расхождения веток",
+            "<a href=\"https://ci2.example/build/9005\">Cache 4</a> (240)").doesNotContain("Меньше тестов");
+    }
+
+    @Test
     void russianGuestsSeePluralHeadingsAndTranslatedCausesOnAReleaseBranch() throws Exception {
         String catalog = Files.readString(Path.of("src/main/resources/static/ru.json"));
         JsonNode out = PageScript.run("index.html", PageScript.SIGNED_IN + GUEST + REPORT

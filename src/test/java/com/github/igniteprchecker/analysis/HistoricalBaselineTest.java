@@ -2,6 +2,8 @@ package com.github.igniteprchecker.analysis;
 
 import com.github.igniteprchecker.Jackson2Defaults;
 import com.github.igniteprchecker.analysis.model.AnalysisResult;
+import com.github.igniteprchecker.analysis.model.ShrunkSuite;
+import com.github.igniteprchecker.analysis.model.TargetAddition;
 import com.github.igniteprchecker.config.AnalysisProperties;
 import com.github.igniteprchecker.config.GithubProperties;
 import com.github.igniteprchecker.config.TeamcityProperties;
@@ -25,9 +27,11 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -57,6 +61,108 @@ class HistoricalBaselineTest {
     private BlockerAnalyzer analyzer(AnalysisCache data) {
         return new BlockerAnalyzer(tc, new ChainCollector(tc, mock(SuiteBaseline.class)), cfg,
             pool, pool, pool, pool, data, new RunDeltaStore(mapper), MergedVerdicts.none(), github);
+    }
+
+    private static final ShrunkSuite SHORT = new ShrunkSuite("Cache4", "Cache 4", 19, 18, 20, 10);
+    private static final String TARGET = "b".repeat(40);
+    private static final String METHOD = "org.apache.ignite.CacheTest.testNew";
+
+    private void shortRunOn(String branch) throws Exception {
+        when(github.listedTarget(eq(12), anyLong())).thenReturn(branch);
+        when(github.pullState(12)).thenReturn(Optional.of(new GithubClient.PullState("title", true, false, 0, SHA, branch)));
+        var run = mapper.readValue("""
+            {"id":20,"buildTypeId":"%s","branchName":"pull/12/head","state":"finished","status":"SUCCESS",
+             "finishDate":"%s","revisions":{"revision":[{"version":"%s"}]},"snapshot-dependencies":{"count":1,"build":[
+                {"id":19,"buildTypeId":"Cache4","buildType":{"name":"Cache 4"},"state":"finished","status":"SUCCESS",
+                 "testOccurrences":{"count":18,"passed":18},"revisions":{"revision":[{"version":"%s"}]}}]}}
+            """.formatted(RUN_ALL, FINISH, SHA, SHA), TcModel.Build.class);
+        when(tc.findRunAllBuildForAnalysis("t", 12)).thenReturn(Optional.of(run));
+        when(tc.getBuildWithDeps("t", 20)).thenReturn(run);
+        when(tc.baseRunAllId("t", branch, CUTOFF)).thenReturn(Optional.of(11L));
+        when(tc.baseSuiteStatsForBuild("t", branch, 11))
+            .thenReturn(new TcClient.MasterSuiteStats(Map.of("Cache4", 20), Map.of(), 1));
+    }
+
+    private void twoCasesAddedOn(String branch) {
+        String path = "modules/core/src/test/java/org/apache/ignite/CacheTest.java";
+        String old = "package org.apache.ignite; import org.junit.Test; class CacheTest { @Test public void testOld() {}";
+        when(tc.suiteTestDifference("t", 11, branch, 12, SHA, SHORT)).thenReturn(Optional.of(
+            new TcClient.SuiteTestDifference(TARGET, 10, List.of(METHOD + "[0]", METHOD + "[1]"))));
+        when(github.repo()).thenReturn("apache/ignite");
+        when(github.sourceChanges(SHA, TARGET))
+            .thenReturn(new GithubClient.SourceChanges(SHA, Map.of(path, "modified"), true));
+        when(github.rawFileUpTo(eq("apache/ignite"), eq(SHA), eq(path), anyInt())).thenReturn(Optional.of(old + "}"));
+        when(github.rawFileUpTo(eq("apache/ignite"), eq(TARGET), eq(path), anyInt()))
+            .thenReturn(Optional.of(old + " @Test public void testNew() {} }"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"master", "ignite-2.19"})
+    void onlyTestsAddedOnTheTargetLeaveThePrCleanWithALinkToTheTargetSuite(String branch) throws Exception {
+        shortRunOn(branch);
+        twoCasesAddedOn(branch);
+
+        AnalysisResult result = analyzer.analyze("t", 12).orElseThrow();
+
+        assertThat(Caveats.standing(result, 0)).isEqualTo(Caveats.Standing.CLEAN);
+        assertThat(result.targetAdditions()).containsExactly(new TargetAddition("Cache 4", 10, 2));
+        var guest = reports.find("ignite", 12, null, null).orElseThrow();
+        assertThat(guest.standing()).isEqualTo(Caveats.Standing.CLEAN);
+        assertThat(guest.targetAdditions()).isEqualTo(result.targetAdditions());
+    }
+
+    @Test
+    void aNewComparisonCannotReuseEvidenceFromThePreviousTargetRun() throws Exception {
+        shortRunOn("master");
+        twoCasesAddedOn("master");
+        analyzer.analyze("t", 12).orElseThrow();
+        var source = reports.find("ignite", 12, null, null).orElseThrow();
+        assertThat(source.targetAdditions()).hasSize(1);
+        when(tc.baseSuiteStatsForBuild("t", "master", latest.id()))
+            .thenReturn(new TcClient.MasterSuiteStats(Map.of("Cache4", 20), Map.of(), 1));
+
+        AnalysisResult result = analyzer.updateBaseline("t", source, latest).orElseThrow();
+
+        assertThat(result.shrunkSuites()).containsExactly(SHORT);
+        assertThat(result.targetAdditions()).isEmpty();
+        assertThat(Caveats.standing(result, 0)).isEqualTo(Caveats.Standing.UNPROVEN);
+    }
+
+    @Test
+    void anUnreadableLatestSuiteRunKeepsTheWarningEvenWhenTheInitialGapIsExplained() throws Exception {
+        shortRunOn("master");
+        twoCasesAddedOn("master");
+        when(tc.latestSuiteRun("t", 12, "Cache4")).thenThrow(new IllegalStateException("TeamCity unavailable"));
+
+        AnalysisResult result = analyzer.analyze("t", 12).orElseThrow();
+
+        assertThat(result.incompleteSince()).isPositive();
+        assertThat(result.shrunkSuites()).containsExactly(SHORT);
+        assertThat(result.targetAdditions()).isEmpty();
+    }
+
+    @Test
+    void theReservedGithubQuotaCannotBeSpentOnExplainingShortSuites() throws Exception {
+        shortRunOn("master");
+        twoCasesAddedOn("master");
+        when(github.appQuota()).thenReturn(new GithubClient.Quota(100, 5000, Long.MAX_VALUE));
+
+        AnalysisResult result = analyzer.analyze("t", 12).orElseThrow();
+
+        assertThat(result.shrunkSuites()).containsExactly(SHORT);
+        verify(github, never()).sourceChanges(SHA, TARGET);
+    }
+
+    @Test
+    void aFailedInventoryReadKeepsTheWarningInTheVerdict() throws Exception {
+        shortRunOn("master");
+        when(tc.suiteTestDifference("t", 11, "master", 12, SHA, SHORT))
+            .thenThrow(new IllegalStateException("TeamCity unavailable"));
+
+        AnalysisResult result = analyzer.analyze("t", 12).orElseThrow();
+
+        assertThat(result.shrunkSuites()).containsExactly(SHORT);
+        assertThat(Caveats.standing(result, 0)).isEqualTo(Caveats.Standing.UNPROVEN);
     }
 
     private TcModel.TestOccurrence failedRunOn(String target) throws Exception {

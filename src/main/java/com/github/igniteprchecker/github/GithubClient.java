@@ -689,6 +689,42 @@ public class GithubClient implements SnapshotCache {
     /** The most files GitHub's compare lists. */
     private static final int COMPARE_FILES_MAX = 300;
 
+    /** Changes from the common ancestor to head. Only a complete list can prove a path stayed unchanged. */
+    public SourceChanges sourceChanges(String base, String head) {
+        // The first page carries the files. Skip patch text and the rest of the commit history.
+        SourceComparison comparison = recorded("compare", () -> appGet(props.apiUrl() + "/repos/" + props.repo()
+            + "/compare/" + base + "..." + head + "?per_page=1").body(SourceComparison.class));
+        if (comparison == null || comparison.base() == null || !base.equals(comparison.base().sha())
+            || comparison.common() == null || comparison.files() == null)
+            throw new IllegalStateException("GitHub omitted the comparison of " + base + " and " + head);
+
+        Map<String, String> paths = new HashMap<>();
+        for (SourceComparison.File file : comparison.files()) {
+            if (file == null || file.filename() == null || file.filename().isBlank()
+                || file.status() == null || file.status().isBlank()
+                || paths.put(file.filename(), file.status()) != null)
+                throw new IllegalStateException("GitHub returned an invalid changed file");
+            if ("renamed".equals(file.status())) {
+                if (file.previous() == null || file.previous().isBlank() || paths.put(file.previous(), "removed") != null)
+                    throw new IllegalStateException("GitHub did not identify the original path of a renamed file");
+            }
+        }
+
+        return new SourceChanges(comparison.common().sha(), Map.copyOf(paths),
+            comparison.files().size() < COMPARE_FILES_MAX);
+    }
+
+    public record SourceChanges(String mergeBase, Map<String, String> files, boolean complete) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record SourceComparison(@JsonProperty("base_commit") GhRef base,
+        @JsonProperty("merge_base_commit") GhRef common, List<File> files) {
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        private record File(String filename, String status, @JsonProperty("previous_filename") String previous) {
+        }
+    }
+
     /**
      * Files that differ between two commits, each with GitHub's status of it: added, modified, renamed (to this
      * path), and so on. {@code complete}: that is all of them; GitHub cuts the list at 300. {@code rewritten}: head
